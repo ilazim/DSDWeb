@@ -1,0 +1,92 @@
+{
+  "runtime": "edge",
+  "mode": "dmr",
+  "rate": 1024000,
+  "pacing": "fast",
+  "cap": 0,
+  "radioS": 120,
+  "exitCode": 0,
+  "wallS": 5.648279999999329,
+  "workerCount": 8,
+  "startedWorkers": 0,
+  "matches": 245,
+  "samples": [
+    {
+      "cpuS": 3.90625,
+      "elapsedS": 1.0852399,
+      "active": 15,
+      "total": 20,
+      "exitCode": 259,
+      "threads": 326,
+      "workingSet": 1134092288
+    },
+    {
+      "cpuS": 5.671875,
+      "elapsedS": 2.1137113,
+      "active": 15,
+      "total": 20,
+      "exitCode": 259,
+      "threads": 339,
+      "workingSet": 1188548608
+    },
+    {
+      "cpuS": 7.125,
+      "elapsedS": 3.145809,
+      "active": 15,
+      "total": 20,
+      "exitCode": 259,
+      "threads": 339,
+      "workingSet": 1200062464
+    },
+    {
+      "cpuS": 8.9375,
+      "elapsedS": 4.173981599999999,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 352,
+      "workingSet": 1244012544
+    },
+    {
+      "cpuS": 10.5625,
+      "elapsedS": 5.2037913,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1253404672
+    },
+    {
+      "cpuS": 11.984375,
+      "elapsedS": 6.2362543,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 354,
+      "workingSet": 1262944256
+    },
+    {
+      "cpuS": 12.453125,
+      "elapsedS": 6.7807707,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 346,
+      "workingSet": 1242890240
+    }
+  ],
+  "chain": "Rate chain: capture=1024000 Hz, base_decim=16, I/Q step L/M=3/4, post=1 -> demod=48000 Hz; resampler bypassed -> output=48000 Hz.",
+  "warnings": [],
+  "environment": {
+    "isolated": true,
+    "sharedArrayBuffer": "function",
+    "logicalCores": 16,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+  },
+  "cpuS": 8.546875,
+  "peakCorePct": 176.28363175599125,
+  "speed": 21.245405681024003,
+  "cpuPerRadioS": 0.07122395833333334,
+  "avgCorePct": 151.31818890000167,
+  "pass": false
+}

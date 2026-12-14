@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DSDWeb performance replay</title>
+<script type="module">
+import { replayArgs, decodeSummary } from './cases.mjs';
+const lines = [];
+let workerCount = 0;
+const startedWorkers = new Set();
+window.Worker = class extends Worker {
+  constructor(...args) {
+    super(...args);
+    workerCount++;
+  }
+  postMessage(message, ...args) {
+    // Emscripten 7.0.5 libpthread.js uses numeric CMD_RUN=2.
+    if (message?.cmd === 2 || message?.cmd === 'run') startedWorkers.add(this);
+    return super.postMessage(message, ...args);
+  }
+};
+window.environment = {
+  isolated: crossOriginIsolated,
+  sharedArrayBuffer: typeof SharedArrayBuffer,
+  logicalCores: navigator.hardwareConcurrency,
+  userAgent: navigator.userAgent,
+};
+window.prepare = async (stem, moduleUrl) => {
+  const { default: createDsdNeo } = await import(moduleUrl);
+  const sidecar = await (await fetch(`./data/${stem}.iq.json`)).json();
+  const response = await fetch(`./data/${sidecar.data_file}`);
+  if (!response.ok) throw new Error(`I/Q fetch: ${response.status}`);
+  const iq = new Uint8Array(await response.arrayBuffer());
+  if (iq.byteLength !== sidecar.data_bytes) throw new Error('I/Q byte count mismatch');
+  let done;
+  const exited = new Promise((resolve) => { done = resolve; });
+  const mod = await createDsdNeo({
+    print: (line) => lines.push(line), printErr: (line) => lines.push(line),
+    onExit: done, onAbort: () => done(-1), noExitRuntime: false,
+  });
+  const metaPath = `/${stem}.iq.json`;
+  mod.FS.writeFile(metaPath, JSON.stringify(sidecar));
+  mod.FS.writeFile(`/${sidecar.data_file}`, iq, { canOwn: true });
+  window.decode = async (mode, pacing) => {
+    const start = performance.now();
+    const initialHeapBytes = mod.HEAPU8?.buffer.byteLength;
+    try {
+      mod.callMain(replayArgs(mode, metaPath, pacing));
+    } catch (error) {
+      if (error.name !== 'ExitStatus') throw error;
+    }
+    const exitCode = await exited;
+    const wallS = (performance.now() - start) / 1000;
+    const log = lines.join('\n');
+    return { exitCode, wallS, initialHeapBytes, finalHeapBytes: mod.HEAPU8?.buffer.byteLength,
+      workerCount, startedWorkers: startedWorkers.size, ...decodeSummary(mode, log), log };
+  };
+  return { bytes: iq.byteLength };
+};
+</script>

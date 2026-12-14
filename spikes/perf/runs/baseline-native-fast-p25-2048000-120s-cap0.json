@@ -1,0 +1,19 @@
+{
+  "runtime": "native",
+  "mode": "p25",
+  "rate": 2048000,
+  "pacing": "fast",
+  "cap": 0,
+  "radioS": 120,
+  "matches": 200,
+  "samples": 245760000,
+  "chain": "Rate chain: capture=2048000 Hz, base_decim=32, I/Q step L/M=3/4, post=1 -> demod=48000 Hz; resampler bypassed -> output=48000 Hz.",
+  "warnings": [],
+  "cpuS": 2.9375,
+  "wallS": 2.4888255,
+  "exitCode": 0,
+  "speed": 48.21551370315034,
+  "cpuPerRadioS": 0.024479166666666666,
+  "avgCorePct": 118.02755958583677,
+  "pass": true
+}

@@ -1,0 +1,19 @@
+{
+  "runtime": "node",
+  "mode": "dmr",
+  "rate": 2400000,
+  "pacing": "fast",
+  "cap": 0,
+  "radioS": 120,
+  "matches": 245,
+  "samples": 288000000,
+  "chain": "Rate chain: capture=2400000 Hz, base_decim=32, I/Q step L/M=16/25, post=1 -> demod=48000 Hz; resampler bypassed -> output=48000 Hz.",
+  "warnings": [],
+  "cpuS": 11.421875,
+  "wallS": 8.1867427,
+  "exitCode": 0,
+  "speed": 14.657844321893737,
+  "cpuPerRadioS": 0.09518229166666667,
+  "avgCorePct": 139.51672134510835,
+  "pass": true
+}

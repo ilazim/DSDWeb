@@ -1,0 +1,57 @@
+{
+  "enable": {
+    "id": 1,
+    "result": {}
+  },
+  "before": {
+    "granted": true,
+    "pageDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "isolated": true,
+    "workerUsb": true,
+    "workerDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "result": {
+      "serial": "00000001",
+      "tuner": "R820T",
+      "rate": 1024000,
+      "frequency": 99499995.1171875,
+      "bytes": 131072,
+      "byteValues": 195
+    }
+  },
+  "after": {
+    "granted": true,
+    "pageDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "isolated": true,
+    "workerUsb": true,
+    "workerDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "result": {
+      "serial": "00000001",
+      "tuner": "R820T",
+      "rate": 1024000,
+      "frequency": 99499995.1171875,
+      "bytes": 131072,
+      "byteValues": 195
+    }
+  },
+  "dom": "{\n  \"granted\": true,\n  \"pageDevices\": [\n    {\n      \"serial\": \"00000001\"\n    }\n  ],\n  \"isolated\": true,\n  \"workerUsb\": true,\n  \"workerDevices\": [\n    {\n      \"serial\": \"00000001\"\n    }\n  ],\n  \"result\": {\n    \"serial\": \"00000001\",\n    \"tuner\": \"R820T\",\n    \"rate\": 1024000,\n    \"frequency\": 99499995.1171875,\n    \"bytes\": 131072,\n    \"byteValues\": 195\n  }\n}",
+  "close": {
+    "id": 14,
+    "result": {}
+  }
+}

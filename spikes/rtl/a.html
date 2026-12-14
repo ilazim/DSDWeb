@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<title>DSDWeb libusb WebUSB counter test</title>
+<h1>DSDWeb libusb WebUSB counter test</h1>
+<button id="run">Run</button>
+<pre id="status"></pre>
+<script type="module">
+  const query = new URLSearchParams(location.search);
+  const mode = query.has('asyncify') ? 'asyncify' : 'jspi';
+  window.rtlA = { mode, jspiSupported: typeof WebAssembly.Suspending === 'function', output: [] };
+  const status = document.querySelector('#status');
+  const worker = new Worker('./a-worker.mjs', { type: 'module' });
+  const show = () => { status.textContent = JSON.stringify(window.rtlA, null, 2); };
+  worker.onmessage = ({ data }) => {
+    if (data.line) window.rtlA.output.push(data.line);
+    else Object.assign(window.rtlA, data);
+    show();
+  };
+  worker.onerror = event => { window.rtlA.error = event.message; show(); };
+  document.querySelector('#run').onclick = event => {
+    event.currentTarget.disabled = true;
+    worker.postMessage({ mode, seconds: Number(query.get('seconds') ?? '600') });
+  };
+  show();
+</script>
+</html>

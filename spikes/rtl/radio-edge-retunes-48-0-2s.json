@@ -1,0 +1,41 @@
+{
+  "browser": "edge",
+  "source": "retunes",
+  "duration": 2,
+  "bandwidth": 48,
+  "requestedRate": 0,
+  "report": {
+    "synthetic": false,
+    "counter": false,
+    "isolated": true,
+    "commands": [],
+    "tunes": [],
+    "engine": [],
+    "decoded": [],
+    "final": {
+      "rate": 0,
+      "actualHz": 0,
+      "manual": false,
+      "gain": 0,
+      "ppm": 0,
+      "bytesReceived": 0,
+      "bytesEnqueued": 0,
+      "overflowBytes": 0,
+      "bulkTransfers": 0,
+      "shortTransfers": 0,
+      "transferErrors": 0,
+      "bytesDequeued": 0,
+      "counterMissingModulo": 0,
+      "counterDiscontinuities": 0,
+      "engineMissingModulo": 0,
+      "engineDiscontinuities": 0,
+      "seconds": 0,
+      "expectedNominalBytes": 0
+    },
+    "closed": true,
+    "closeWarning": null,
+    "error": "RadioError.UsbTransferError: setReg failed block=0x100 reg=2000 value=9 length=1 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+    "stack": "RadioError.UsbTransferError: setReg failed block=0x100 reg=2000 value=9 length=1\n    at RtlCom._setReg (http://localhost:8789/spikes/rtl/dist/radio-worker.js:745:13)\n    at async RtlCom.setUsbReg (http://localhost:8789/spikes/rtl/dist/radio-worker.js:615:5)\n    at async RTL2832U._init (http://localhost:8789/spikes/rtl/dist/radio-worker.js:955:5)\n    at async RTL2832U.open (http://localhost:8789/spikes/rtl/dist/radio-worker.js:947:5)\n    at async openRadio (http://localhost:8789/spikes/rtl/dist/radio-worker.js:1206:19)\n    at async run (http://localhost:8789/spikes/rtl/dist/radio-worker.js:1339:18)"
+  },
+  "error": "Error: RadioError.UsbTransferError: setReg failed block=0x100 reg=2000 value=9 length=1 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred."
+}
