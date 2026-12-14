@@ -38,7 +38,7 @@ h2 { font-size: 1.26rem; font-weight: 675; letter-spacing: -.025em; }
 .field select, .button { min-height: 2.4rem; padding: .45rem .65rem; color: #e4edec; background: var(--inset); border: 1px solid var(--line); border-radius: .45rem; }
 .number-setting { width: 100%; min-height: 2.4rem; padding: .45rem .65rem; color: #e4edec; background: var(--inset); border: 1px solid var(--line); border-radius: .45rem; }
 .number-setting:disabled { opacity: .5; }
-.position-grid { display: block; width: 100%; max-height: 23rem; background: var(--inset); border: 1px solid var(--line); border-radius: .5rem; }
+.position-grid { display: block; width: 100%; height: auto; background: var(--inset); border: 1px solid var(--line); border-radius: .5rem; }
 .position-grid path { stroke: #496370; }
 .position-grid text { fill: #d4e4ef; font: 13px var(--mono); paint-order: stroke; stroke: #102028; stroke-width: 3px; }
 .position-grid circle { fill: var(--accent); stroke: #102028; stroke-width: 2px; }

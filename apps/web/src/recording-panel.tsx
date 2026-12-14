@@ -58,8 +58,8 @@ export function RecordingsPanel({ revision, recording, setRecording, captureErro
         <p className="text-sm wrap-anywhere">{name}</p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <span className="muted text-xs">{(size / 1024).toFixed(1)} KiB</span>
-          {(['play', 'download', 'delete'] as const).map((action) => <button key={action} type="button" className="button capitalize"
-            disabled={busy} onClick={() => void act(name, action)}>{action}</button>)}
+          {(['play', 'download', 'delete'] as const).map((action) => <button key={action} type="button" className="button"
+            disabled={busy} onClick={() => void act(name, action)}>{action[0].toUpperCase() + action.slice(1)}</button>)}
         </div>
       </li>)}
     </ul> : <p className="empty mt-3">No saved calls.</p>}

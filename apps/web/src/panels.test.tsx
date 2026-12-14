@@ -45,7 +45,7 @@ it('moves a known radio marker and leaves the basemap offline by default', () =>
   });
   const map = screen.getByRole('img', { name: 'Radio position map' });
   expect(map.querySelectorAll('circle')).toHaveLength(1);
-  expect(map.querySelector('circle')?.getAttribute('cx')).toBe('450');
+  expect(map.querySelector('circle')?.getAttribute('cx')).toBe('448.5');
   expect(map.querySelector('image')).toBeNull();
   expect(screen.getByText('Test radio · 45.00000, 90.00000')).toBeTruthy();
 });

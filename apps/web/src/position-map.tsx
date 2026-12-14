@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { positionKey, useReceiver } from './receiver-store';
 
 const width = 600;
-const x = (lon: number) => (lon + 180) * width / 360;
-const y = (lat: number) => {
-  const radians = Math.max(-85.051129, Math.min(85.051129, lat)) * Math.PI / 180;
-  return (1 - Math.asinh(Math.tan(radians)) / Math.PI) * width / 2;
-};
+const left = 42;
+const right = width - 16;
+const top = 26;
+const bottom = 280;
+const mercator = (lat: number) => Math.asinh(Math.tan(lat * Math.PI / 180));
+const latitudeLimit = mercator(75);
+const tileHeight = (bottom - top) * Math.PI / latitudeLimit;
+const x = (lon: number) => left + (lon + 180) * (right - left) / 360;
+const y = (lat: number) => top + (1 - mercator(Math.max(-75, Math.min(75, lat))) / latitudeLimit) * (bottom - top) / 2;
 
 export function PositionMap() {
   const reports = useReceiver((state) => state.positions);
+  const plotId = useId();
   const [template, setTemplate] = useState('');
   const [tile, setTile] = useState('');
   const [error, setError] = useState('');
@@ -19,16 +24,21 @@ export function PositionMap() {
     <div className="section-index">10 / POSITIONS</div>
     <h2 id="map-title">Radio positions</h2>
     <p className="muted mt-1 text-sm">{reports.length ? `${reports.length} latest radio reports` : 'Waiting for position reports'} · {tile ? 'External world tile' : 'Offline grid'}</p>
-    <svg viewBox={`0 0 ${width} ${width}`} className="position-grid mt-3" role="img" aria-label="Radio position map">
-      {tile && <image href={tile} width={width} height={width} crossOrigin="anonymous" onError={() => {
-        setTile('');
-        setError('The tile could not be loaded. The offline grid is active.');
-      }} />}
-      {[-150, -120, -90, -60, -30, 0, 30, 60, 90, 120, 150].map((lon) => <g key={lon}>
-        <path d={`M${x(lon)} 0V${width}`} /><text x={x(lon) + 4} y="20">{lon}°</text>
+    <svg viewBox={`0 0 ${width} ${bottom + 12}`} className="position-grid mt-3" role="img" aria-label="Radio position map">
+      <defs><clipPath id={plotId}><rect x={left} y={top} width={right - left} height={bottom - top} /></clipPath></defs>
+      {tile && <g clipPath={`url(#${plotId})`}>
+        <image href={tile} x={left} y={(top + bottom - tileHeight) / 2} width={right - left} height={tileHeight}
+          preserveAspectRatio="none" crossOrigin="anonymous" onError={() => {
+            setTile('');
+            setError('The tile could not be loaded. The offline grid is active.');
+          }} />
+      </g>}
+      <path d={`M${left} ${top}V${bottom}M${right} ${top}V${bottom}`} />
+      {[-120, -60, 0, 60, 120].map((lon) => <g key={lon}>
+        <path d={`M${x(lon)} ${top}V${bottom}`} /><text x={x(lon)} y={top - 8} textAnchor="middle">{lon}°</text>
       </g>)}
       {[-75, -60, -30, 0, 30, 60, 75].map((lat) => <g key={lat}>
-        <path d={`M0 ${y(lat)}H${width}`} /><text x="4" y={y(lat) - 4}>{lat}°</text>
+        <path d={`M${left} ${y(lat)}H${right}`} /><text x={left - 7} y={y(lat)} textAnchor="end" dominantBaseline="central">{lat}°</text>
       </g>)}
       {reports.map((report) => <circle key={positionKey(report)} cx={x(report.lon)} cy={y(report.lat)} r="7">
         <title>{label(report)}: {report.lat.toFixed(5)}, {report.lon.toFixed(5)}</title>

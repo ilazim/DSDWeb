@@ -67,6 +67,25 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
   const map = page.getByRole('img', { name: 'Radio position map' });
   await expect(map.locator('circle')).toHaveCount(1);
   await expect(map.locator('image')).toHaveCount(0);
+  async function checkGrid() {
+    const result = await map.evaluate((node) => {
+      const svg = node as SVGSVGElement;
+      const bounds = svg.getBoundingClientRect();
+      const paths = [...svg.querySelectorAll('path')].map((path) => path.getBoundingClientRect());
+      const top = Math.min(...paths.map((path) => path.top));
+      const bottom = Math.max(...paths.map((path) => path.bottom));
+      const labels = [...svg.querySelectorAll('text[text-anchor="middle"]')].map((text) => text.getBoundingClientRect());
+      return {
+        widthRatio: Math.max(...paths.map((path) => path.width)) / bounds.width,
+        minLabelGap: Math.min(...labels.slice(1).map((label, i) => label.left - labels[i].right)),
+        verticalsMeetEdges: paths.filter((path) => path.height > 0).every((path) => path.top === top && path.bottom === bottom),
+      };
+    });
+    expect(result.widthRatio).toBeGreaterThan(0.87);
+    expect(result.minLabelGap).toBeGreaterThan(12);
+    expect(result.verticalsMeetEdges).toBe(true);
+  }
+  await checkGrid();
   for (const option of ['Text messages', 'Talker aliases', 'GPS events']) {
     await page.getByLabel('Event filter').selectOption({ label: option });
     await expect(page.getByText('Fixture data', { exact: true })).toBeVisible();
@@ -77,6 +96,11 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
   await info.attach('Phase 4 console at 1280 px', { path: screenshot, contentType: 'image/png' });
   await page.setViewportSize({ width: 1024, height: 768 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
+  await checkGrid();
+  const mapScreenshot = info.outputPath('radio-positions-1024.png');
+  await page.getByRole('region', { name: 'Radio positions' }).screenshot({ path: mapScreenshot });
+  await info.attach('Radio positions at 1024 px', { path: mapScreenshot, contentType: 'image/png' });
+  await page.locator('h1').click();
   await page.keyboard.press('?');
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
