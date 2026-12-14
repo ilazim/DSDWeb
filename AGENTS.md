@@ -3,7 +3,8 @@
 `apps/web/` is the Vite/React shell. `packages/engine/` builds and exports the Node CLI and browser
 ES module; `packages/inputs/` and `packages/shared/` hold TypeScript contracts and WAV support.
 `tests/` contains Node replay and Playwright coverage; Vitest tests live with their packages.
-`spikes/` preserves Phase 0 experiments. `bridge/` and `supabase/` are placeholders.
+`spikes/` preserves Phase 0 experiments. `packages/sync/` holds the IndexedDB store and Supabase
+adapter; `supabase/` holds migrations and [account setup](supabase/README.md). `bridge/` is a placeholder.
 
 The `spikes/` build scripts predate the submodule layout. They build from a dsd-neo checkout with the
 patch series applied as commits (branch `dsdweb/wasm`, see the patch workflow below), not from the
