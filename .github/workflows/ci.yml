@@ -97,7 +97,7 @@ jobs:
             const { owner, repo } = context.repo;
             const issue_number = context.payload.pull_request.number;
             const output = [];
-            for (const [pr, job_id] of [[12, 151888910930], [14, 151895330463]]) {
+            for (const [pr, job_id] of [[14, 152062291844]]) {
               try {
                 const { data } = await github.rest.actions.getJobForWorkflowRun({ owner, repo, job_id });
                 const step = data.steps.find(item => item.conclusion === 'failure');
