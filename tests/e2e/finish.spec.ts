@@ -112,6 +112,8 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  // Return focus to the page before testing shortcuts outside form controls.
+  await page.locator('h1').click();
   await page.keyboard.press('m');
   await expect(page.getByRole('switch', { name: 'Mute' })).toBeChecked();
   await page.keyboard.press('-');
