@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: GPL-3.0-or-later
+import type { EngineAudio } from '@dsdweb/engine';
+import type { ApiEventRow } from '@dsdweb/shared';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+import { ActivityPanel } from './activity-panel';
+import { AudioPanel } from './audio-panel';
+import { ReceiverPanel, SystemPanel } from './receiver-panel';
+import { receive, startReceiver } from './receiver-store';
+import { SourcePanel } from './source-panel';
+
+afterEach(() => {
+  cleanup();
+  startReceiver();
+});
+
+it('starts from a dropped WAV and offers pinned modes', async () => {
+  const start = vi.fn();
+  render(<SourcePanel busy={false} stopping={false} onStart={start} onStop={vi.fn()} />);
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Start decode' });
+  expect(button.disabled).toBe(true);
+  expect(screen.getByRole<HTMLOptionElement>('option', { name: 'RTL-SDR (coming later)' }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLOptionElement>('option', { name: 'TETRA (I/Q only)' }).disabled).toBe(true);
+  const file = new File([new Uint8Array([1, 2])], 'demo.wav');
+  fireEvent.drop(screen.getByText('Choose WAV file'), { dataTransfer: { files: [file] } });
+  await userEvent.selectOptions(screen.getByLabelText('Decode mode'), 'dmr');
+  await userEvent.click(button);
+  const [read, mode] = start.mock.calls[0];
+  expect(mode).toBe('dmr');
+  expect(await read()).toEqual({ kind: 'wav', data: new Uint8Array([1, 2]) });
+});
+
+it('requires both I/Q files and allows TETRA for I/Q', async () => {
+  const start = vi.fn();
+  render(<SourcePanel busy={false} stopping={false} onStart={start} onStop={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.selectOptions(screen.getByLabelText('Input source'), 'iq');
+  await user.selectOptions(screen.getByLabelText('Decode mode'), 'tetra');
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Start decode' });
+  const sidecar = '{"data_file":"signal.iq"}';
+  await user.upload(screen.getByLabelText('I/Q sidecar'), new File([sidecar], 'signal.iq.json'));
+  expect(button.disabled).toBe(true);
+  await user.upload(screen.getByLabelText('I/Q data'), new File([new Uint8Array([4])], 'signal.iq'));
+  await user.click(button);
+  const [read, mode] = start.mock.calls[0];
+  expect(mode).toBe('tetra');
+  expect(await read()).toEqual({ kind: 'iq', data: new Uint8Array([4]), sidecar });
+});
+
+it('shows per-slot identity and retains the last call after idle telemetry', () => {
+  render(<ReceiverPanel />);
+  act(() => {
+    receive({ type: 'call', seq: 1, slots: [
+      { slot: 0, state: 2, protocol_label: 'P25p1', tg_id: 1, src_id: 1, src_label: 'Dispatch', enc: true, emergency: true },
+      { slot: 1, state: 2, protocol_label: 'DMR', tg_id: 100, src_id: 1001 },
+    ] });
+    receive({ type: 'call', seq: 2, slots: [] });
+  });
+  const slot = within(screen.getByRole('article', { name: 'Slot 1 call' }));
+  for (const text of ['TG 1', '1', 'Dispatch', 'Encrypted', 'Emergency', 'Last heard']) {
+    expect(slot.getByText(text, { exact: true })).toBeTruthy();
+  }
+  expect(within(screen.getByRole('article', { name: 'Slot 2 call' })).getByText('TG 100')).toBeTruthy();
+});
+
+it('uses the current control channel for site identity', () => {
+  render(<SystemPanel />);
+  act(() => receive({ type: 'system', seq: 1, protocol: 'P25p1', synctype: 0, cc_freq_hz: 851037500,
+    p25_neighbors: [{ freq_hz: 851037500, wacn: null, sysid: 659, rfss: 1, site: 7, current_cc: true }] }));
+  expect(screen.getByText('RFSS 1 · Site 7')).toBeTruthy();
+  expect(screen.getByText('0x293')).toBeTruthy();
+  expect(screen.getByText('851.03750 MHz')).toBeTruthy();
+});
+
+it('updates the same event row and filters by category', async () => {
+  render(<ActivityPanel />);
+  const row: ApiEventRow = { ring: '99999999999999999', slot: 0, push: 1, category: 2, source_id: 1, target_id: 1,
+    src_str: '', tgt_str: '', event_time: 1760000000, sysid_string: 'P25_293', site_text: '', alias: '', text: '', gps: '', event: 'Voice call', internal: '' };
+  act(() => {
+    receive({ type: 'event', seq: 1, update: false, row });
+    receive({ type: 'event', seq: 2, update: true, row: { ...row, alias: 'Dispatch' } });
+    receive({ type: 'event', seq: 3, update: false, row: { ...row, push: 2, category: 3, event: 'Data packet' } });
+  });
+  expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  await userEvent.selectOptions(screen.getByLabelText('Event filter'), '2');
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  expect(screen.getByText(/Dispatch/)).toBeTruthy();
+  expect(screen.queryByText('Data packet')).toBeNull();
+});
+
+it('updates audio gain and mute and displays buffer counters', async () => {
+  const audio: EngineAudio = { attach: vi.fn(), detach: vi.fn(), volume: 1, muted: false,
+    stats: { writtenFrames: 10, underrunFrames: 7, overrunFrames: 5, playedFrames: 3, drained: true } };
+  render(<AudioPanel audio={audio} error="" />);
+  fireEvent.change(screen.getByRole('slider', { name: 'Volume' }), { target: { value: '0.25' } });
+  await userEvent.click(screen.getByRole('switch', { name: 'Mute' }));
+  expect(audio.volume).toBe(0.25);
+  expect(audio.muted).toBe(true);
+  expect(screen.getByText('7')).toBeTruthy();
+  expect(screen.getByText('5')).toBeTruthy();
+  expect(screen.getByText('Drained')).toBeTruthy();
+});

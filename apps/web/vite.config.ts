@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import tailwind from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { fileURLToPath } from 'node:url';
+import { defineConfig, normalizePath } from 'vite';
+import { viteStaticCopy } from 'vite-plugin-static-copy';
 
 const headers = {
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -8,7 +11,13 @@ const headers = {
 };
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwind(), viteStaticCopy({
+    targets: ['@dsdweb/engine/browser', '@dsdweb/engine/browser/wasm'].map((artifact) => ({
+      src: normalizePath(fileURLToPath(import.meta.resolve(artifact))),
+      dest: 'engine',
+      rename: { stripBase: true },
+    })),
+  })],
   server: { headers },
   preview: { headers },
 });

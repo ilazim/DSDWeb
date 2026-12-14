@@ -18,14 +18,42 @@ export interface CallSlot {
   tg_id: number;
   src_id: number;
   kind?: number;
+  tg_text?: string;
+  src_text?: string;
+  src_label?: string;
+  enc?: boolean;
+  emergency?: boolean;
+}
+
+export interface ApiEventRow {
+  ring: string;
+  slot: number;
+  push: number;
+  category: number;
+  source_id: number;
+  target_id: number;
+  src_str: string;
+  tgt_str: string;
+  event_time: number;
+  sysid_string: string;
+  site_text: string;
+  alias: string;
+  text: string;
+  gps: string;
+  event: string;
+  internal: string;
 }
 
 export interface ApiTelemetryByTopic {
   call: { type: 'call'; seq: number; slots: CallSlot[] };
-  system: { type: 'system'; seq: number; protocol?: string; synctype: number; trunking?: boolean };
+  system: {
+    type: 'system'; seq: number; protocol?: string; synctype: number; trunking?: boolean;
+    vc_freq_hz?: number; cc_freq_hz?: number; center_freq_hz?: number;
+    p25_neighbors?: { freq_hz: number; wacn: number | null; sysid: number; rfss: number; site: number; current_cc: boolean }[];
+  };
   status: { type: 'status'; seq: number; synctype: number; message: { text: string; expires: number } | null }
     & ({ available: false } | { available: true; protocol: string; tunable: boolean });
-  event: { type: 'event'; seq: number };
+  event: { type: 'event'; seq: number; update: boolean; row: ApiEventRow };
   metrics: { type: 'metrics'; seq: number };
   quality: { type: 'quality'; seq: number };
   result: { type: 'result'; command: string; sequence: number; ok: boolean }
