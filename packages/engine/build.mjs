@@ -139,7 +139,7 @@ const browserFlags = [
   '-O3', '-pthread', '-fexceptions', '-sPTHREAD_POOL_SIZE=8', '-sINITIAL_MEMORY=256MB', '-sALLOW_MEMORY_GROWTH=1',
   '-sMAXIMUM_MEMORY=2GB', '-sSTACK_SIZE=4MB', '-sDEFAULT_PTHREAD_STACK_SIZE=2MB', '-sENVIRONMENT=web,worker',
   '-sPROXY_TO_PTHREAD=1', '-sEXIT_RUNTIME=1', '-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sEXPORT_NAME=createDsdNeo',
-  '-sINVOKE_RUN=0', '-sEXPORTED_RUNTIME_METHODS=callMain,FS', '-sFORCE_FILESYSTEM=1',
+  '-sINVOKE_RUN=0', '-sEXPORTED_RUNTIME_METHODS=callMain,FS,HEAPU8', '-sFORCE_FILESYSTEM=1',
 ];
 const patchDir = join(root, 'patches', 'dsd-neo');
 const patches = readdirSync(patchDir).filter((file) => file.endsWith('.patch')).sort().map((file) => join(patchDir, file));

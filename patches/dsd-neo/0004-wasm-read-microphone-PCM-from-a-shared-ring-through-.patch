@@ -1,0 +1,101 @@
+From 4a713540c72db570d24b8694848b8d5f0f279309 Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:13:21 +0600
+Subject: [PATCH] wasm: read microphone PCM from a shared ring through stdin
+
+---
+ src/platform/pcm_stream.c | 64 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 64 insertions(+)
+
+diff --git a/src/platform/pcm_stream.c b/src/platform/pcm_stream.c
+index f55be9c..127ef2d 100644
+--- a/src/platform/pcm_stream.c
++++ b/src/platform/pcm_stream.c
+@@ -16,6 +16,60 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#include <emscripten/threading.h>
++
++enum { WEB_PCM_CAPACITY = 32768, WEB_PCM_READ = 0, WEB_PCM_WRITE, WEB_PCM_STATE, WEB_PCM_WAKE };
++static struct {
++    uint32_t slots[8];
++    int16_t samples[WEB_PCM_CAPACITY];
++} web_pcm;
++
++EMSCRIPTEN_KEEPALIVE uintptr_t
++dsd_web_pcm_ring(void) {
++    return (uintptr_t)&web_pcm;
++}
++
++static uint32_t
++web_pcm_load(int slot) {
++    return __atomic_load_n(&web_pcm.slots[slot], __ATOMIC_ACQUIRE);
++}
++
++static int
++web_pcm_wait(unsigned int timeout_ms) {
++    const uint64_t deadline = dsd_time_monotonic_ms() + timeout_ms;
++    for (;;) {
++        const uint32_t wake = web_pcm_load(WEB_PCM_WAKE);
++        if (web_pcm_load(WEB_PCM_WRITE) != web_pcm_load(WEB_PCM_READ) || web_pcm_load(WEB_PCM_STATE) == 2U) {
++            return 1;
++        }
++        const uint64_t now = dsd_time_monotonic_ms();
++        if (now >= deadline) {
++            return 0;
++        }
++        emscripten_futex_wait(&web_pcm.slots[WEB_PCM_WAKE], wake, (double)(deadline - now));
++    }
++}
++
++static long
++web_pcm_read(uint8_t* dst, size_t room) {
++    const uint32_t read = web_pcm_load(WEB_PCM_READ);
++    const uint32_t available = web_pcm_load(WEB_PCM_WRITE) - read;
++    const size_t count = available < room / 2U ? available : room / 2U;
++    if (!count && web_pcm_load(WEB_PCM_STATE) != 2U) {
++        errno = EAGAIN;
++        return -1;
++    }
++    const size_t offset = read % WEB_PCM_CAPACITY;
++    const size_t first = count < WEB_PCM_CAPACITY - offset ? count : WEB_PCM_CAPACITY - offset;
++    DSD_MEMCPY(dst, web_pcm.samples + offset, first * 2U);
++    DSD_MEMCPY(dst + first * 2U, web_pcm.samples, (count - first) * 2U);
++    __atomic_store_n(&web_pcm.slots[WEB_PCM_READ], read + (uint32_t)count, __ATOMIC_RELEASE);
++    return (long)(count * 2U);
++}
++#endif
++
+ /* About 100 ms of 48 kHz stereo PCM16: a refill takes whatever the stream holds, up to this. */
+ #define DSD_PCM_STREAM_BUF_BYTES (48000U * 2U * 2U / 10U)
+ 
+@@ -179,6 +233,11 @@ pcm_stream_read_error(const dsd_pcm_stream* stream) {
+ 
+ static long
+ pcm_stream_raw_read(const dsd_pcm_stream* stream, uint8_t* dst, size_t room) {
++#ifdef __EMSCRIPTEN__
++    if (stream->fd == 0 && web_pcm_load(WEB_PCM_STATE) != 0U) {
++        return web_pcm_read(dst, room);
++    }
++#endif
+ #if DSD_PLATFORM_WIN_NATIVE
+     if (stream->sock != DSD_INVALID_SOCKET) {
+         return (long)dsd_socket_recv(stream->sock, dst, room, 0);
+@@ -239,6 +298,11 @@ pcm_stream_fill(dsd_pcm_stream* stream) {
+ /* Whether the stream can be read without blocking within @p timeout_ms: 1, 0 on timeout, -1 on failure. */
+ static int
+ pcm_stream_wait(const dsd_pcm_stream* stream, unsigned int timeout_ms) {
++#ifdef __EMSCRIPTEN__
++    if (stream->fd == 0 && web_pcm_load(WEB_PCM_STATE) != 0U) {
++        return web_pcm_wait(timeout_ms);
++    }
++#endif
+     if (stream->sock != DSD_INVALID_SOCKET) {
+         const int ready = dsd_socket_wait(stream->sock, DSD_SOCKET_WAIT_READ, timeout_ms);
+         return ready < 0 ? -1 : (ready != 0);
+-- 
+2.56.1.windows.2
+

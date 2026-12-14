@@ -25,6 +25,9 @@ export interface EngineOptions {
 
 export interface Engine {
   callMain(args: string[]): void;
+  HEAPU8: Uint8Array;
+  _dsd_web_pcm_ring(): number;
+  _dsd_rtl_web_ring(): number;
   FS: {
     mkdir(path: string): void;
     chdir(path: string): void;

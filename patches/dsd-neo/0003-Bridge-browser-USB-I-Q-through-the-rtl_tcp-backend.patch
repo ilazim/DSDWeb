@@ -1,4 +1,4 @@
-From 81478b3ed53b3591d6d6f37fe710cf90bf62597c Mon Sep 17 00:00:00 2001
+From 2dbf322dec224b6f69e1932d3e45c62e8387febe Mon Sep 17 00:00:00 2001
 From: DSDWeb <dsdweb@localhost>
 Date: Mon, 14 Dec 2026 15:54:11 +0600
 Subject: [PATCH] Bridge browser USB I/Q through the rtl_tcp backend
