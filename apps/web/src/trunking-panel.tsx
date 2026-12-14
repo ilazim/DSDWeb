@@ -12,7 +12,7 @@ async function queued(result: Promise<ApiResponse>) {
   if (!reply.ok) throw new Error(reply.error.message);
 }
 
-export function TrunkingPanel({ command, radioRunning }: { command: ApiCommand; radioRunning: boolean }) {
+export function TrunkingPanel({ command, radioRunning, rigctl = false }: { command: ApiCommand; radioRunning: boolean; rigctl?: boolean }) {
   const status = useReceiver((state) => state.status);
   const calls = useReceiver((state) => state.calls);
   const system = useReceiver((state) => state.system);
@@ -28,7 +28,7 @@ export function TrunkingPanel({ command, radioRunning }: { command: ApiCommand; 
   const group = lists.groups.find((list) => list.id === selectedGroupId);
   const statusAvailable = radioRunning && status?.available;
   const enabled = statusAvailable && status.trunking === true;
-  const canTune = statusAvailable && status.tunable;
+  const canTune = statusAvailable && (status.tunable || rigctl);
   const cc = enabled ? status.cc_freq_hz ?? system?.cc_freq_hz : undefined;
   const vc = enabled && status.trunk_tuned ? status.vc_freq_hz ?? system?.vc_freq_hz : undefined;
 

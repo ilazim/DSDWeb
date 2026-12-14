@@ -31,6 +31,7 @@ export interface Engine {
   HEAPU8: Uint8Array;
   _dsd_web_pcm_ring(): number;
   _dsd_rtl_web_ring(): number;
+  _dsd_web_rigctl_ring(): number;
   _dsdweb_capture_visuals?: () => void;
   FS: {
     mkdir(path: string): void;

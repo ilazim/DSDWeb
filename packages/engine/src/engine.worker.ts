@@ -94,16 +94,22 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
   } else {
     const memory = engine.HEAPU8.buffer;
     if (!(memory instanceof SharedArrayBuffer)) throw new Error('Live inputs need shared wasm memory');
-    const pointer = input.kind === 'microphone' ? engine._dsd_web_pcm_ring() : engine._dsd_rtl_web_ring();
+    const settings = input.kind === 'rtl-sdr' ? input.settings
+      : input.kind === 'bridge' && input.options.mode === 'rtl-tcp' ? input.options.settings : undefined;
+    const rigctl = input.kind === 'bridge' && input.options.mode === 'pcm' && input.options.rigctl;
+    const pointer = settings ? engine._dsd_rtl_web_ring() : engine._dsd_web_pcm_ring();
+    const rigctlPointer = rigctl ? engine._dsd_web_rigctl_ring() : undefined;
     await new Promise<void>(resolve => {
       inputReady = resolve;
-      worker.postMessage({ type: 'input-ring', memory, pointer });
+      worker.postMessage({ type: 'input-ring', memory, pointer, rigctlPointer });
     });
-    if (input.kind === 'microphone') {
+    if (!settings) {
       args.splice(-2, 2, '-i', '-', '-s', '48000');
+      if (rigctl) args.push('-U', '45320');
     } else {
-      const { frequencyHz, gainDb, ppm, biasTee } = input.settings;
-      args.splice(-2, 2, '-i', `rtltcp:webusb:12340:${frequencyHz}:${gainDb ?? 0}:${ppm}:48:0:2:bias=${biasTee ? 'on' : 'off'}`);
+      const { frequencyHz, gainDb, ppm, biasTee } = settings;
+      const host = input.kind === 'bridge' ? 'webbridge' : 'webusb';
+      args.splice(-2, 2, '-i', `rtltcp:${host}:12340:${frequencyHz}:${gainDb ?? 0}:${ppm}:48:0:2:bias=${biasTee ? 'on' : 'off'}`);
     }
   }
   try {

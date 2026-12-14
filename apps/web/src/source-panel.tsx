@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { voiceModes, type EngineInput, type VoiceMode } from '@dsdweb/engine';
-import { detectInputCapabilities, openMicrophone, RtlSdrInput, type MicrophoneInput } from '@dsdweb/inputs';
+import { BridgeInput, defaultBridgeUrl, detectInputCapabilities, openMicrophone, RtlSdrInput, type MicrophoneInput } from '@dsdweb/inputs';
 import { useEffect, useState } from 'react';
 import { MicrophoneControls, RadioControls } from './live-source-controls';
 import { loadRadioSettings, saveRadioSettings } from './radio-settings';
+import { BridgeSourceFields } from './bridge-source-fields';
 
 const sources = [
   { id: 'wav', label: 'WAV file', files: [{ label: 'WAV file', accept: '.wav,audio/wav' }] },
   { id: 'iq', label: 'I/Q replay', files: [{ label: 'I/Q sidecar', accept: '.json,application/json' }, { label: 'I/Q data' }] },
   { id: 'microphone', label: 'Microphone' },
   { id: 'rtl-sdr', label: 'RTL-SDR' },
+  { id: 'bridge', label: 'Network bridge' },
 ] as const;
 
 type SourceId = (typeof sources)[number]['id'];
 type ReadInput = () => Promise<EngineInput>;
-type LiveInput = MicrophoneInput | RtlSdrInput;
+type LiveInput = MicrophoneInput | RtlSdrInput | BridgeInput;
 
 function FileField({ label, accept, file, disabled, onChange }: {
   label: string; accept?: string; file?: File; disabled: boolean; onChange(file: File): void;
@@ -59,8 +61,11 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const [radios, setRadios] = useState<Awaited<ReturnType<typeof RtlSdrInput.getDevices>>>([]);
   const [radioId, setRadioId] = useState<string>();
   const [settings, setSettings] = useState(loadRadioSettings);
-  const isLive = source === 'microphone' || source === 'rtl-sdr';
-  const iqCapable = source === 'iq' || source === 'rtl-sdr';
+  const [bridgeUrl, setBridgeUrl] = useState(defaultBridgeUrl);
+  const [bridgeToken, setBridgeToken] = useState('');
+  const [bridgeFrequency, setBridgeFrequency] = useState(() => String(settings.frequencyHz / 1e6));
+  const isLive = source === 'microphone' || source === 'rtl-sdr' || source === 'bridge';
+  const iqCapable = source === 'iq' || source === 'rtl-sdr' || source === 'bridge';
   const mic = live?.kind === 'microphone' ? live : undefined;
   const radio = live?.kind === 'rtl-sdr' ? live : undefined;
   const micAvailable = capabilities.getUserMedia && capabilities.crossOriginIsolated;
@@ -68,6 +73,7 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const activeSource = sources.find((option) => option.id === source && 'files' in option);
   const fields = activeSource && 'files' in activeSource ? activeSource.files : [];
   const ready = capabilities.crossOriginIsolated && (source === 'microphone' ? micAvailable : source === 'rtl-sdr' ? radioAvailable
+    : source === 'bridge' ? Boolean(bridgeToken.trim() && bridgeUrl.trim())
     : fields.length > 0 && fields.every(({ label }) => Boolean(files[label])));
 
   useEffect(() => {
@@ -99,6 +105,8 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const selectedMic = microphones.some((device) => device.deviceId === micId) ? micId : '';
 
   async function connect(): Promise<LiveInput> {
+    if (source === 'bridge') return BridgeInput.connect(bridgeToken, { url: bridgeUrl.trim(),
+      settings: { ...settings, frequencyHz: Math.round(Number(bridgeFrequency) * 1e6) } });
     if (source === 'rtl-sdr') return selectedRadio ? new RtlSdrInput(selectedRadio, settings) : RtlSdrInput.connect(settings);
     const microphone = await openMicrophone(selectedMic || undefined);
     microphone.inverted = inverted;
@@ -171,6 +179,9 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
             saveRadioSettings(next);
           }} />
         </>}
+        {source === 'bridge' && <BridgeSourceFields url={bridgeUrl} token={bridgeToken} setUrl={setBridgeUrl}
+          setToken={setBridgeToken} busy={busy} input={running && live?.kind === 'bridge' ? live : undefined}
+          frequency={bridgeFrequency} setFrequency={setBridgeFrequency} />}
         <label className="field">Decode mode
           <select value={mode} disabled={busy} onChange={(event) => setMode(event.target.value as VoiceMode)}>
             {Object.entries(voiceModes).map(([id, preset]) => (
