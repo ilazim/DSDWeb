@@ -36,7 +36,9 @@ self.onmessage = ({ data }: MessageEvent<RtlWorkerStart | RtlSetting>) => {
         if (pending) throw new Error('Retune before draining bulk reads');
         if (hz === 390_788_000) { // 390.500 MHz channel plus the decoder's Fs/4 offset.
           if (opens === 1) throw Object.assign(new Error('control write failed: error -9'), { code: -9 });
-          if (ppm !== 45 || gain !== 27 || rate !== 1_152_000 || !bias) throw new Error('Reopen did not restore settings');
+          if (ppm !== 45 || gain !== 27 || rate !== 1_152_000 || !bias) {
+            throw new Error(`Reopen did not restore settings: ${JSON.stringify({ ppm, gain, rate, bias })}`);
+          }
         }
         return hz;
       },

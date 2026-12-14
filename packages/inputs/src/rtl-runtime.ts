@@ -39,6 +39,9 @@ export async function runRadio(
   let agc = false;
   let direct = 0;
   let nextStatus = 0;
+  // The decoder may resend its startup radio options on retune. Preserve explicit
+  // worker-side controls until the session ends.
+  const overrides = new Set<RtlSetting['key']>();
 
   async function reopen() {
     if (device.opened) await device.close(); // The failed control pipe is not safe for tuner power-down writes.
@@ -98,14 +101,17 @@ export async function runRadio(
               }
               break;
             case 3:
+              if (overrides.has('gainDb')) break;
               await radio.setGain(value !== 0 ? gain : null);
               manual = value !== 0;
               break;
             case 4:
+              if (overrides.has('gainDb')) break;
               if (manual) await radio.setGain(value / 10);
               gain = value / 10;
               break;
             case 5:
+              if (overrides.has('ppm')) break;
               await radio.setFrequencyCorrection(value);
               await radio.resetBuffer();
               ppm = value;
@@ -120,6 +126,7 @@ export async function runRadio(
               direct = value;
               break;
             case 14:
+              if (overrides.has('biasTee')) break;
               if (bias !== (value !== 0)) await radio.enableBiasTee(value !== 0);
               bias = value !== 0;
               break;
@@ -146,6 +153,7 @@ export async function runRadio(
               bias = Boolean(setting.value);
             }
           });
+          overrides.add(setting.key);
           post({ type: 'applied', id: setting.id });
         } catch (error) {
           post({ type: 'applied', id: setting.id, error: describeUsbError(error) });
