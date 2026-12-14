@@ -9,10 +9,10 @@ local network bridge. `apps/web/DEPLOY.md` covers hosting.
 
 ## Accounts and storage
 
-The app is fully usable without an account, but guests get no persistent data: settings, lists,
-recordings and keys stay in memory and are lost on reload. Write to localStorage, IndexedDB or OPFS
-only for a signed-in account. Signed-in data syncs, except decryption keys and call recordings,
-which stay on the device. Keep hosting replaceable: Cloudflare and Supabase are current choices,
+The app is fully usable without an account and keeps its data in browser storage: IndexedDB
+through `@dsdweb/sync` (scope `local`) and OPFS for recordings. Don't use cookies. An account is
+optional and adds backup and sync between devices; decryption keys and call recordings never
+sync. Keep hosting replaceable: Cloudflare and Supabase are current choices,
 so avoid host-only features and reach Supabase only through `@dsdweb/sync`.
 
 The `spikes/` build scripts predate the submodule layout. They build from a dsd-neo checkout with the
