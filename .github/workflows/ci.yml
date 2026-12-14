@@ -43,12 +43,15 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: |
-          go test ./...
-          mkdir -p ../build/bridge/{windows-amd64,linux-amd64,darwin-arm64}
-          GOOS=windows GOARCH=amd64 go build -trimpath -o ../build/bridge/windows-amd64/dsdweb-bridge.exe .
-          GOOS=linux GOARCH=amd64 go build -trimpath -o ../build/bridge/linux-amd64/dsdweb-bridge .
-          GOOS=darwin GOARCH=arm64 go build -trimpath -o ../build/bridge/darwin-arm64/dsdweb-bridge .
-          echo "DSDWEB_BRIDGE_BIN=$GITHUB_WORKSPACE/build/bridge/linux-amd64/dsdweb-bridge" >> "$GITHUB_ENV"
+          mkdir -p ../build/test-results
+          {
+            go test ./...
+            mkdir -p ../build/bridge/{windows-amd64,linux-amd64,darwin-arm64}
+            GOOS=windows GOARCH=amd64 go build -trimpath -o ../build/bridge/windows-amd64/dsdweb-bridge.exe .
+            GOOS=linux GOARCH=amd64 go build -trimpath -o ../build/bridge/linux-amd64/dsdweb-bridge .
+            GOOS=darwin GOARCH=arm64 go build -trimpath -o ../build/bridge/darwin-arm64/dsdweb-bridge .
+            echo "DSDWEB_BRIDGE_BIN=$GITHUB_WORKSPACE/build/bridge/linux-amd64/dsdweb-bridge" >> "$GITHUB_ENV"
+          } 2>&1 | tee ../build/test-results/bridge.log
       - uses: actions/upload-artifact@v4
         with:
           name: dsdweb-bridge
@@ -147,7 +150,7 @@ jobs:
             const logs = {
               'Install pinned emsdk': 'emsdk.log', 'Install dependencies': 'install.log',
               'Build WASM engine': 'engine.log', 'Build web app': 'web.log', Typecheck: 'types.log',
-              'Unit tests': 'unit.log', 'Node engine tests': 'node.tap',
+              'Unit tests': 'unit.log', 'Node engine tests': 'node.tap', 'Test and cross-compile the bridge': 'bridge.log',
               'Install Playwright browsers': 'browsers.log', 'Playwright tests': 'playwright.log',
             };
             const root = path.join('failure-report', 'build', 'test-results');
