@@ -11,7 +11,9 @@ test('records a decoded call to OPFS, restores it after reload and deletes it', 
   await page.getByLabel('Decode mode').selectOption('p25-phase1');
   await page.locator('h1').click();
   await page.keyboard.press('Space');
-  await expect(page.getByRole('status')).toHaveText('Replay complete');
+  const status = page.getByRole('status');
+  await expect(status).toHaveText(/^(Replay complete|Failed)$/, { timeout: 15_000 });
+  await expect(status).toHaveText('Replay complete');
   const recordings = page.getByRole('region', { name: 'Call recordings' });
   const row = recordings.getByRole('listitem').filter({ hasText: /P25p1_slot1_TG1_src1_.*\.wav/ });
   await expect(row).toBeVisible();
@@ -65,6 +67,7 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
   await page.getByLabel('WAV file', { exact: true }).setInputFiles(resolve('build/test-results/wav/p25p1_c4fm_vc.wav'));
   await page.getByLabel('Decode mode').selectOption('p25-phase1');
   await page.getByRole('button', { name: 'Start decode' }).click();
+  await expect(page.getByRole('status')).toHaveText(/^(Replay complete|Failed)$/, { timeout: 15_000 });
   await expect(page.getByText('18.5 dB')).toBeVisible();
   await expect(page.getByText('101 / 3')).toBeVisible();
   const map = page.getByRole('img', { name: 'Radio position map' });
