@@ -4,7 +4,16 @@
 ES module; `packages/inputs/` and `packages/shared/` hold TypeScript contracts and WAV support.
 `tests/` contains Node replay and Playwright coverage; Vitest tests live with their packages.
 `spikes/` preserves Phase 0 experiments. `packages/sync/` holds the IndexedDB store and Supabase
-adapter; `supabase/` holds migrations and [account setup](supabase/README.md). `bridge/` is a placeholder.
+adapter; `supabase/` holds migrations and [account setup](supabase/README.md). `bridge/` holds the
+local network bridge. `apps/web/DEPLOY.md` covers hosting.
+
+## Accounts and storage
+
+The app is fully usable without an account, but guests get no persistent data: settings, lists,
+recordings and keys stay in memory and are lost on reload. Write to localStorage, IndexedDB or OPFS
+only for a signed-in account. Signed-in data syncs, except decryption keys and call recordings,
+which stay on the device. Keep hosting replaceable: Cloudflare and Supabase are current choices,
+so avoid host-only features and reach Supabase only through `@dsdweb/sync`.
 
 The `spikes/` build scripts predate the submodule layout. They build from a dsd-neo checkout with the
 patch series applied as commits (branch `dsdweb/wasm`, see the patch workflow below), not from the
