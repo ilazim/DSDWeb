@@ -9,6 +9,22 @@ The `spikes/` build scripts predate the submodule layout. They build from a dsd-
 patch series applied as commits (branch `dsdweb/wasm`, see the patch workflow below), not from the
 upstream submodule. Use `pnpm build:engine` for current work.
 
+## Engine worker
+
+`createEngine({ moduleUrl })` from `@dsdweb/engine` starts a dedicated worker for each
+run. Serve `dsd-neo.mjs` alongside `dsd-neo.wasm` on a cross-origin isolated page.
+Register `engine.subscribe(['call', 'status'], handler)` and `engine.onExit(handler)` before
+`await engine.start({ input: { kind: 'wav', data }, mode: 'p25-phase1' })`. Use a
+`Uint8Array` for `data`; I/Q replay takes `{ kind: 'iq', data, sidecar }` with the sidecar JSON text.
+`engine.stop()` closes the current session; start again on the same client to replay another file.
+Pass `beforeDecode(command)` to `start` for queries that must complete before a short replay begins.
+
+The worker uses the native API's NDJSON protocol over `postMessage` and a private,
+socket-free session; see [the transport notes](packages/engine/API-TRANSPORT.md).
+Use `command('list_commands')` for discovery. To type another command, add its params
+and successful result to `ApiCommands` in `packages/shared/src/engine-api.ts` using
+`third_party/dsd-neo/docs/api.md`; API errors use the common `ApiResponse` envelope.
+
 ## Build and test
 
 Initialize `git submodule update --init --recursive` and run `corepack pnpm install --frozen-lockfile`.
@@ -18,7 +34,7 @@ and `corepack pnpm test:e2e`. `tools/verify-phase1.ps1` runs those five checks i
 
 The engine uses the pinned `tools/emsdk-version`, `EMSDK` or `.tools/emsdk`, and CMake/Ninja on PATH.
 Sources and CMake state are under `build/wasm/`; deliverables are under `packages/engine/dist/`.
-Playwright uses installed Chrome/Edge on Windows, port 8791 for the local server, and logs to
+Playwright uses installed Chrome/Edge on Windows, port 8791 (override with `DSDWEB_TEST_PORT`) for the local server, and logs to
 `playwright-report/`, `test-results/` and `build/test-results/`.
 
 ## Shared Windows workstation

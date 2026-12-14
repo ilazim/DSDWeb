@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { loadEngine, wavDecodeArgs } from './index';
+import type { FromWorker, ToWorker } from './worker-messages';
+
+const worker = self as unknown as {
+  postMessage(message: FromWorker): void;
+  onmessage: ((event: MessageEvent<ToWorker>) => void) | null;
+};
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const inbound: Uint8Array[] = [];
+let inboundBytes = 0;
+let canDecode = false;
+let finished = false;
+
+function finish(message: Extract<FromWorker, { type: 'exit' | 'error' }>) {
+  if (finished) return;
+  finished = true;
+  worker.postMessage(message);
+}
+
+function read(target: Uint8Array): number {
+  const head = inbound[0];
+  if (!head) return -2; // No bytes available yet (not EOF).
+  const count = Math.min(head.length, target.length);
+  target.set(head.subarray(0, count));
+  if (count === head.length) inbound.shift();
+  else inbound[0] = head.subarray(count);
+  inboundBytes -= count;
+  return count;
+}
+
+async function run({ input, mode, moduleUrl, replayRate }: Extract<ToWorker, { type: 'start' }>) {
+  const engine = await loadEngine(moduleUrl, {
+    noExitRuntime: false,
+    print: (text) => worker.postMessage({ type: 'log', text }),
+    printErr: (text) => worker.postMessage({ type: 'log', text }),
+    stdout: () => {},
+    onExit: (code) => finish({ type: 'exit', code }),
+    onAbort: (reason) => finish({ type: 'error', message: String(reason) }),
+    apiRead: read,
+    apiWrite: (source) => {
+      // TextDecoder cannot read a SharedArrayBuffer view. Copy before the C outbox is reused.
+      const text = decoder.decode(source.slice(), { stream: true });
+      if (text) worker.postMessage({ type: 'ndjson', text });
+    },
+    apiReady: () => canDecode,
+  });
+  engine.FS.mkdir('/work');
+  engine.FS.chdir('/work');
+  const wav = input.kind === 'wav';
+  const args = wavDecodeArgs(mode, '/work/input.wav');
+  if (wav) {
+    engine.FS.writeFile('/work/input.wav', input.data);
+  } else {
+    const sidecar = JSON.parse(input.sidecar);
+    // Use a fixed MEMFS filename; a host path in the original sidecar is not accessible here.
+    const dataFile = typeof sidecar.data_file === 'string' && /\.wav$/i.test(sidecar.data_file) ? 'input.wav' : 'input.iq';
+    sidecar.data_file = dataFile;
+    engine.FS.writeFile(`/work/${dataFile}`, input.data);
+    engine.FS.writeFile('/work/input.iq.json', encoder.encode(JSON.stringify(sidecar)));
+    args.splice(-2, 2, '--iq-replay', '/work/input.iq.json', '--iq-replay-rate', replayRate ?? 'fast');
+  }
+  try {
+    engine.callMain([...args, '--api', '1']); // Enables the private worker session; no port is bound.
+  } catch (error) {
+    if (!(error instanceof Object && 'name' in error && error.name === 'ExitStatus')) throw error;
+  }
+}
+
+worker.onmessage = ({ data }) => {
+  if (finished) return;
+  switch (data.type) {
+    case 'start':
+      void run(data).catch((error) => finish({ type: 'error', message: String(error) }));
+      break;
+    case 'decode':
+      canDecode = true;
+      break;
+    case 'ndjson': {
+      const bytes = encoder.encode(data.text);
+      if (inboundBytes + bytes.length > 1024 * 1024) {
+        finish({ type: 'error', message: 'Engine request mailbox exceeded 1 MiB' });
+        break;
+      }
+      inbound.push(bytes);
+      inboundBytes += bytes.length;
+      break;
+    }
+  }
+};

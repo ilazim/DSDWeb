@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "license": "GPL-3.0-or-later",
+  "dependencies": { "@dsdweb/shared": "workspace:*" },
   "exports": {
     ".": "./src/index.ts",
     "./node": "./dist/node/dsd-neo.js",

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { defineConfig } from '@playwright/test';
 
-const port = 8791;
+const port = Number(process.env.DSDWEB_TEST_PORT ?? 8791);
 
 export default defineConfig({
   testDir: 'tests/e2e',
@@ -15,7 +15,7 @@ export default defineConfig({
     { name: 'edge', use: { browserName: 'chromium', channel: 'msedge' } },
   ],
   webServer: {
-    command: `node spikes/server.mjs ${port}`,
+    command: `corepack pnpm --filter @dsdweb/web exec vite ../.. --config ../../tests/e2e/vite.config.mjs --host 127.0.0.1 --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}/tests/e2e/decoder.html`,
   },
 });

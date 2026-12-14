@@ -1,0 +1,531 @@
+From b778f397355fc997e800cb2842189e966f14a437 Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:35:25 +0600
+Subject: [PATCH] wasm: add a private worker transport to the control API
+
+---
+ apps/dsd-cli/CMakeLists.txt |   2 +-
+ apps/dsd-cli/frontend.c     |  31 +++++++
+ src/api/api_feed.c          |  10 ++-
+ src/api/api_server.c        | 173 ++++++++++++++++++++++++++----------
+ src/dsp/dsd_frame_sync.c    |   6 +-
+ 5 files changed, 170 insertions(+), 52 deletions(-)
+
+diff --git a/apps/dsd-cli/CMakeLists.txt b/apps/dsd-cli/CMakeLists.txt
+index e0c8e21..8e9df45 100644
+--- a/apps/dsd-cli/CMakeLists.txt
++++ b/apps/dsd-cli/CMakeLists.txt
+@@ -8,7 +8,7 @@ target_link_libraries(
+     PRIVATE dsd-neo_engine dsd-neo_feature_rtlsdr dsd-neo_feature_codec2 ${LIBS}
+ )
+ 
+-if(DSD_ENABLE_API)
++if(DSD_ENABLE_API AND NOT EMSCRIPTEN)
+     target_compile_definitions(dsd-neo PRIVATE DSD_CLI_HAS_API=1)
+     target_link_libraries(dsd-neo PRIVATE dsd-neo_api)
+ else()
+diff --git a/apps/dsd-cli/frontend.c b/apps/dsd-cli/frontend.c
+index 7b50330..ccc1da3 100644
+--- a/apps/dsd-cli/frontend.c
++++ b/apps/dsd-cli/frontend.c
+@@ -23,6 +23,11 @@
+ #include <dsd-neo/api/api.h>
+ #include <dsd-neo/app_control/frontend_runtime.h>
+ #include <dsd-neo/runtime/telemetry.h>
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#include <dsd-neo/platform/timing.h>
++#include <dsd-neo/runtime/decode_clock.h>
++#endif
+ #endif
+ 
+ #if DSD_CLI_HAS_TERMINAL_UI
+@@ -66,6 +71,20 @@ api_take_config(dsd_opts* opts, dsd_api_config* cfg) {
+     DSD_SNPRINTF(cfg->token, sizeof cfg->token, "%s", opts->api_token);
+     DSD_SECURE_ZERO(opts->api_token, sizeof opts->api_token);
+ }
++
++#ifdef __EMSCRIPTEN__
++static int
++api_wait_for_worker(void) {
++    const uint64_t deadline = dsd_realtime_mono_ms() + 30000U;
++    while (dsd_realtime_mono_ms() < deadline) {
++        if (MAIN_THREAD_EM_ASM_INT({ return Module['apiReady'](); })) {
++            return 0;
++        }
++        dsd_sleep_ms(5U);
++    }
++    return -1;
++}
++#endif
+ #endif
+ 
+ /* One start/stop pair drives the terminal frontend and/or the API server. Both need the app-control frontend
+@@ -90,6 +109,15 @@ dsd_cli_run_start(dsd_opts* opts, dsd_state* state, void* context) {
+         if (started) {
+             /* The feed's first look, before the decoder runs: every event row from here on reaches subscribers. */
+             dsd_telemetry_publish_both_and_redraw(opts, state);
++#ifdef __EMSCRIPTEN__
++            if (api_wait_for_worker() != 0) {
++                dsd_app_frontend_runtime_stop();
++                dsd_api_stop();
++                g_own_runtime = 0;
++                g_api_enabled = 0;
++                return -1;
++            }
++#endif
+         } else {
+             /* The decoder still runs, as it does when the RTL UDP retune control cannot bind; the reason is logged. */
+             DSD_FPRINTF(stderr, "Failed to start the control/telemetry API; decoding continues without it\n");
+@@ -98,6 +126,9 @@ dsd_cli_run_start(dsd_opts* opts, dsd_state* state, void* context) {
+                 dsd_app_frontend_runtime_stop();
+                 g_own_runtime = 0;
+             }
++#ifdef __EMSCRIPTEN__
++            return -1;
++#endif
+         }
+     }
+ #endif
+diff --git a/src/api/api_feed.c b/src/api/api_feed.c
+index 376574e..6df9ebc 100644
+--- a/src/api/api_feed.c
++++ b/src/api/api_feed.c
+@@ -37,6 +37,9 @@
+ #include <dsd-neo/core/call_state.h>
+ #include <dsd-neo/core/crc_provenance.h>
+ #include <dsd-neo/core/events.h>
++#ifdef __EMSCRIPTEN__
++#include <dsd-neo/core/opts.h>
++#endif
+ #include <dsd-neo/core/position.h>
+ #include <dsd-neo/core/receive_types.h>
+ #include <dsd-neo/core/received_identity.h>
+@@ -1533,7 +1536,12 @@ feed_state(const dsd_state* state, void* user) {
+         feed_cache_drop();
+     }
+     const uint64_t now = dsd_realtime_mono_ms();
+-    if (g_last_telemetry_ms != 0U && now - g_last_telemetry_ms < (uint64_t)DSD_API_TELEMETRY_INTERVAL_MS) {
++    int fast_replay = 0;
++#ifdef __EMSCRIPTEN__
++    /* Offline files can finish before the wall-clock interval allows even one call snapshot. */
++    fast_replay = g_live_opts && (g_live_opts->audio_in_type == AUDIO_IN_WAV || g_live_opts->iq_replay_active);
++#endif
++    if (!fast_replay && g_last_telemetry_ms != 0U && now - g_last_telemetry_ms < (uint64_t)DSD_API_TELEMETRY_INTERVAL_MS) {
+         return;
+     }
+     g_last_telemetry_ms = now;
+diff --git a/src/api/api_server.c b/src/api/api_server.c
+index b0d1496..0551541 100644
+--- a/src/api/api_server.c
++++ b/src/api/api_server.c
+@@ -37,6 +37,10 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#endif
++
+ #if !DSD_PLATFORM_WIN_NATIVE
+ #include <arpa/inet.h>
+ #include <netinet/in.h>
+@@ -143,6 +147,7 @@ ensure_lifecycle_mu(void) {
+     }
+ }
+ 
++#ifndef __EMSCRIPTEN__
+ static int
+ socket_would_block(int err) {
+ #if DSD_PLATFORM_WIN_NATIVE
+@@ -156,6 +161,7 @@ socket_would_block(int err) {
+     return err == EAGAIN || err == EINTR;
+ #endif
+ }
++#endif
+ 
+ /* Compares the whole token buffer whatever the input, so the time taken says nothing about the token. */
+ static int
+@@ -179,6 +185,7 @@ token_matches(const api_server* srv, const char* given) {
+     return diff == 0U;
+ }
+ 
++#ifndef __EMSCRIPTEN__
+ static int
+ is_loopback_addr(const char* addr) {
+     struct in_addr in4;
+@@ -187,6 +194,7 @@ is_loopback_addr(const char* addr) {
+     }
+     return (ntohl(in4.s_addr) >> 24) == 127U;
+ }
++#endif
+ 
+ /*============================================================================
+  * Topics
+@@ -692,11 +700,22 @@ process_pending(api_session* s, dsd_json_buf* scratch) {
+ 
+ /* Read what has arrived. Returns -1 when the connection failed; a peer that finished sending is answered, then
+    closed. */
++static int
++session_recv(api_session* s, char* buf, size_t size) {
++#ifdef __EMSCRIPTEN__
++    (void)s;
++    return MAIN_THREAD_EM_ASM_INT({ return Module['apiRead'](HEAPU8.subarray($0, $0 + $1)); }, buf, size);
++#else
++    const int n = dsd_socket_recv(s->sock, buf, size, 0);
++    return n < 0 && socket_would_block(dsd_socket_get_error()) ? -2 : n;
++#endif
++}
++
+ static int
+ session_read(api_session* s, dsd_json_buf* scratch) {
+     char buf[DSD_API_READ_CHUNK];
+     for (int i = 0; i < DSD_API_READS_PER_WAKE && session_closing(s) == SESSION_OPEN; i++) {
+-        const int n = dsd_socket_recv(s->sock, buf, sizeof buf, 0);
++        const int n = session_recv(s, buf, sizeof buf);
+         if (n > 0) {
+             const int rc = dsd_json_buf_append(&s->pending, buf, (size_t)n);
+             DSD_SECURE_ZERO(buf, (size_t)n);
+@@ -710,7 +729,7 @@ session_read(api_session* s, dsd_json_buf* scratch) {
+             session_close(s, SESSION_CLOSE_AFTER_FLUSH);
+             return 0;
+         }
+-        return socket_would_block(dsd_socket_get_error()) ? 0 : -1;
++        return n == -2 ? 0 : -1;
+     }
+     return 0;
+ }
+@@ -730,12 +749,23 @@ session_flush(api_session* s) {
+     }
+     while (s->sending.len > 0U) {
+         const size_t chunk = (s->sending.len > 65536U) ? 65536U : s->sending.len;
++#ifdef __EMSCRIPTEN__
++        const int n = MAIN_THREAD_EM_ASM_INT({
++            Module['apiWrite'](HEAPU8.subarray($0, $0 + $1));
++            return $1;
++        }, s->sending.data, chunk);
++#else
+         const int n = dsd_socket_send(s->sock, s->sending.data, chunk, DSD_API_SEND_FLAGS);
++#endif
+         if (n > 0) {
+             dsd_json_buf_consume(&s->sending, (size_t)n);
+             continue;
+         }
++#ifdef __EMSCRIPTEN__
++        return -1;
++#else
+         return (n < 0 && socket_would_block(dsd_socket_get_error())) ? 0 : -1;
++#endif
+     }
+     return 0;
+ }
+@@ -754,6 +784,7 @@ session_has_output(api_session* s) {
+ /* End an orderly close (the last reply sent): send our FIN, then read and drop what the peer still sends until it
+    closes too or the linger time runs out. Closing a socket with unread input makes the stack send a reset, which can
+    destroy the reply before the peer reads it -- the parse_error or unauthorized line that explains the close. */
++#ifndef __EMSCRIPTEN__
+ static void
+ session_linger(api_session* s) {
+     char drain[DSD_API_READ_CHUNK];
+@@ -774,6 +805,7 @@ session_linger(api_session* s) {
+     }
+     DSD_SECURE_ZERO(drain, sizeof drain);
+ }
++#endif
+ 
+ static void
+ session_retire(api_session* s) {
+@@ -786,7 +818,9 @@ session_retire(api_session* s) {
+     s->authenticated = 0;
+     s->closing = SESSION_CLOSE_NOW;
+     dsd_mutex_unlock(&s->mu);
++#ifndef __EMSCRIPTEN__
+     (void)dsd_socket_shutdown(s->sock, SHUT_RDWR);
++#endif
+ }
+ 
+ static DSD_THREAD_RETURN_TYPE
+@@ -808,25 +842,34 @@ static DSD_THREAD_RETURN_TYPE
+         const int have_output = session_has_output(s);
+         if (closing == SESSION_CLOSE_AFTER_FLUSH && !have_output) {
+             atomic_store(&s->drained, 1);
++#ifndef __EMSCRIPTEN__
+             session_linger(s);
++#endif
+             break;
+         }
+         if (!authenticated && dsd_realtime_mono_ms() - s->opened_ms >= s->srv->auth_timeout_ms) {
+             /* An idle unauthenticated connection would hold a client slot. */
+             break;
+         }
++#ifdef __EMSCRIPTEN__
++        const int ready = closing == SESSION_OPEN ? DSD_SOCKET_WAIT_READ : 0;
++#else
+         const int events =
+             ((closing == SESSION_OPEN) ? DSD_SOCKET_WAIT_READ : 0) | (have_output ? DSD_SOCKET_WAIT_WRITE : 0);
+         const int ready = dsd_socket_wait(s->sock, events, (unsigned int)DSD_API_POLL_MS);
+         if (ready < 0) {
+             break;
+         }
++#endif
+         if ((ready & DSD_SOCKET_WAIT_READ) != 0 && session_read(s, &scratch) != 0) {
+             break;
+         }
+         if (session_flush(s) != 0) {
+             break;
+         }
++#ifdef __EMSCRIPTEN__
++        dsd_sleep_ms(5U);
++#endif
+     }
+     session_retire(s);
+     dsd_json_buf_free(&scratch);
+@@ -841,7 +884,9 @@ static DSD_THREAD_RETURN_TYPE
+ 
+ static void
+ session_free(api_session* s) {
+-    (void)dsd_socket_close(s->sock);
++    if (s->sock != DSD_INVALID_SOCKET) {
++        (void)dsd_socket_close(s->sock);
++    }
+     dsd_mutex_destroy(&s->mu);
+     dsd_json_buf_free(&s->outbox);
+     dsd_json_buf_free(&s->pending);
+@@ -900,6 +945,49 @@ queue_welcome(api_session* s, int auth_required) {
+     dsd_json_buf_free(&b);
+ }
+ 
++/* The caller owns the socket on failure. The worker uses DSD_INVALID_SOCKET for its private session. */
++static int
++session_start(api_server* srv, dsd_socket_t sock) {
++    api_session* s = (api_session*)calloc(1U, sizeof(*s));
++    if (s == NULL || dsd_mutex_init(&s->mu) != 0) {
++        free(s);
++        return -1;
++    }
++    s->sock = sock;
++    s->srv = srv;
++    dsd_json_buf_init(&s->outbox);
++    dsd_json_buf_init(&s->pending);
++    dsd_json_buf_init(&s->sending);
++    atomic_store(&s->drained, 0);
++    atomic_store(&s->finished, 0);
++    s->opened_ms = dsd_realtime_mono_ms();
++    if (srv->token_len == 0U) {
++        s->authenticated = 1;
++        (void)atomic_fetch_add(&srv->authed_count, 1);
++    }
++    queue_welcome(s, srv->token_len != 0U);
++
++    dsd_mutex_lock(&srv->mu);
++    s->next = srv->sessions;
++    srv->sessions = s;
++    srv->session_count++;
++    dsd_mutex_unlock(&srv->mu);
++    if (dsd_thread_create(&s->thread, session_fn, s) == 0) {
++        return 0;
++    }
++    dsd_mutex_lock(&srv->mu);
++    srv->sessions = s->next; /* Only the single accept thread (or worker startup) adds and reaps sessions. */
++    srv->session_count--;
++    dsd_mutex_unlock(&srv->mu);
++    if (s->authenticated) {
++        (void)atomic_fetch_add(&srv->authed_count, -1);
++    }
++    s->sock = DSD_INVALID_SOCKET;
++    session_free(s);
++    return -1;
++}
++
++#ifndef __EMSCRIPTEN__
+ /* Tell a connection over the limit why, then half-close it. Closing it outright while a request it already sent sits
+    unread would reset the connection, which can discard the reply before the peer reads it; so, as session_linger()
+    does for a session, it stays open and is drained (by refused_service(), without blocking the accept loop) until the
+@@ -972,50 +1060,8 @@ accept_one(api_server* srv) {
+     const int full = srv->session_count >= srv->max_clients || atomic_load(&srv->draining) != 0;
+     dsd_mutex_unlock(&srv->mu);
+     /* Accepted sockets inherit the listener's non-blocking mode on Windows and the BSDs, but not on Linux. */
+-    api_session* s = full ? NULL : (api_session*)calloc(1U, sizeof(*s));
+-    if (s == NULL || dsd_socket_set_nonblocking(c, 1) != 0) {
+-        free(s);
++    if (full || dsd_socket_set_nonblocking(c, 1) != 0 || session_start(srv, c) != 0) {
+         refuse_busy(srv, c);
+-        return;
+-    }
+-    if (dsd_mutex_init(&s->mu) != 0) {
+-        free(s);
+-        refuse_busy(srv, c);
+-        return;
+-    }
+-    s->sock = c;
+-    s->srv = srv;
+-    dsd_json_buf_init(&s->outbox);
+-    dsd_json_buf_init(&s->pending);
+-    dsd_json_buf_init(&s->sending);
+-    atomic_store(&s->drained, 0);
+-    atomic_store(&s->finished, 0);
+-    s->opened_ms = dsd_realtime_mono_ms();
+-    if (srv->token_len == 0U) {
+-        s->authenticated = 1;
+-        (void)atomic_fetch_add(&srv->authed_count, 1);
+-    }
+-    queue_welcome(s, srv->token_len != 0U);
+-
+-    dsd_mutex_lock(&srv->mu);
+-    s->next = srv->sessions;
+-    srv->sessions = s;
+-    srv->session_count++;
+-    dsd_mutex_unlock(&srv->mu);
+-    if (dsd_thread_create(&s->thread, session_fn, s) != 0) {
+-        /* No thread to join: retire it here and unlink it before anyone else can reach it. */
+-        session_retire(s);
+-        dsd_mutex_lock(&srv->mu);
+-        api_session** pp = &srv->sessions;
+-        while (*pp != NULL && *pp != s) {
+-            pp = &(*pp)->next;
+-        }
+-        if (*pp == s) {
+-            *pp = s->next;
+-            srv->session_count--;
+-        }
+-        dsd_mutex_unlock(&srv->mu);
+-        session_free(s);
+     }
+ }
+ 
+@@ -1043,6 +1089,7 @@ static DSD_THREAD_RETURN_TYPE
+     srv->refused_count = 0;
+     DSD_THREAD_RETURN;
+ }
++#endif
+ 
+ enum { DSD_API_RESULT_CHUNK = 8 };
+ 
+@@ -1195,6 +1242,7 @@ config_resolve(const dsd_api_config* in, dsd_api_config* out) {
+     /* Only the text: the token is compared over the whole zero-padded buffer, so stale bytes after a caller's
+        terminator must not come along. */
+     DSD_SNPRINTF(out->token, sizeof out->token, "%s", in->token);
++#ifndef __EMSCRIPTEN__
+     struct in_addr probe;
+     if (inet_pton(AF_INET, out->bind_addr, &probe) != 1) {
+         LOG_ERROR("API: invalid bind address %s (expected numeric IPv4)\n", out->bind_addr);
+@@ -1204,9 +1252,16 @@ config_resolve(const dsd_api_config* in, dsd_api_config* out) {
+         LOG_ERROR("API: refusing non-loopback bind %s without a token\n", out->bind_addr);
+         return -1;
+     }
++#else
++    if (out->token[0] != '\0' || in->bind_addr[0] != '\0') {
++        LOG_ERROR("API: the browser transport does not take a bind address or token\n");
++        return -1;
++    }
++#endif
+     return 0;
+ }
+ 
++#ifndef __EMSCRIPTEN__
+ static dsd_socket_t
+ open_listener(const dsd_api_config* cfg, int* out_port) {
+     struct sockaddr_in addr;
+@@ -1252,6 +1307,7 @@ open_listener(const dsd_api_config* cfg, int* out_port) {
+     *out_port = (int)ntohs(bound.sin_port);
+     return sock;
+ }
++#endif
+ 
+ static void
+ server_free(api_server* srv) {
+@@ -1266,7 +1322,9 @@ server_create(const dsd_api_config* cfg, dsd_socket_t sock, int port) {
+     api_server* srv = (api_server*)calloc(1U, sizeof(*srv));
+     if (srv == NULL || dsd_mutex_init(&srv->mu) != 0) {
+         free(srv);
+-        (void)dsd_socket_close(sock);
++        if (sock != DSD_INVALID_SOCKET) {
++            (void)dsd_socket_close(sock);
++        }
+         return NULL;
+     }
+     srv->listen_sock = sock;
+@@ -1296,11 +1354,16 @@ server_launch(api_server* srv) {
+     }
+     g_srv = srv;
+     dsd_api_feed_start();
++#ifdef __EMSCRIPTEN__
++    if (session_start(srv, DSD_INVALID_SOCKET) != 0) {
++        LOG_ERROR("API: failed to start browser session\n");
++#else
+     if (dsd_thread_create(&srv->accept_thread, accept_fn, srv) != 0) {
+         LOG_ERROR("API: failed to start accept thread\n");
++        (void)dsd_socket_close(srv->listen_sock);
++#endif
+         dsd_api_feed_stop();
+         g_srv = NULL;
+-        (void)dsd_socket_close(srv->listen_sock);
+         server_free(srv);
+         return -1;
+     }
+@@ -1309,8 +1372,10 @@ server_launch(api_server* srv) {
+     } else {
+         LOG_WARN("API: failed to start result pump thread; async results will not be reported\n");
+     }
++#ifndef __EMSCRIPTEN__
+     LOG_INFO("API: listening on %s:%d%s\n", srv->config.bind_addr, srv->port,
+              srv->token_len != 0U ? " (token required)" : "");
++#endif
+     return 0;
+ }
+ 
+@@ -1329,6 +1394,13 @@ dsd_api_start(const dsd_api_config* config) {
+             LOG_ERROR("API: already running with a different configuration\n");
+         }
+     } else if (rc == 0) {
++#ifdef __EMSCRIPTEN__
++        const int attached = MAIN_THREAD_EM_ASM_INT({
++            return typeof Module['apiRead'] === 'function' && typeof Module['apiWrite'] === 'function'
++                && typeof Module['apiReady'] === 'function';
++        });
++        api_server* srv = attached ? server_create(&cfg, DSD_INVALID_SOCKET, 0) : NULL;
++#else
+         int port = 0;
+         dsd_socket_t sock = DSD_INVALID_SOCKET;
+         if (dsd_socket_init() != 0) {
+@@ -1337,6 +1409,7 @@ dsd_api_start(const dsd_api_config* config) {
+             sock = open_listener(&cfg, &port);
+         }
+         api_server* srv = (sock != DSD_INVALID_SOCKET) ? server_create(&cfg, sock, port) : NULL;
++#endif
+         rc = (srv != NULL) ? server_launch(srv) : -1;
+     }
+     dsd_mutex_unlock(&g_lifecycle_mu);
+@@ -1393,9 +1466,11 @@ dsd_api_stop(void) {
+     dsd_json_buf_free(&b);
+     server_drain_sessions(srv);
+     atomic_store(&srv->stop, 1);
++#ifndef __EMSCRIPTEN__
+     dsd_thread_join(srv->accept_thread);
+-    reap_sessions(srv, 1);
+     (void)dsd_socket_close(srv->listen_sock);
++#endif
++    reap_sessions(srv, 1);
+     g_srv = NULL;
+     for (int t = 0; t < DSD_API_TOPIC_COUNT; t++) {
+         atomic_store(&g_topic_interest[t], 0);
+diff --git a/src/dsp/dsd_frame_sync.c b/src/dsp/dsd_frame_sync.c
+index 5a118cc..97a1151 100644
+--- a/src/dsp/dsd_frame_sync.c
++++ b/src/dsp/dsd_frame_sync.c
+@@ -265,7 +265,11 @@ frame_sync_publish_ui_throttled(const dsd_opts* opts, dsd_state* state) {
+ 
+     const uint64_t now_ms = dsd_realtime_mono_ms();
+     const uint64_t last_ms = dsd_atomic_u64_load_relaxed(&g_frame_sync_ui_last_publish_ms);
+-    if (last_ms != 0 && (now_ms - last_ms) < DSD_FRAME_SYNC_UI_PUBLISH_INTERVAL_MS) {
++    int fast_replay = 0;
++#ifdef __EMSCRIPTEN__
++    fast_replay = opts->audio_in_type == AUDIO_IN_WAV || opts->iq_replay_active;
++#endif
++    if (!fast_replay && last_ms != 0 && (now_ms - last_ms) < DSD_FRAME_SYNC_UI_PUBLISH_INTERVAL_MS) {
+         return;
+     }
+ 
+-- 
+2.56.1.windows.2
+

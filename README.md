@@ -12,14 +12,15 @@ The first target is Windows 10/11 with desktop Chrome and Edge. macOS, Linux, An
 **Phase 1: repository and toolchain.** The React app shows browser isolation status. The separate
 WebAssembly engine build and its tests exercise decoding in Node, Chromium and Edge. The decoder is not yet connected to the app UI.
 
-Phase 0 feasibility results:
+Feasibility and implementation results:
 
-| Spike | State | Results |
+| Milestone | State | Results |
 | --- | --- | --- |
 | 0.1 dsd-neo built to WebAssembly, decoding in Node and the browser | Working: 18/18 upstream I/Q fixture tests pass; output matches the official Windows build | [spikes/engine/RESULTS.md](spikes/engine/RESULTS.md) |
 | 0.1 codec2 (M17 voice) and WAV input | Working: P25 Phase 1 and DMR voice decode from WAV in Chrome and Edge; M17 voice with codec2 1.2.0 | [spikes/deps/RESULTS.md](spikes/deps/RESULTS.md) |
 | 0.2 RTL-SDR over WebUSB | Working: live P25 Phase 1 control channel decoded in Chrome and Edge with no transfer errors or overruns; 20/20 retunes in each browser (about 180 ms, about 1.4 s when the dongle's -9 fault forces a reopen). 10-minute runs deferred to Phase 7; the libusb approach is not pursued | [spikes/rtl/RESULTS.md](spikes/rtl/RESULTS.md) |
 | 0.3 Threads, performance and CPU budget | Measured: full-rate replay at 10–21× real time in Chrome and Edge; paced decode uses 14–27% of one CPU thread | [spikes/perf/RESULTS.md](spikes/perf/RESULTS.md) |
+| 2. Engine worker and control/telemetry | Dedicated worker and typed client for file replay, dsd-neo commands and telemetry | [packages/engine/API-TRANSPORT.md](packages/engine/API-TRANSPORT.md) |
 
 ## Layout
 

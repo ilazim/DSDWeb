@@ -155,8 +155,9 @@ dependency('dsd-neo', [mbe.key, snd.key, codec.key, ...patches.map((path) => rea
 add_executable(dsd-neo-browser)
 target_sources(dsd-neo-browser PRIVATE "$<TARGET_PROPERTY:dsd-neo,SOURCES>")
 target_include_directories(dsd-neo-browser PRIVATE "$<TARGET_PROPERTY:dsd-neo,INCLUDE_DIRECTORIES>")
-target_compile_definitions(dsd-neo-browser PRIVATE "$<TARGET_PROPERTY:dsd-neo,COMPILE_DEFINITIONS>")
-target_link_libraries(dsd-neo-browser PRIVATE "$<TARGET_PROPERTY:dsd-neo,LINK_LIBRARIES>")
+target_compile_definitions(dsd-neo-browser PRIVATE
+    "$<FILTER:$<TARGET_PROPERTY:dsd-neo,COMPILE_DEFINITIONS>,EXCLUDE,^DSD_CLI_HAS_API=>" DSD_CLI_HAS_API=1)
+target_link_libraries(dsd-neo-browser PRIVATE "$<TARGET_PROPERTY:dsd-neo,LINK_LIBRARIES>" dsd-neo_api)
 target_link_options(dsd-neo-browser PRIVATE ${browserFlags.join(' ')})
 target_link_options(dsd-neo PRIVATE ${nodeFlags.join(' ')})
 set_target_properties(dsd-neo-browser PROPERTIES OUTPUT_NAME dsd-neo SUFFIX .mjs
@@ -167,7 +168,7 @@ set_target_properties(dsd-neo PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${cmakePath(j
   configure(source, binary, [
     `-DCMAKE_PREFIX_PATH=${prefixes}`, `-DCMAKE_FIND_ROOT_PATH=${prefixes}`,
     `-Dmbe-neo_DIR=${mbe.prefix}/lib/cmake/mbe-neo`, `-DSndFile_DIR=${snd.prefix}/lib/cmake/SndFile`,
-    '-DBUILD_TESTING=OFF', '-DDSD_ENABLE_TERMINAL_UI=OFF', '-DDSD_ENABLE_QT_UI=OFF', '-DDSD_ENABLE_API=OFF',
+    '-DBUILD_TESTING=OFF', '-DDSD_ENABLE_TERMINAL_UI=OFF', '-DDSD_ENABLE_QT_UI=OFF', '-DDSD_ENABLE_API=ON',
     '-DDSD_ENABLE_RTLSDR=OFF', '-DDSD_ENABLE_SOAPYSDR=OFF', '-DDSD_ENABLE_AIRSPY=OFF',
     '-DDSD_FORCE_RADIO_PIPELINE=ON', '-DDSD_AUDIO_BACKEND=none', '-DCMAKE_DISABLE_FIND_PACKAGE_CODEC2=OFF',
     '-DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_EXPAT=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_Libusb=ON',
