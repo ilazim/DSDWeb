@@ -13,6 +13,8 @@ node_modules/
 *.log
 playwright-report/
 test-results/
+.wrangler/
+supabase/.temp/
 
 # Spike results, downloads, generated data and browser profiles
 spikes/**/results/

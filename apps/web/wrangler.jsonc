@@ -1,0 +1,10 @@
+// Static deployment on Cloudflare Workers. No Worker script: the site is plain files, so it can
+// move to any host that serves dist/ with the headers in public/_headers.
+{
+  "name": "dsdweb",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
