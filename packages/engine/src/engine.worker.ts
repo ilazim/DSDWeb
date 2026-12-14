@@ -3,6 +3,7 @@ import { loadEngine, wavDecodeArgs } from './index';
 import type { FromWorker, ToWorker } from './worker-messages';
 import { channelsFor, pcmHeader, writePcm } from './pcm-ring';
 import { createVisualWriter } from './visuals';
+import { sessionKeyArgs } from './session-keys';
 
 const worker = self as unknown as {
   postMessage(message: FromWorker, transfer?: Transferable[]): void;
@@ -35,7 +36,7 @@ function read(target: Uint8Array): number {
   return count;
 }
 
-async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, visualBuffer }: Extract<ToWorker, { type: 'start' }>) {
+async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, visualBuffer, keys }: Extract<ToWorker, { type: 'start' }>) {
   const frameBytes = channelsFor(mode) * 2;
   const buffer = new Uint8Array(160 * frameBytes); // Batch the MEMFS stdout callback into 20 ms blocks.
   let used = 0;
@@ -79,6 +80,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
   engine.FS.mkdir('/work');
   engine.FS.chdir('/work');
   const args = wavDecodeArgs(mode, '/work/input.wav');
+  const keyArgs = keys ? sessionKeyArgs(keys, (path, bytes) => engine.FS.writeFile(path, bytes)) : [];
   if (input.kind === 'wav') {
     engine.FS.writeFile('/work/input.wav', input.data);
   } else if (input.kind === 'iq') {
@@ -116,7 +118,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
         if (canDecode) engine._dsdweb_capture_visuals?.();
       }, 1000 / 30);
     }
-    engine.callMain([...args, '--api', '1']); // Enables the private worker session; no port is bound.
+    engine.callMain([...args, ...keyArgs, '--api', '1']); // Enables the private worker session; no port is bound.
   } catch (error) {
     if (!(error instanceof Object && 'name' in error && error.name === 'ExitStatus')) throw error;
   }

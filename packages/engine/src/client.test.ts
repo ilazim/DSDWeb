@@ -46,6 +46,21 @@ function setup() {
 }
 
 describe('Engine client', () => {
+  it('sends keys only in the selected session’s worker startup message', async () => {
+    const { engine, workers } = setup();
+    const keys = [{ kind: 'rc4-des', value: '123456789a' }] as const;
+    const started = engine.start({ ...options, keys });
+    expect(workers[0].sent).toEqual([expect.objectContaining({ type: 'start', keys })]);
+    workers[0].lines(welcome);
+    await started;
+    workers[0].emit({ type: 'exit', code: 0 });
+    const restarted = engine.start(options);
+    expect(workers[1].sent[0]).not.toHaveProperty('keys');
+    workers[1].lines(welcome);
+    await restarted;
+    workers[1].emit({ type: 'exit', code: 0 });
+  });
+
   it('frames split and batched NDJSON and correlates interleaved replies by ID', async () => {
     const { engine, workers } = setup();
     const received: unknown[] = [];

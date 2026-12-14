@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { replay } from './node-engine.mjs';
+import { fileURLToPath } from 'node:url';
+import { replay, results, runDecoder } from './node-engine.mjs';
 
 // Same modes, regexes and minimum matches as spikes/engine/run-fixtures.mjs.
 const cases = [
@@ -39,4 +43,39 @@ test('M17 Codec2 produces nonzero PCM', () => {
   assert.match(log, /CODEC2:/);
   assert.equal(stdout.length % 2, 0);
   assert.ok(stdout.some((byte) => byte !== 0), 'Expected nonempty, nonzero PCM');
+});
+
+const cryptoTools = fileURLToPath(new URL('../packages/engine/dist/test/', import.meta.url));
+for (const cipher of ['aes_ofb', 'des', 'rc4']) {
+  test(`wasm ${cipher} matches upstream known-answer vectors`, () => {
+    execFileSync(process.execPath, [join(cryptoTools, `dsd-web-test-${cipher}.cjs`)], { timeout: 10_000 });
+  });
+}
+
+test('M17 AES reference ciphertext decodes to the clear replay with a session key', () => {
+  mkdirSync(results, { recursive: true });
+  const cwd = mkdtempSync(join(results, 'm17-aes-'));
+  const clear = 'clear.bin';
+  const encrypted = 'encrypted.bin';
+  execFileSync(process.execPath, [join(cryptoTools, 'dsd-web-m17-fixture.cjs'), clear, encrypted], { cwd, timeout: 10_000 });
+
+  // Public test key from dsd-neo's m17_reference_vectors.h, not a user key.
+  const key = ['--m17-aes-key', '000102030405060708090a0b0c0d0e0f'];
+  const decode = (label, input, options = [], binary) =>
+    runDecoder(label, cwd, ['-fz', '-Z', '-o', '-', '-i', input, ...options], binary);
+  const plaintext = decode('clear', clear);
+  const locked = decode('locked', encrypted);
+  const unlocked = decode('unlocked', encrypted, key);
+  const codecFrames = ({ log }) => log.match(/CODEC2: [^\r\n]+/g) ?? [];
+  assert.match(locked.log, /\*Encrypted\*/);
+  assert.equal(codecFrames(locked).length, 0);
+  assert.ok(plaintext.stdout.some(byte => byte !== 0), 'clear replay must produce nonzero PCM');
+  const frames = codecFrames(unlocked);
+  assert.equal(frames.length, 24);
+  assert.deepEqual(frames, codecFrames(plaintext));
+  assert.deepEqual(unlocked.stdout, plaintext.stdout);
+  if (process.env.DSDWEB_NATIVE_CLI) {
+    const native = decode('native-unlocked', encrypted, key, process.env.DSDWEB_NATIVE_CLI);
+    assert.deepEqual(codecFrames(native), frames);
+  }
 });

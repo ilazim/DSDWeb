@@ -18,6 +18,12 @@ VFO and add `-rigctl 127.0.0.1:4532` to the PCM bridge command. The decoder's na
 client can then tune the receiver and follow grants. Start on the control channel, select the
 appropriate decode mode, load a channel map if the system requires one, and enable **Trunking**.
 
+If pairing succeeds but the browser reports **Sample source unavailable**, check that the
+upstream is listening before clicking **Connect**. On Windows, the PothosSDR `rtl_tcp` took
+about six seconds to initialize the dongle before opening its IPv4 listener. When using
+`rtl_tcp -a 127.0.0.1 -p 1234`, set the bridge endpoint to `127.0.0.1:1234` and wait for
+`netstat -ano` to show that address as `LISTENING`, then reconnect in the browser.
+
 ## Pair in the browser
 
 1. In **Source**, select **Network bridge**. Enter the URL and pairing token printed by the

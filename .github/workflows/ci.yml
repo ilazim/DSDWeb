@@ -105,6 +105,28 @@ jobs:
       - name: Unit tests
         id: unit
         run: pnpm test:unit --reporter=default --reporter=junit --outputFile.junit=build/test-results/unit.xml 2>&1 | tee build/test-results/unit.log
+      - name: Build native decoder for the encrypted replay comparison
+        id: native
+        run: |
+          {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libssl-dev libsndfile1-dev libcodec2-dev
+            prefix="$PWD/build/native/prefix"
+            cmake -S third_party/mbelib-neo -B build/native/mbe -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
+              -DBUILD_SHARED_LIBS=OFF -DMBELIB_BUILD_TESTS=OFF -DMBELIB_BUILD_EXAMPLES=OFF -DMBELIB_ENABLE_NATIVE=OFF
+            cmake --build build/native/mbe
+            cmake --install build/native/mbe
+            cmake -S third_party/dsd-neo -B build/native/dsd -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix" -DBUILD_TESTING=OFF \
+              -DDSD_ENABLE_TERMINAL_UI=OFF -DDSD_ENABLE_QT_UI=OFF -DDSD_AUDIO_BACKEND=none \
+              -DDSD_ENABLE_RTLSDR=OFF -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_ENABLE_AIRSPY=OFF \
+              -DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON -DCMAKE_DISABLE_FIND_PACKAGE_EXPAT=ON \
+              -DCMAKE_DISABLE_FIND_PACKAGE_Libusb=ON -DDSD_ENABLE_HARDENING=OFF -DDSD_WARNINGS_AS_ERRORS=OFF \
+              -DDSD_REQUIRE_CODEC2=ON -DDSD_ENABLE_NATIVE=OFF -DDSD_ENABLE_LTO=OFF
+            cmake --build build/native/dsd --target dsd-neo
+            echo "DSDWEB_NATIVE_CLI=$PWD/build/native/dsd/apps/dsd-cli/dsd-neo" >> "$GITHUB_ENV"
+          } 2>&1 | tee build/test-results/native.log
       - name: Node engine tests
         id: node
         run: pnpm test:engine 2>&1 | tee build/test-results/node.tap
@@ -151,6 +173,7 @@ jobs:
               'Install pinned emsdk': 'emsdk.log', 'Install dependencies': 'install.log',
               'Build WASM engine': 'engine.log', 'Build web app': 'web.log', Typecheck: 'types.log',
               'Unit tests': 'unit.log', 'Node engine tests': 'node.tap', 'Test and cross-compile the bridge': 'bridge.log',
+              'Build native decoder for the encrypted replay comparison': 'native.log',
               'Install Playwright browsers': 'browsers.log', 'Playwright tests': 'playwright.log',
             };
             const root = path.join('failure-report', 'build', 'test-results');

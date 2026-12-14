@@ -143,6 +143,8 @@ const browserFlags = [
 ];
 const patchDir = join(root, 'patches', 'dsd-neo');
 const patches = readdirSync(patchDir).filter((file) => file.endsWith('.patch')).sort().map((file) => join(patchDir, file));
+const fixtureSource = join(root, 'tests', 'm17-key-fixture.c');
+const testDist = cmakePath(join(dist, 'test'));
 dependency('dsd-neo', [mbe.key, snd.key, codec.key, ...patches.map((path) => readFileSync(path))], (source, binary) => {
   // Give git apply its own root so it cannot interpret paths relative to the enclosing repo.
   git(['init', '--quiet'], source);
@@ -162,7 +164,13 @@ target_link_options(dsd-neo-browser PRIVATE ${browserFlags.join(' ')})
 target_link_options(dsd-neo PRIVATE ${nodeFlags.join(' ')})
 set_target_properties(dsd-neo-browser PROPERTIES OUTPUT_NAME dsd-neo SUFFIX .mjs
     RUNTIME_OUTPUT_DIRECTORY "${cmakePath(join(dist, 'browser'))}")
-set_target_properties(dsd-neo PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${cmakePath(join(dist, 'node'))}")
+ set_target_properties(dsd-neo PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${cmakePath(join(dist, 'node'))}")
+add_executable(dsd-web-m17-fixture "${cmakePath(fixtureSource)}")
+target_include_directories(dsd-web-m17-fixture PRIVATE
+    "\${PROJECT_SOURCE_DIR}/src/protocol/m17" "\${PROJECT_SOURCE_DIR}/tests/protocol/m17/fixtures")
+target_link_libraries(dsd-web-m17-fixture PRIVATE dsd-neo_proto_m17 dsd-neo_crypto)
+target_link_options(dsd-web-m17-fixture PRIVATE -pthread -sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1)
+set_target_properties(dsd-web-m17-fixture PROPERTIES SUFFIX .cjs RUNTIME_OUTPUT_DIRECTORY "${testDist}")
 `);
   const prefixes = [mbe.prefix, snd.prefix, codec.prefix].join(';');
   configure(source, binary, [
@@ -173,14 +181,19 @@ set_target_properties(dsd-neo PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${cmakePath(j
     '-DDSD_FORCE_RADIO_PIPELINE=ON', '-DDSD_AUDIO_BACKEND=none', '-DCMAKE_DISABLE_FIND_PACKAGE_CODEC2=OFF',
     '-DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_EXPAT=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_Libusb=ON',
     '-DDSD_ENABLE_NATIVE=OFF', '-DDSD_ENABLE_HARDENING=OFF', '-DDSD_WARNINGS_AS_ERRORS=OFF',
+    `-DDSD_WEB_CRYPTO_TESTS=${testDist}`,
     '-DCMAKE_C_FLAGS=-pthread -msimd128 -fexceptions', '-DCMAKE_CXX_FLAGS=-pthread -msimd128 -fexceptions',
   ]);
 }, (binary) => {
-  for (const [directory, entry] of [['node', 'dsd-neo.js'], ['browser', 'dsd-neo.mjs']]) {
+  const cryptoTests = ['dsd-web-test-aes_ofb', 'dsd-web-test-des', 'dsd-web-test-rc4', 'dsd-web-m17-fixture'];
+  const entries = [['node', 'dsd-neo.js'], ['browser', 'dsd-neo.mjs'], ...cryptoTests.map(name => ['test', `${name}.cjs`])];
+  for (const [directory, entry] of entries) {
     // CMake tracks the JS link output. Re-link if its companion wasm was removed.
-    if (!existsSync(join(dist, directory, 'dsd-neo.wasm'))) rmSync(join(dist, directory, entry), { force: true });
+    if (!existsSync(join(dist, directory, entry.replace(/\.[^.]+$/, '.wasm')))) {
+      rmSync(join(dist, directory, entry), { force: true });
+    }
   }
-  run('cmake', ['--build', binary, '--target', 'dsd-neo', 'dsd-neo-browser', '--', '-k', '0']);
+  run('cmake', ['--build', binary, '--target', 'dsd-neo', 'dsd-neo-browser', ...cryptoTests, '--', '-k', '0']);
 });
 copyFileSync(join(import.meta.dirname, 'dist-package.json'), join(dist, 'node', 'package.json'));
 console.log(`Engine artifacts: ${dist}`);

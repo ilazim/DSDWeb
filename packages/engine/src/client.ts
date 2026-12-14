@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { ApiCommand, ApiParams, ApiResponse, ApiTelemetry, ApiTopic, ApiWelcome } from '@dsdweb/shared';
+import type { ApiCommand, ApiParams, ApiResponse, ApiTelemetry, ApiTopic, ApiWelcome, RadioKey } from '@dsdweb/shared';
 import type { VoiceMode } from './index';
 import type { EngineInput, FromWorker, ToWorker } from './worker-messages';
 import { createAudio, type EngineAudio } from './audio';
@@ -11,6 +11,8 @@ export interface StartOptions {
   input: EngineInput;
   mode: VoiceMode;
   replayRate?: 'fast' | 'realtime';
+  /** Keys for this worker session, loaded before decoding starts. */
+  keys?: readonly RadioKey[];
   /** I/Q visual snapshot buffer from createVisualReader(). */
   visualBuffer?: SharedArrayBuffer;
   /** Run API queries after welcome/initial subscribe, before the first sample is decoded. */
