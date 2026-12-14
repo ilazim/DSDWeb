@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { CallSlot } from '@dsdweb/shared';
 import { useReceiver } from './receiver-store';
+import { syncLabel } from './sync-label';
 
 function CallCard({ call, decoding }: { call: CallSlot; decoding: boolean }) {
   const active = decoding && call.state === 2;
@@ -70,7 +71,7 @@ export function SystemPanel() {
         <div><dt>System ID</dt><dd>{current ? `0x${current.sysid.toString(16).toUpperCase()}` : '—'}</dd></div>
         {current?.wacn != null && <div><dt>WACN</dt><dd>{current.wacn.toString(16).toUpperCase()}</dd></div>}
         <div><dt>Frequency</dt><dd>{frequency ? `${(frequency / 1e6).toFixed(5)} MHz` : '—'}</dd></div>
-        <div><dt>Sync</dt><dd>{sync === undefined ? '—' : sync < 0 ? 'Searching' : `Type ${sync}`}</dd></div>
+        <div><dt>Sync</dt><dd>{syncLabel(sync)}</dd></div>
       </dl>
       {!current && lastSite && <p className="muted mt-3 text-xs wrap-anywhere">Last event: {lastSite}</p>}
       {showNotice && <p className="muted mt-3 text-sm wrap-anywhere">{notice}</p>}

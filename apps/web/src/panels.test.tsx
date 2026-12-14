@@ -90,7 +90,7 @@ it('hides clipping during replay and retains validated P25 state at EOF', () => 
     receive({ type: 'status', seq: 5, synctype: -1, available: false, message: null });
     useReceiver.setState({ phase: 'Replay complete' });
   });
-  for (const text of ['P25p1', '0x293', 'Type 0', 'Last known · Ended']) expect(screen.getByText(text)).toBeTruthy();
+  for (const text of ['P25p1', '0x293', '+P25p1', 'Last known · Ended']) expect(screen.getByText(text)).toBeTruthy();
   expect(screen.queryByText('Searching')).toBeNull();
   act(startReceiver);
   expect(screen.queryByText('0x293')).toBeNull();

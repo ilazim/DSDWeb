@@ -24,6 +24,7 @@ test('decoder app replays P25 and DMR through the file picker', async ({ page },
     await expect(system.getByText(/(?:Input|RF) Level CLIP/i)).toHaveCount(0);
     if (mode === 'p25-phase1') {
       await expect(system.getByText('0x293', { exact: true })).toBeVisible();
+      await expect(system.getByText('+P25p1', { exact: true })).toBeVisible();
       const path = testInfo.outputPath('p25-receiver.png');
       await page.screenshot({ path });
       await testInfo.attach('P25 receiver', { path, contentType: 'image/png' });

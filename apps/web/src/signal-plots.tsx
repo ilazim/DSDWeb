@@ -80,16 +80,24 @@ function drawConstellation(ctx: CanvasRenderingContext2D, xy: Float32Array) {
 function drawEye(ctx: CanvasRenderingContext2D, samples: Float32Array, sps: number) {
   const { width, height } = ctx.canvas;
   grid(ctx, 4, 2);
-  const span = 2 * sps;
-  const scale = 0.45 * height / peak(samples);
-  ctx.strokeStyle = '#77f3c750';
-  // Overlay two symbol periods, advancing one symbol per trace, like the terminal eye view.
-  const start = Math.max(0, Math.floor((samples.length - 64 * sps) / sps) * sps);
-  for (let offset = start; offset + span < samples.length; offset += sps) {
-    ctx.beginPath();
-    ctx.moveTo(0, height / 2 - samples[offset] * scale);
-    for (let i = 1; i <= span; i++) ctx.lineTo(i * width / span, height / 2 - samples[offset + i] * scale);
-    ctx.stroke();
+  const span = Math.max(8, 2 * sps);
+  const scale = (height / 2 - 1) / peak(samples);
+  const density = new Uint16Array(span * height);
+  let largest = 1;
+  // Match the terminal's eye_accumulate_density: fold the ring window by its
+  // two-symbol phase, without interpolating lines across different symbols.
+  for (let i = 0; i < samples.length; i++) {
+    const row = Math.round(height / 2 - samples[i] * scale);
+    const cell = row * span + i % span;
+    largest = Math.max(largest, ++density[cell]);
+  }
+  for (let y = 0; y < height; y++) {
+    for (let phase = 0; phase < span; phase++) {
+      const count = density[y * span + phase];
+      if (!count) continue;
+      ctx.fillStyle = `rgba(119,243,199,${0.18 + 0.82 * Math.sqrt(count / largest)})`;
+      ctx.fillRect(Math.round(phase * (width - 1) / (span - 1)), y, 2, 2);
+    }
   }
 }
 
