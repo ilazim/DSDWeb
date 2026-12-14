@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   verify:
+    if: github.head_ref != 'ci-read-historical-failures'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -82,3 +83,31 @@ jobs:
             playwright-report/
             test-results/
           if-no-files-found: ignore
+
+  historical-diagnosis:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci-read-historical-failures'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const output = [];
+            for (const [pr, job_id] of [[12, 151888910930], [14, 151895330463]]) {
+              try {
+                const { data } = await github.rest.actions.getJobForWorkflowRun({ owner, repo, job_id });
+                const step = data.steps.find(item => item.conclusion === 'failure');
+                output.push(`PR #${pr}: ${step?.name ?? data.conclusion}`);
+                const log = await github.rest.actions.downloadJobLogsForWorkflowRun({ owner, repo, job_id });
+                const text = typeof log.data === 'string' ? log.data : Buffer.from(log.data).toString('utf8');
+                const failures = text.split('\n').map(line => line.replace(/^\d{4}-\d\d-\d\dT\S+ /, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''))
+                  .filter(line => /^(?:\s*\d+\) \[|not ok \d+|\s*[x✘]\s+\d+ \[|\s*Error: |\s*> .*tests\/|FAILED:|CMake Error)/.test(line));
+                output.push(...failures.slice(-14));
+              } catch (error) { output.push(`PR #${pr} diagnostics unavailable: HTTP ${error.status ?? 'unknown'}`); }
+            }
+            const body = output.join('\n').replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch]);
+            await github.rest.issues.createComment({ owner, repo, issue_number, body: `Historical CI diagnosis\n\n<pre>${body}</pre>` });
