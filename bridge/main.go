@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package main
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type config struct {
+	mode, endpoint, rig, origin string
+}
+
+func (c config) validate() error {
+	switch c.mode {
+	case "rtl-tcp", "pcm-tcp", "pcm-udp":
+	default:
+		return errors.New("mode must be rtl-tcp, pcm-tcp or pcm-udp")
+	}
+	if c.mode == "rtl-tcp" && c.rig != "" {
+		return errors.New("rigctl is for PCM input; rtl_tcp tunes through its own connection")
+	}
+	if c.mode == "pcm-udp" {
+		if _, err := validPort(c.endpoint); err != nil {
+			return errors.New("UDP endpoint must be a port on 127.0.0.1")
+		}
+	} else if err := validatePeer(c.endpoint); err != nil {
+		return err
+	}
+	if c.rig != "" {
+		if err := validatePeer(c.rig); err != nil {
+			return err
+		}
+	}
+	if c.origin != "" {
+		u, err := url.Parse(c.origin)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || c.origin != "https://"+u.Host {
+			return errors.New("origin must be an exact HTTPS origin, without a path or credentials")
+		}
+	}
+	return nil
+}
+
+func validatePeer(peer string) error {
+	host, port, err := net.SplitHostPort(peer)
+	if err != nil || host == "" {
+		return errors.New("TCP endpoint must be host:port")
+	}
+	_, err = validPort(port)
+	return err
+}
+
+func validPort(port string) (int, error) {
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, errors.New("port must be 1–65535")
+	}
+	return n, nil
+}
+
+func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
+
+func main() {
+	var cfg config
+	port := flag.Int("port", 8765, "WebSocket port on 127.0.0.1 (0 chooses a free port)")
+	flag.StringVar(&cfg.mode, "mode", "rtl-tcp", "rtl-tcp, pcm-tcp or pcm-udp")
+	flag.StringVar(&cfg.endpoint, "endpoint", "", "upstream TCP host:port or local UDP port")
+	flag.StringVar(&cfg.rig, "rigctl", "", "optional SDR++ rigctl host:port in PCM mode")
+	flag.StringVar(&cfg.origin, "origin", "", "additional allowed HTTPS app origin")
+	flag.Parse()
+	if cfg.endpoint == "" {
+		cfg.endpoint = map[string]string{"rtl-tcp": "127.0.0.1:1234", "pcm-tcp": "127.0.0.1:7355", "pcm-udp": "7355"}[cfg.mode]
+	}
+	if err := cfg.validate(); err != nil {
+		log.Fatal(err)
+	}
+	listener, err := net.Listen("tcp4", loopback(*port))
+	if err != nil {
+		log.Fatal(err)
+	}
+	var secret [24]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		log.Fatal(err)
+	}
+	token := base64.RawURLEncoding.EncodeToString(secret[:])
+	server := &http.Server{Handler: newBridge(cfg, token), ReadHeaderTimeout: 3 * time.Second,
+		WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
+	fmt.Printf("Bridge URL: ws://%s/bridge\nPairing token: %s\n", listener.Addr(), token)
+	log.Fatal(server.Serve(listener))
+}
+
+func allowedOrigin(origin, production string) bool {
+	if production != "" && origin == production {
+		return true
+	}
+	hostport, ok := strings.CutPrefix(origin, "http://")
+	if !ok {
+		return false
+	}
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil || (host != "localhost" && host != "127.0.0.1" && host != "::1") {
+		return false
+	}
+	switch port {
+	case "5173", "4173", "8791", "8792", "8793", "8794":
+		return true
+	}
+	return false
+}

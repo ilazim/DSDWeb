@@ -46,7 +46,8 @@ export function App() {
             <SystemPanel />
           </div>
           {visuals && <SignalPlots reader={visuals} active={busy} />}
-          <TrunkingPanel command={command} radioRunning={radioRunning} />
+          <TrunkingPanel command={command} radioRunning={radioRunning || (phase === 'Decoding' && live?.kind === 'bridge' && live.tunable)}
+            rigctl={live?.kind === 'bridge' && live.options.mode === 'pcm' && live.options.rigctl} />
           <ActivityPanel />
           <PositionMap />
           <RecordingsPanel revision={recordingsRevision} recording={recording} setRecording={setRecording} captureError={captureError} />

@@ -10,5 +10,6 @@ export { readPcm16Wav } from './wav';
 export { detectInputCapabilities } from './capabilities';
 export { openMicrophone, type MicrophoneInput } from './microphone';
 export { RtlSdrInput } from './rtl-sdr';
+export { BridgeInput, defaultBridgeUrl } from './bridge';
 export type { RtlStatus } from './rtl-runtime';
 export type { RtlSdrSettings } from '@dsdweb/shared';

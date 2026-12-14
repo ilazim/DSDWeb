@@ -1,0 +1,211 @@
+From fb96c774f64d6a3da4c6defabcad333dc5e29c0a Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:12:53 +0600
+Subject: [PATCH] wasm: route bridge RTL and rigctl through shared memory
+
+---
+ src/io/control/dsd_rigctl.c | 112 ++++++++++++++++++++++++++++++++++--
+ src/io/radio/rtl_device.cpp |   7 ++-
+ 2 files changed, 110 insertions(+), 9 deletions(-)
+
+diff --git a/src/io/control/dsd_rigctl.c b/src/io/control/dsd_rigctl.c
+index 6e50b39..9b30a30 100644
+--- a/src/io/control/dsd_rigctl.c
++++ b/src/io/control/dsd_rigctl.c
+@@ -52,6 +52,101 @@
+ #define SAVED_FREQ_MAX 1000
+ #define TAG_MAX        100
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#include <emscripten/threading.h>
++
++/* One bounded request/reply slot, shared with the browser's paired bridge.
++ * The native rigctl parser and trunking logic continue to see a byte stream. */
++enum { WEB_RIG_STATE, WEB_RIG_WAKE, WEB_RIG_REQUEST, WEB_RIG_REPLY, WEB_RIG_READ, WEB_RIG_CAP = 256 };
++static struct {
++    uint32_t slots[5];
++    char request[WEB_RIG_CAP];
++    char reply[WEB_RIG_CAP];
++} web_rig;
++
++#define WEB_RIG_FD ((dsd_socket_t)0x445344)
++#define WEB_RIG_PORT 45320
++
++EMSCRIPTEN_KEEPALIVE uintptr_t
++dsd_web_rigctl_ring(void) {
++    return (uintptr_t)&web_rig;
++}
++
++static uint32_t
++web_rig_load(unsigned slot) {
++    return __atomic_load_n(&web_rig.slots[slot], __ATOMIC_ACQUIRE);
++}
++
++static void
++web_rig_store(unsigned slot, uint32_t value) {
++    __atomic_store_n(&web_rig.slots[slot], value, __ATOMIC_RELEASE);
++}
++
++static int
++rig_socket_send(dsd_socket_t sock, const void* data, size_t size, int flags) {
++    if (sock != WEB_RIG_FD) {
++        return dsd_socket_send(sock, data, size, flags);
++    }
++    if (web_rig_load(WEB_RIG_STATE) != 1U || !size || size > WEB_RIG_CAP) {
++        errno = EPIPE;
++        return -1;
++    }
++    if (web_rig_load(WEB_RIG_REQUEST) != 0U) {
++        errno = EAGAIN;
++        return -1;
++    }
++    web_rig_store(WEB_RIG_READ, 0U);
++    web_rig_store(WEB_RIG_REPLY, 0U);
++    DSD_MEMCPY(web_rig.request, data, size);
++    web_rig_store(WEB_RIG_REQUEST, (uint32_t)size);
++    return (int)size;
++}
++
++static int
++rig_socket_wait(dsd_socket_t sock, int direction, unsigned timeout_ms) {
++    if (sock != WEB_RIG_FD) {
++        return dsd_socket_wait(sock, direction, timeout_ms);
++    }
++    const uint64_t deadline = dsd_realtime_mono_ms() + timeout_ms;
++    for (;;) {
++        const uint32_t wake = web_rig_load(WEB_RIG_WAKE);
++        if (web_rig_load(WEB_RIG_STATE) != 1U) {
++            errno = EPIPE;
++            return -1;
++        }
++        if (web_rig_load(WEB_RIG_REPLY) > web_rig_load(WEB_RIG_READ)) {
++            return 1;
++        }
++        const uint64_t now = dsd_realtime_mono_ms();
++        if (now >= deadline) {
++            return 0;
++        }
++        emscripten_futex_wait(&web_rig.slots[WEB_RIG_WAKE], wake, (double)(deadline - now));
++    }
++}
++
++static int
++rig_socket_recv(dsd_socket_t sock, void* data, size_t size, int flags, unsigned timeout_ms) {
++    if (sock != WEB_RIG_FD) {
++        return dsd_socket_recv(sock, data, size, flags);
++    }
++    if (rig_socket_wait(sock, DSD_SOCKET_WAIT_READ, timeout_ms) <= 0) {
++        return -1;
++    }
++    const uint32_t head = web_rig_load(WEB_RIG_READ);
++    const uint32_t available = web_rig_load(WEB_RIG_REPLY) - head;
++    const size_t count = available < size ? available : size;
++    DSD_MEMCPY(data, web_rig.reply + head, count);
++    web_rig_store(WEB_RIG_READ, head + (uint32_t)count);
++    return (int)count;
++}
++#else
++#define rig_socket_send dsd_socket_send
++#define rig_socket_wait dsd_socket_wait
++#define rig_socket_recv(sock, data, size, flags, timeout) dsd_socket_recv(sock, data, size, flags)
++#endif
++
+ /* Forward declarations for non-static rigctl helpers exported by this TU. */
+ static bool Send(dsd_socket_t sockfd, const char* buf);
+ static bool Recv(dsd_socket_t sockfd, char* buf);
+@@ -80,6 +175,11 @@ static void connect_note_address(const char* host, int port, const struct sockad
+  */
+ dsd_socket_t
+ Connect(char* hostname, int portno) {
++#ifdef __EMSCRIPTEN__
++    if (portno == WEB_RIG_PORT && web_rig_load(WEB_RIG_STATE) == 1U) {
++        return WEB_RIG_FD;
++    }
++#endif
+     dsd_socket_t sockfd;
+     struct sockaddr_in serveraddr;
+ 
+@@ -262,7 +362,7 @@ Send(dsd_socket_t sockfd, const char* buf) {
+         return false;
+     }
+     const size_t len = strlen(buf);
+-    const int n = dsd_socket_send(sockfd, buf, len, DSD_RIGCTL_SEND_FLAGS);
++    const int n = rig_socket_send(sockfd, buf, len, DSD_RIGCTL_SEND_FLAGS);
+     return n >= 0 && (size_t)n == len;
+ }
+ 
+@@ -280,7 +380,7 @@ static bool
+ Recv(dsd_socket_t sockfd, char* buf) {
+     int n;
+ 
+-    n = dsd_socket_recv(sockfd, buf, BUFSIZE, 0);
++    n = rig_socket_recv(sockfd, buf, BUFSIZE, 0, connect_recv_timeout_ms());
+     if (n <= 0) {
+         // Timeout or error: treat as soft failure so callers can continue
+         if (buf) {
+@@ -311,14 +411,14 @@ rigctl_recv_line(dsd_socket_t sockfd, char* buf, size_t* len) {
+         if (now_ms >= deadline_ms) {
+             return 0;
+         }
+-        const int ready = dsd_socket_wait(sockfd, DSD_SOCKET_WAIT_READ, (unsigned int)(deadline_ms - now_ms));
++        const int ready = rig_socket_wait(sockfd, DSD_SOCKET_WAIT_READ, (unsigned int)(deadline_ms - now_ms));
+         if (ready < 0) {
+             return 0;
+         }
+         if (ready == 0) {
+             continue; /* the time ran out, or a signal cut the wait short: the deadline decides */
+         }
+-        const int n = dsd_socket_recv(sockfd, buf + *len, BUFSIZE - *len, 0);
++        const int n = rig_socket_recv(sockfd, buf + *len, BUFSIZE - *len, 0, 0);
+         if (n <= 0) {
+             return 0;
+         }
+@@ -489,7 +589,7 @@ rigctl_set_freq_hz(dsd_socket_t sockfd, uint32_t freq_hz) {
+ 
+     DSD_SNPRINTF(buf, sizeof buf, "F %u\n", freq_hz);
+     const size_t len = strlen(buf);
+-    const int n = dsd_socket_send(sockfd, buf, len, DSD_RIGCTL_SEND_FLAGS);
++    const int n = rig_socket_send(sockfd, buf, len, DSD_RIGCTL_SEND_FLAGS);
+     if (n <= 0) {
+         if (!rigctl_send_failure_is_transient(n)) {
+             /* The connection is lost, or failed in a way not known to pass: it confirms nothing any more, and where
+@@ -904,7 +1004,7 @@ rigctl_recv_lines(dsd_socket_t sockfd, char* buf, size_t len, int lines) {
+         if (seen >= lines || len >= BUFSIZE) {
+             return seen >= lines;
+         }
+-        const int n = dsd_socket_recv(sockfd, buf + len, BUFSIZE - len, 0);
++        const int n = rig_socket_recv(sockfd, buf + len, BUFSIZE - len, 0, connect_recv_timeout_ms());
+         if (n <= 0) {
+             return 0;
+         }
+diff --git a/src/io/radio/rtl_device.cpp b/src/io/radio/rtl_device.cpp
+index 073e18b..6ec3048 100644
+--- a/src/io/radio/rtl_device.cpp
++++ b/src/io/radio/rtl_device.cpp
+@@ -6574,13 +6574,13 @@ rtl_tcp_recv_is_timeout(int r) {
+ static dsd_socket_t
+ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
+ #ifdef __EMSCRIPTEN__
+-    if (strcmp(host, "webusb") == 0) {
++    if (strcmp(host, "webusb") == 0 || strcmp(host, "webbridge") == 0) {
+         if (rtl_web::load(rtl_web::State) == rtl_web::Ready) {
+             dsd_input_failure_clear();
+             return rtl_web::socket;
+         }
+         dsd_input_failure_report(DSD_INPUT_FAILURE_NETWORK, ENOTCONN);
+-        DSD_FPRINTF(stderr, "rtl_tcp: WebUSB transport is not ready\n");
++        DSD_FPRINTF(stderr, "rtl_tcp: browser transport is not ready\n");
+         return DSD_INVALID_SOCKET;
+     }
+ #endif
+@@ -12115,7 +12115,8 @@ rtl_device_supported_rate(struct rtl_device* dev, uint32_t requested, uint32_t*
+         return -1;
+     }
+ #ifdef __EMSCRIPTEN__
+-    if (with_preference && dev->backend == RTL_BACKEND_TCP && strcmp(dev->host, "webusb") == 0) {
++    if (with_preference && dev->backend == RTL_BACKEND_TCP
++        && (strcmp(dev->host, "webusb") == 0 || strcmp(dev->host, "webbridge") == 0)) {
+         // The spike can profile a specific USB rate through the normal rtl_tcp rate command.
+         const uint32_t rate = rtl_web::load(rtl_web::RequestedRate);
+         if (rate != 0U && rate <= limit_hz) {

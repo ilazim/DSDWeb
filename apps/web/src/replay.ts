@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createEngine, createVisualReader, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
-import type { MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
+import { createEngine, createVisualReader, voiceModes, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
+import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
 import { useEffect, useRef, useState } from 'react';
 import { receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
@@ -11,7 +11,7 @@ export function useReplay() {
   const revision = useRef(0);
   const [audioError, setAudioError] = useState('');
   const [visuals, setVisuals] = useState<VisualReader>();
-  const [live, setLive] = useState<MicrophoneInput | RtlSdrInput>();
+  const [live, setLive] = useState<MicrophoneInput | RtlSdrInput | BridgeInput>();
   const liveInput = useRef<typeof live>(undefined);
   const closing = useRef(Promise.resolve());
   const [recording, setRecording] = useState(false);
@@ -36,7 +36,7 @@ export function useReplay() {
       recorder.end();
       const current = revision.current;
       const source = liveInput.current;
-      const inputError = source?.kind === 'rtl-sdr' ? source.error : undefined;
+      const inputError = source?.kind === 'rtl-sdr' || source?.kind === 'bridge' ? source.error : undefined;
       if (source) useReceiver.setState({ phase: 'Stopping' });
       closing.current = release().then(() => {
         if (current !== revision.current) return;
@@ -64,7 +64,7 @@ export function useReplay() {
     };
   }, [engine, recorder]);
 
-  async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<MicrophoneInput | RtlSdrInput>) {
+  async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>) {
     const current = ++revision.current;
     startReceiver();
     setAudioError('');
@@ -91,6 +91,9 @@ export function useReplay() {
       liveInput.current = source;
       setLive(source);
       const input = source ?? await read();
+      if (input.kind === 'bridge' && input.options.mode === 'pcm' && 'requiresIq' in voiceModes[mode]) {
+        throw new Error('This decode mode requires an I/Q bridge source.');
+      }
       await audioReady;
       if (current !== revision.current) return;
       const reader = input.kind === 'iq' ? createVisualReader() : undefined;
