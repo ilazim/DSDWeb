@@ -5,6 +5,10 @@ ES module; `packages/inputs/` and `packages/shared/` hold TypeScript contracts a
 `tests/` contains Node replay and Playwright coverage; Vitest tests live with their packages.
 `spikes/` preserves Phase 0 experiments. `bridge/` and `supabase/` are placeholders.
 
+The `spikes/` build scripts predate the submodule layout. They build from a dsd-neo checkout with the
+patch series applied as commits (branch `dsdweb/wasm`, see the patch workflow below), not from the
+upstream submodule. Use `pnpm build:engine` for current work.
+
 ## Build and test
 
 Initialize `git submodule update --init --recursive` and run `corepack pnpm install --frozen-lockfile`.
