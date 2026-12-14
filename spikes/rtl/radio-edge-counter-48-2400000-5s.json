@@ -1,0 +1,184 @@
+{
+  "browser": "edge",
+  "source": "counter",
+  "duration": 5,
+  "bandwidth": 48,
+  "requestedRate": 2400000,
+  "cpu": {
+    "startCpu": {
+      "12416": 1.40625,
+      "16896": 0.0625,
+      "20160": 0.46875,
+      "25780": 0,
+      "26200": 0.015625,
+      "31812": 0.15625,
+      "34024": 0.375
+    },
+    "endCpu": {
+      "12416": 3,
+      "16896": 0.0625,
+      "20160": 1.34375,
+      "25780": 0,
+      "26200": 0.015625,
+      "30260": 0.046875,
+      "31812": 0.265625,
+      "34024": 0.484375
+    },
+    "cpuSeconds": 2.734375,
+    "wallSeconds": 5.0010027,
+    "percentOfOneLogicalCpu": 54.67653516763748
+  },
+  "report": {
+    "synthetic": false,
+    "counter": true,
+    "isolated": true,
+    "commands": [
+      {
+        "command": 8,
+        "value": 0,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 0,
+        "manual": false
+      },
+      {
+        "command": 3,
+        "value": 1,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 0,
+        "manual": true
+      },
+      {
+        "command": 4,
+        "value": 280,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 391050000,
+        "actualHz": 391049910.73979187,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 2400000,
+        "actualHz": 391049910.73979187,
+        "rate": 2400000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 10,
+        "value": 0,
+        "actualHz": 391049910.73979187,
+        "rate": 2400000,
+        "gain": 28,
+        "manual": true
+      }
+    ],
+    "tunes": [
+      {
+        "requestedHz": 391050000,
+        "receivedAt": 1797243359284.9248,
+        "actualHz": 391049910.73979187,
+        "enqueuedAt": 1797243359433.44,
+        "firstEnqueueMs": 148.51513671875,
+        "uiToEnqueueMs": null
+      }
+    ],
+    "engine": [
+      "NOTICE: Frontend: none",
+      "NOTICE: Decoding only P25 Phase 1 frames.",
+      "NOTICE: ------------------------------------------------------------------------------",
+      "NOTICE: | Digital Speech Decoder: DSD-neo v2.14.1 (unknown) ",
+      "NOTICE: ------------------------------------------------------------------------------",
+      "NOTICE: MBElib-neo Version: 2.6.15",
+      "NOTICE: RTL_TCP Input: webusb:12340",
+      "Audio In Device: rtltcp:webusb:12340:390450000:28:46:48:0:2",
+      "Requested RTL PPM Error Set to 46",
+      "Setting DSP baseband to 48000 Hz",
+      "Setting RTL Power Squelch Level to off",
+      "rtl_tcp: Connected to webusb:12340 (tuner R820T, 29 gains)",
+      "Using rtl_tcp source webusb:12340.",
+      "rtl_tcp: offset tuning capability is determined by the server; defaulting to disabled to match USB fs/4/rotate path (override with DSD_NEO_RTL_OFFSET_TUNING=1).",
+      "Rate plan: backend 1, request 1536000, programmed 2400000, read back 0 Hz -> nominal 2400000 Hz, 5 passes, half-band out 75000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 75000 Hz, forced 1, status 0.",
+      "Oversampling input by: 32x.",
+      "Oversampling output by: 1x.",
+      "Buffer size: 3.41ms",
+      "Rate plan: backend 1, request 1536000, programmed 2400000, read back 2400000 Hz -> nominal 2400000 Hz, 5 passes, half-band out 75000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 75000 Hz, forced 1, status 0.",
+      "Demod output at 75000 Hz.",
+      "Resampler reconfigured: 75000 -> 48000 Hz (L=16,M=25).",
+      "Rational resampler configured: 75000 -> 48000 Hz (L=16,M=25).",
+      "Output rate set to 48000 Hz via resampler.",
+      "Rate chain: capture=2400000 Hz, base_decim=32, post=1 -> demod=75000 Hz; resampler L/M=16/25 -> output=48000 Hz.",
+      "Derived SPS (@48000 Hz): P25P1≈10, P25P2≈8, NXDN48≈20.",
+      "rtltcp resized input ring to 9600000 samples (36.62 MiB) for ~1000 ms prebuffer.",
+      "rtltcp prebuffer target: 4800000 samples (1.000 s at 2400000 Hz).",
+      "Starting RTL async read (rtltcp prebuffer 1000 ms)...",
+      "rtltcp prebuffer filled: 4800512/4800000 samples in ring.",
+      "WARNING: RF Level CLIP 1.6%: lower RF gain or add filtering/attenuation",
+      "soft stopping...",
+      "NOTICE: ",
+      "NOTICE: Total audio errors: 0",
+      "NOTICE: Total header errors: 0",
+      "NOTICE: Total irrecoverable header errors: 0",
+      "NOTICE: Exiting."
+    ],
+    "decoded": [
+      "NOTICE: Total audio errors: 0",
+      "NOTICE: Total header errors: 0",
+      "NOTICE: Total irrecoverable header errors: 0"
+    ],
+    "ready": {
+      "ready": true,
+      "tuner": "R820T",
+      "synthetic": false
+    },
+    "stats": {
+      "rate": 2400000,
+      "actualHz": 391049910.73979187,
+      "bytesReceived": 23199744,
+      "bytesEnqueued": 23199744,
+      "overflowBytes": 0,
+      "bytesDequeued": 23166976,
+      "counterMissingModulo": 44024,
+      "counterDiscontinuities": 341,
+      "engineMissingModulo": 43848,
+      "engineDiscontinuities": 340,
+      "seconds": 6.035060000000522,
+      "expectedNominalBytes": 28968288
+    },
+    "final": {
+      "rate": 2400000,
+      "actualHz": 391049910.73979187,
+      "bytesReceived": 23789568,
+      "bytesEnqueued": 23789568,
+      "overflowBytes": 0,
+      "bytesDequeued": 23756800,
+      "counterMissingModulo": 44340,
+      "counterDiscontinuities": 344,
+      "engineMissingModulo": 44340,
+      "engineDiscontinuities": 344,
+      "seconds": 6.159400000000373,
+      "expectedNominalBytes": 29565120
+    },
+    "error": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+    "stack": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120\n    at RtlCom._setRegBuffer (http://localhost:8789/spikes/rtl/dist/radio-worker.js:772:13)\n    at async RtlCom.setDemodReg (http://localhost:8789/spikes/rtl/dist/radio-worker.js:642:5)\n    at async RtlCom.openI2C (http://localhost:8789/spikes/rtl/dist/radio-worker.js:724:5)\n    at async _R820T.close (http://localhost:8789/spikes/rtl/dist/radio-worker.js:205:5)\n    at async RTL2832U.close (http://localhost:8789/spikes/rtl/dist/radio-worker.js:1171:5)\n    at async run (http://localhost:8789/spikes/rtl/dist/radio-worker.js:1393:5)",
+    "exitCode": 0
+  },
+  "error": "Error: RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred."
+}

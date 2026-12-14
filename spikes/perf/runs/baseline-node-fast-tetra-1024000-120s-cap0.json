@@ -1,0 +1,19 @@
+{
+  "runtime": "node",
+  "mode": "tetra",
+  "rate": 1024000,
+  "pacing": "fast",
+  "cap": 0,
+  "radioS": 120,
+  "matches": 888,
+  "samples": 122880000,
+  "chain": "Rate chain: capture=1024000 Hz, base_decim=8, I/Q step L/M=9/16, post=1 -> demod=72000 Hz; resampler bypassed -> output=72000 Hz.",
+  "warnings": [],
+  "cpuS": 9.890625,
+  "wallS": 7.4007559999999994,
+  "exitCode": 0,
+  "speed": 16.21455970173858,
+  "cpuPerRadioS": 0.082421875,
+  "avgCorePct": 133.64344129167344,
+  "pass": true
+}

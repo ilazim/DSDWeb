@@ -1,0 +1,37 @@
+{
+  "browser": "chrome",
+  "source": "live",
+  "duration": 8,
+  "bandwidth": 48,
+  "requestedRate": 0,
+  "cpu": {
+    "startCpu": {
+      "4548": 0.015625,
+      "5768": 0.046875,
+      "28512": 0.328125,
+      "29824": 0.78125,
+      "29988": 0.25,
+      "33088": 0.03125,
+      "33764": 0.25,
+      "34252": 0.03125,
+      "34308": 0.046875,
+      "34460": 0
+    },
+    "endCpu": {
+      "4548": 0.015625,
+      "5768": 0.0625,
+      "28512": 0.375,
+      "29824": 1.59375,
+      "29988": 1.6875,
+      "33088": 0.03125,
+      "33764": 0.265625,
+      "34252": 0.03125,
+      "34308": 0.046875,
+      "34460": 0
+    },
+    "cpuSeconds": 2.328125,
+    "wallSeconds": 8.004940699999999,
+    "percentOfOneLogicalCpu": 29.083600831671376
+  },
+  "error": "Error: RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred."
+}

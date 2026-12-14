@@ -1,0 +1,45 @@
+{
+  "enable": {
+    "id": 1,
+    "result": {}
+  },
+  "before": {
+    "granted": true,
+    "pageDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "isolated": true,
+    "workerUsb": true,
+    "workerDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "error": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=2d20 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+    "stack": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=2d20\n    at RtlCom._setRegBuffer (http://localhost:8789/spikes/rtl/dist/probe-worker.js:772:13)\n    at async RtlCom.setDemodReg (http://localhost:8789/spikes/rtl/dist/probe-worker.js:642:5)\n    at async RTL2832U._init (http://localhost:8789/spikes/rtl/dist/probe-worker.js:986:5)\n    at async RTL2832U.open (http://localhost:8789/spikes/rtl/dist/probe-worker.js:947:5)\n    at async openRadio (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1188:19)\n    at async probe (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1201:27)\n    at async onmessage (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1273:92)"
+  },
+  "after": {
+    "granted": true,
+    "pageDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "isolated": true,
+    "workerUsb": true,
+    "workerDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "error": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=2d20 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+    "stack": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=2d20\n    at RtlCom._setRegBuffer (http://localhost:8789/spikes/rtl/dist/probe-worker.js:772:13)\n    at async RtlCom.setDemodReg (http://localhost:8789/spikes/rtl/dist/probe-worker.js:642:5)\n    at async RTL2832U._init (http://localhost:8789/spikes/rtl/dist/probe-worker.js:986:5)\n    at async RTL2832U.open (http://localhost:8789/spikes/rtl/dist/probe-worker.js:947:5)\n    at async openRadio (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1188:19)\n    at async probe (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1201:27)\n    at async onmessage (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1273:92)"
+  },
+  "dom": "{\n  \"granted\": true,\n  \"pageDevices\": [\n    {\n      \"serial\": \"00000001\"\n    }\n  ],\n  \"isolated\": true,\n  \"workerUsb\": true,\n  \"workerDevices\": [\n    {\n      \"serial\": \"00000001\"\n    }\n  ],\n  \"error\": \"RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=2d20 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.\",\n  \"stack\": \"RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=2d20\\n    at RtlCom._setRegBuffer (http://localhost:8789/spikes/rtl/dist/probe-worker.js:772:13)\\n    at async RtlCom.setDemodReg (http://localhost:8789/spikes/rtl/dist/probe-worker.js:642:5)\\n    at async RTL2832U._init (http://localhost:8789/spikes/rtl/dist/probe-worker.js:986:5)\\n    at async RTL2832U.open (http://localhost:8789/spikes/rtl/dist/probe-worker.js:947:5)\\n    at async openRadio (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1188:19)\\n    at async probe (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1201:27)\\n    at async onmessage (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1273:92)\"\n}",
+  "close": {
+    "id": 11,
+    "result": {}
+  }
+}

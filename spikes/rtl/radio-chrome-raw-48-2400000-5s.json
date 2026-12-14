@@ -1,0 +1,25 @@
+{
+  "browser": "chrome",
+  "source": "raw",
+  "duration": 5,
+  "bandwidth": 48,
+  "requestedRate": 2400000,
+  "report": {
+    "granted": true,
+    "pageDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "isolated": true,
+    "workerUsb": true,
+    "workerDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "error": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+    "stack": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120\n    at RtlCom._setRegBuffer (http://localhost:8789/spikes/rtl/dist/probe-worker.js:772:13)\n    at async RtlCom.setDemodReg (http://localhost:8789/spikes/rtl/dist/probe-worker.js:642:5)\n    at async RtlCom.openI2C (http://localhost:8789/spikes/rtl/dist/probe-worker.js:724:5)\n    at async _R820T.close (http://localhost:8789/spikes/rtl/dist/probe-worker.js:205:5)\n    at async RTL2832U.close (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1171:5)\n    at async rawCounter (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1263:5)\n    at async onmessage (http://localhost:8789/spikes/rtl/dist/probe-worker.js:1273:33)"
+  },
+  "error": "Error: RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred."
+}

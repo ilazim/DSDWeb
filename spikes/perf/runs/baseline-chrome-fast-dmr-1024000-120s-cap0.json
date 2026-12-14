@@ -1,0 +1,101 @@
+{
+  "runtime": "chrome",
+  "mode": "dmr",
+  "rate": 1024000,
+  "pacing": "fast",
+  "cap": 0,
+  "radioS": 120,
+  "exitCode": 0,
+  "wallS": 6.4380600000005215,
+  "workerCount": 8,
+  "startedWorkers": 0,
+  "matches": 245,
+  "samples": [
+    {
+      "cpuS": 2.234375,
+      "elapsedS": 1.0419851,
+      "active": 11,
+      "total": 12,
+      "exitCode": 259,
+      "threads": 241,
+      "workingSet": 913428480
+    },
+    {
+      "cpuS": 3.84375,
+      "elapsedS": 2.0682886,
+      "active": 11,
+      "total": 12,
+      "exitCode": 259,
+      "threads": 241,
+      "workingSet": 975405056
+    },
+    {
+      "cpuS": 5.265625,
+      "elapsedS": 3.0930418,
+      "active": 11,
+      "total": 12,
+      "exitCode": 259,
+      "threads": 241,
+      "workingSet": 984813568
+    },
+    {
+      "cpuS": 8.046875,
+      "elapsedS": 4.1271919,
+      "active": 11,
+      "total": 23,
+      "exitCode": 259,
+      "threads": 243,
+      "workingSet": 995938304
+    },
+    {
+      "cpuS": 9.4375,
+      "elapsedS": 5.153707,
+      "active": 11,
+      "total": 23,
+      "exitCode": 259,
+      "threads": 243,
+      "workingSet": 998801408
+    },
+    {
+      "cpuS": 10.875,
+      "elapsedS": 6.1856465,
+      "active": 11,
+      "total": 23,
+      "exitCode": 259,
+      "threads": 244,
+      "workingSet": 1004036096
+    },
+    {
+      "cpuS": 12.234375,
+      "elapsedS": 7.2069361999999995,
+      "active": 11,
+      "total": 23,
+      "exitCode": 259,
+      "threads": 244,
+      "workingSet": 1006174208
+    },
+    {
+      "cpuS": 12.25,
+      "elapsedS": 7.527328499999999,
+      "active": 11,
+      "total": 23,
+      "exitCode": 259,
+      "threads": 236,
+      "workingSet": 993689600
+    }
+  ],
+  "chain": "Rate chain: capture=1024000 Hz, base_decim=16, I/Q step L/M=3/4, post=1 -> demod=48000 Hz; resampler bypassed -> output=48000 Hz.",
+  "warnings": [],
+  "environment": {
+    "isolated": true,
+    "sharedArrayBuffer": "function",
+    "logicalCores": 16,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+  },
+  "cpuS": 10.015625,
+  "peakCorePct": 268.94064991145876,
+  "speed": 18.639155273481496,
+  "cpuPerRadioS": 0.08346354166666667,
+  "avgCorePct": 155.56899127996925,
+  "pass": false
+}

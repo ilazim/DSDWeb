@@ -1,0 +1,349 @@
+From 81478b3ed53b3591d6d6f37fe710cf90bf62597c Mon Sep 17 00:00:00 2001
+From: DSDWeb <dsdweb@localhost>
+Date: Mon, 14 Dec 2026 15:54:11 +0600
+Subject: [PATCH] Bridge browser USB I/Q through the rtl_tcp backend
+
+---
+ src/io/radio/rtl_device.cpp      |  66 ++++++++++---
+ src/io/radio/rtl_web_transport.h | 155 +++++++++++++++++++++++++++++++
+ 2 files changed, 210 insertions(+), 11 deletions(-)
+ create mode 100644 src/io/radio/rtl_web_transport.h
+
+diff --git a/src/io/radio/rtl_device.cpp b/src/io/radio/rtl_device.cpp
+index d224610..073e18b 100644
+--- a/src/io/radio/rtl_device.cpp
++++ b/src/io/radio/rtl_device.cpp
+@@ -6458,6 +6458,18 @@ airspy_monitor(void* context) {
+ 
+ /* ---- rtl_tcp backend helpers ---- */
+ 
++#ifdef __EMSCRIPTEN__
++#include "rtl_web_transport.h"
++#else
++namespace rtl_web {
++using ::dsd_socket_close;
++using ::dsd_socket_recv;
++using ::dsd_socket_send;
++using ::dsd_socket_shutdown;
++using ::dsd_socket_wait;
++} // namespace rtl_web
++#endif
++
+ namespace {
+ /* rtl_tcp_read_header()'s results. */
+ enum rtl_tcp_header_result : int {
+@@ -6561,6 +6573,17 @@ rtl_tcp_recv_is_timeout(int r) {
+ /* Connect to the rtl_tcp server, within kRtlTcpConnectMs, giving up once @p dev's cancellation token holds. */
+ static dsd_socket_t
+ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
++#ifdef __EMSCRIPTEN__
++    if (strcmp(host, "webusb") == 0) {
++        if (rtl_web::load(rtl_web::State) == rtl_web::Ready) {
++            dsd_input_failure_clear();
++            return rtl_web::socket;
++        }
++        dsd_input_failure_report(DSD_INPUT_FAILURE_NETWORK, ENOTCONN);
++        DSD_FPRINTF(stderr, "rtl_tcp: WebUSB transport is not ready\n");
++        return DSD_INVALID_SOCKET;
++    }
++#endif
+     dsd_socket_t sockfd = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
+     if (sockfd == DSD_INVALID_SOCKET) {
+         dsd_input_failure_report(DSD_INPUT_FAILURE_NETWORK, dsd_socket_get_error());
+@@ -6605,6 +6628,11 @@ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
+  * (rtl_tcp_send_all()), so the timeout only bounds one that blocks all the same. */
+ static void
+ rtl_tcp_prepare_socket(dsd_socket_t sock) {
++#ifdef __EMSCRIPTEN__
++    if (sock == rtl_web::socket) {
++        return;
++    }
++#endif
+     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+     int rcvbuf = cfg ? cfg->tcp_rcvbuf_bytes : (4 * 1024 * 1024);
+     (void)dsd_socket_setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+@@ -6630,14 +6658,14 @@ rtl_tcp_prepare_socket(dsd_socket_t sock) {
+  * slice, or -1 once the connection closed or failed. */
+ static int
+ rtl_tcp_header_recv_slice(dsd_socket_t sock, uint8_t* buf, size_t len) {
+-    const int ready = dsd_socket_wait(sock, DSD_SOCKET_WAIT_READ, kRtlTcpSliceMs);
++    const int ready = rtl_web::dsd_socket_wait(sock, DSD_SOCKET_WAIT_READ, kRtlTcpSliceMs);
+     if (ready < 0) {
+         return -1;
+     }
+     if (ready == 0) {
+         return 0;
+     }
+-    const int n = dsd_socket_recv(sock, buf, len, 0);
++    const int n = rtl_web::dsd_socket_recv(sock, buf, len, 0);
+     if (n < 0 && rtl_tcp_recv_is_timeout(n)) {
+         return 0;
+     }
+@@ -6723,8 +6751,8 @@ rtl_tcp_conn_unref(struct rtl_tcp_conn* conn) {
+     if (!conn || conn->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+         return;
+     }
+-    dsd_socket_shutdown(conn->sock, SHUT_RDWR);
+-    dsd_socket_close(conn->sock);
++    rtl_web::dsd_socket_shutdown(conn->sock, SHUT_RDWR);
++    rtl_web::dsd_socket_close(conn->sock);
+     (void)dsd_mutex_destroy(&conn->tx_lock);
+     delete conn;
+ }
+@@ -6735,7 +6763,7 @@ static void
+ rtl_tcp_conn_shutdown(struct rtl_tcp_conn* conn) {
+     if (conn) {
+         conn->lost.store(1, std::memory_order_release);
+-        dsd_socket_shutdown(conn->sock, SHUT_RDWR);
++        rtl_web::dsd_socket_shutdown(conn->sock, SHUT_RDWR);
+     }
+ }
+ 
+@@ -6806,7 +6834,7 @@ rtl_tcp_send_all(const struct rtl_tcp_conn* conn, const uint8_t* buf, size_t len
+         if (dsd_realtime_mono_ms() >= deadline_ms) {
+             return -ETIMEDOUT;
+         }
+-        const int ready = dsd_socket_wait(conn->sock, DSD_SOCKET_WAIT_WRITE, kRtlTcpSliceMs);
++        const int ready = rtl_web::dsd_socket_wait(conn->sock, DSD_SOCKET_WAIT_WRITE, kRtlTcpSliceMs);
+         if (ready < 0) {
+             return -EIO;
+         }
+@@ -6820,7 +6848,7 @@ rtl_tcp_send_all(const struct rtl_tcp_conn* conn, const uint8_t* buf, size_t len
+             want = chunk;
+         }
+ #endif
+-        const int n = dsd_socket_send(conn->sock, buf + sent, want, kRtlTcpSendFlags);
++        const int n = rtl_web::dsd_socket_send(conn->sock, buf + sent, want, kRtlTcpSendFlags);
+         if (n > 0) {
+             sent += (size_t)n;
+             continue;
+@@ -7482,7 +7510,7 @@ rtl_tcp_handoff_verdict_locked(struct rtl_device* dev, int dead, struct rtl_tcp_
+  * @p parity. Returns 1 once the connection died. */
+ static int
+ rtl_tcp_discard_slice(const struct rtl_tcp_conn* conn, struct rtl_tcp_loop_state* st, unsigned int* parity) {
+-    const int ready = dsd_socket_wait(conn->sock, DSD_SOCKET_WAIT_READ, kRtlTcpSliceMs);
++    const int ready = rtl_web::dsd_socket_wait(conn->sock, DSD_SOCKET_WAIT_READ, kRtlTcpSliceMs);
+     if (ready < 0) {
+         return 1;
+     }
+@@ -7492,7 +7520,7 @@ rtl_tcp_discard_slice(const struct rtl_tcp_conn* conn, struct rtl_tcp_loop_state
+ #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+     g_test_tcp_discard_hook.invoke();
+ #endif
+-    const int got = dsd_socket_recv(conn->sock, st->u8, st->bufsz, 0);
++    const int got = rtl_web::dsd_socket_recv(conn->sock, st->u8, st->bufsz, 0);
+     if (got > 0) {
+         *parity ^= (unsigned int)got & 1U;
+ #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+@@ -7578,7 +7606,7 @@ rtl_tcp_reconnect_attempt(struct rtl_device* s, struct rtl_tcp_loop_state* st, i
+     struct rtl_tcp_conn* conn =
+         (hr == RTL_TCP_HEADER_SUCCESS) ? rtl_tcp_conn_new(sock, tuner_type, gain_count) : nullptr;
+     if (!conn) {
+-        dsd_socket_close(sock);
++        rtl_web::dsd_socket_close(sock);
+         if (hr == RTL_TCP_HEADER_CANCELLED) {
+             return -1;
+         }
+@@ -8078,6 +8106,13 @@ rtl_tcp_reader_recv(const struct rtl_device* s, const struct rtl_tcp_conn* conn,
+     }
+ #else
+     (void)s;
++#ifdef __EMSCRIPTEN__
++    if (conn->sock == rtl_web::socket) {
++        const int r = rtl_web::dsd_socket_recv(conn->sock, st->u8 + held, st->bufsz - held, 0, st->recv_timeout_ms);
++        *timed_out = (r < 0 && rtl_tcp_recv_is_timeout(r)) ? 1 : 0;
++        return r;
++    }
++#endif
+     const int r = dsd_socket_recv(conn->sock, st->u8 + held, st->bufsz - held, st->waitall ? MSG_WAITALL : 0);
+     *timed_out = (r < 0 && rtl_tcp_recv_is_timeout(r)) ? 1 : 0;
+     return r;
+@@ -10655,7 +10690,7 @@ rtl_tcp_open_first_connection(struct rtl_device* dev, const char* host, int port
+             DSD_FPRINTF(stderr, "rtl_tcp: %s:%d sent no rtl_tcp header (%s).\n", host, port,
+                         rtl_tcp_header_failure_name(hr));
+         }
+-        dsd_socket_close(sfd);
++        rtl_web::dsd_socket_close(sfd);
+     }
+     return conn;
+ }
+@@ -12079,6 +12114,15 @@ rtl_device_supported_rate(struct rtl_device* dev, uint32_t requested, uint32_t*
+     if (!dev || requested == 0U || !out_actual) {
+         return -1;
+     }
++#ifdef __EMSCRIPTEN__
++    if (with_preference && dev->backend == RTL_BACKEND_TCP && strcmp(dev->host, "webusb") == 0) {
++        // The spike can profile a specific USB rate through the normal rtl_tcp rate command.
++        const uint32_t rate = rtl_web::load(rtl_web::RequestedRate);
++        if (rate != 0U && rate <= limit_hz) {
++            requested = rate;
++        }
++    }
++#endif
+     if (dev->backend != RTL_BACKEND_SOAPY) {
+         if (requested > limit_hz) {
+             return -1;
+diff --git a/src/io/radio/rtl_web_transport.h b/src/io/radio/rtl_web_transport.h
+new file mode 100644
+index 0000000..28fc9c6
+--- /dev/null
++++ b/src/io/radio/rtl_web_transport.h
+@@ -0,0 +1,155 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#include <emscripten/threading.h>
++#include <dsd-neo/io/rtl_stream_c.h>
++
++namespace rtl_web {
++constexpr uint32_t iq_capacity = 1U << 20;
++constexpr uint32_t cmd_capacity = 1024;
++constexpr dsd_socket_t socket = INT_MAX;
++enum Slot { IqRead, IqWrite, CmdRead, CmdWrite, State, Wake, Counter, Missing, Discontinuities, RequestedRate, SlotCount };
++enum Status { Waiting, Ready, Closed };
++
++struct Ring {
++    uint32_t slots[SlotCount];
++    uint8_t iq[iq_capacity];
++    uint8_t cmd[cmd_capacity];
++};
++
++static Ring ring;
++static uint32_t next_counter = 256U;
++static size_t header_left = 12U;
++
++static uint32_t
++load(Slot slot) {
++    return __atomic_load_n(&ring.slots[slot], __ATOMIC_ACQUIRE);
++}
++
++static void
++store(Slot slot, uint32_t value) {
++    __atomic_store_n(&ring.slots[slot], value, __ATOMIC_RELEASE);
++}
++
++static void
++dsd_socket_close(dsd_socket_t sock) {
++    if (sock != socket) {
++        ::dsd_socket_close(sock);
++        return;
++    }
++    store(State, Closed);
++    __atomic_add_fetch(&ring.slots[Wake], 1U, __ATOMIC_RELEASE);
++    emscripten_futex_wake(&ring.slots[Wake], INT_MAX);
++}
++
++static void
++dsd_socket_shutdown(dsd_socket_t sock, int flags) {
++    if (sock == socket) {
++        dsd_socket_close(sock);
++    } else {
++        ::dsd_socket_shutdown(sock, flags);
++    }
++}
++
++static int
++dsd_socket_wait(dsd_socket_t sock, int direction, unsigned int timeout) {
++    if (sock != socket) {
++        return ::dsd_socket_wait(sock, direction, timeout);
++    }
++    const uint64_t deadline = dsd_realtime_mono_ms() + timeout;
++    for (;;) {
++        const uint32_t wake = load(Wake);
++        if (load(State) == Closed) {
++            errno = EPIPE;
++            return -1;
++        }
++        if (direction == DSD_SOCKET_WAIT_READ ? load(IqWrite) != load(IqRead)
++                                             : load(CmdWrite) - load(CmdRead) < cmd_capacity) {
++            return 1;
++        }
++        const uint64_t now = dsd_realtime_mono_ms();
++        if (now >= deadline) {
++            return 0;
++        }
++        emscripten_futex_wait(&ring.slots[Wake], wake, static_cast<double>(deadline - now));
++    }
++}
++
++static int
++dsd_socket_recv(dsd_socket_t sock, uint8_t* dest, size_t size, int flags, unsigned int timeout = 0) {
++    if (sock != socket) {
++        return ::dsd_socket_recv(sock, dest, size, flags);
++    }
++    const int ready = rtl_web::dsd_socket_wait(sock, DSD_SOCKET_WAIT_READ, timeout);
++    if (ready <= 0) {
++        if (ready == 0) {
++            errno = EAGAIN;
++        }
++        return -1;
++    }
++    const uint32_t read = load(IqRead);
++    const size_t count = std::min<size_t>(size, load(IqWrite) - read);
++    const size_t offset = read % iq_capacity;
++    const size_t first = std::min<size_t>(count, iq_capacity - offset);
++    memcpy(dest, ring.iq + offset, first);
++    memcpy(dest + first, ring.iq, count - first);
++    const size_t header_bytes = std::min(header_left, count);
++    header_left -= header_bytes;
++    if (load(Counter)) {
++        uint32_t missing = 0;
++        uint32_t discontinuities = 0;
++        for (size_t i = header_bytes; i < count; ++i) {
++            if (next_counter != 256U && dest[i] != next_counter) {
++                missing += (dest[i] - next_counter) & 255U;
++                ++discontinuities;
++            }
++            next_counter = (dest[i] + 1U) & 255U;
++        }
++        __atomic_add_fetch(&ring.slots[Missing], missing, __ATOMIC_RELAXED);
++        __atomic_add_fetch(&ring.slots[Discontinuities], discontinuities, __ATOMIC_RELAXED);
++    }
++    store(IqRead, read + static_cast<uint32_t>(count));
++    return static_cast<int>(count);
++}
++
++static int
++dsd_socket_send(dsd_socket_t sock, const uint8_t* src, size_t size, int flags) {
++    if (sock != socket) {
++        return ::dsd_socket_send(sock, src, size, flags);
++    }
++    if (load(State) == Closed) {
++        errno = EPIPE;
++        return -1;
++    }
++    const uint32_t write = load(CmdWrite);
++    const size_t count = std::min<size_t>(size, cmd_capacity - (write - load(CmdRead)));
++    if (count == 0) {
++        errno = EAGAIN;
++        return -1;
++    }
++    for (size_t i = 0; i < count; ++i) {
++        ring.cmd[(write + i) % cmd_capacity] = src[i];
++    }
++    store(CmdWrite, write + static_cast<uint32_t>(count));
++    return static_cast<int>(count);
++}
++} // namespace rtl_web
++
++extern "C" EMSCRIPTEN_KEEPALIVE uintptr_t
++dsd_rtl_web_ring(void) {
++    return reinterpret_cast<uintptr_t>(&rtl_web::ring);
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE int
++dsd_rtl_web_tune(uint32_t frequency) {
++    uint32_t ticket = 0;
++    return rtl_stream_tune_async(frequency, 1U, &ticket);
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void
++dsd_rtl_web_stop(void) {
++    dsd_exitflag_store(1U);
++}
++#endif
+-- 
+2.56.1.windows.2
+

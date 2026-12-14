@@ -1,0 +1,2 @@
+# Raw decoder logs (about 110 MB); the JSON rows next to them hold the measured values.
+runs/*.log

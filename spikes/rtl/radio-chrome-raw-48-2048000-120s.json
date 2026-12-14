@@ -1,0 +1,64 @@
+{
+  "browser": "chrome",
+  "source": "raw",
+  "duration": 120,
+  "bandwidth": 48,
+  "requestedRate": 2048000,
+  "report": {
+    "granted": true,
+    "pageDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "isolated": true,
+    "workerUsb": true,
+    "workerDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "result": {
+      "tuner": "R820T",
+      "serial": "00000001",
+      "requestedRate": 2048000,
+      "rate": 2048000,
+      "frequency": 390449919.77923584,
+      "gain": 28,
+      "ppm": 46,
+      "seconds": 120.0003200000003,
+      "bytesReceived": 491487232,
+      "expectedNominalBytes": 491521311,
+      "counterMissingModulo": 88,
+      "counterDiscontinuities": 1
+    }
+  },
+  "cpu": {
+    "startCpu": {
+      "8936": 0.03125,
+      "10128": 0.59375,
+      "15964": 0.03125,
+      "24856": 0.015625,
+      "27056": 0.03125,
+      "29352": 0.125,
+      "30316": 0.015625,
+      "31132": 0.0625,
+      "32424": 0,
+      "33636": 0.265625
+    },
+    "endCpu": {
+      "8936": 3.125,
+      "10128": 3.3125,
+      "15964": 0.03125,
+      "24856": 0.015625,
+      "29352": 0.125,
+      "30316": 0.015625,
+      "31132": 0.125,
+      "32424": 0,
+      "33636": 0.46875
+    },
+    "cpuSeconds": 6.078125,
+    "wallSeconds": 121.4883597,
+    "percentOfOneLogicalCpu": 5.003051333485079
+  }
+}

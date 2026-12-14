@@ -1,0 +1,110 @@
+{
+  "runtime": "edge",
+  "mode": "tetra",
+  "rate": 1024000,
+  "pacing": "fast",
+  "cap": 0,
+  "radioS": 120,
+  "exitCode": 0,
+  "wallS": 8.045685000000521,
+  "workerCount": 8,
+  "startedWorkers": 0,
+  "matches": 888,
+  "samples": [
+    {
+      "cpuS": 4.453125,
+      "elapsedS": 1.1278032,
+      "active": 15,
+      "total": 20,
+      "exitCode": 259,
+      "threads": 330,
+      "workingSet": 1124347904
+    },
+    {
+      "cpuS": 5.921875,
+      "elapsedS": 2.1791397,
+      "active": 15,
+      "total": 20,
+      "exitCode": 259,
+      "threads": 341,
+      "workingSet": 1230716928
+    },
+    {
+      "cpuS": 7.375,
+      "elapsedS": 3.2163747,
+      "active": 15,
+      "total": 20,
+      "exitCode": 259,
+      "threads": 341,
+      "workingSet": 1220644864
+    },
+    {
+      "cpuS": 9.1875,
+      "elapsedS": 4.2552248,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 354,
+      "workingSet": 1279459328
+    },
+    {
+      "cpuS": 10.65625,
+      "elapsedS": 5.2898609,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 356,
+      "workingSet": 1295347712
+    },
+    {
+      "cpuS": 12.25,
+      "elapsedS": 6.3220247999999994,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 356,
+      "workingSet": 1326452736
+    },
+    {
+      "cpuS": 13.78125,
+      "elapsedS": 7.356694399999999,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 356,
+      "workingSet": 1329545216
+    },
+    {
+      "cpuS": 15.1875,
+      "elapsedS": 8.392571799999999,
+      "active": 16,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 356,
+      "workingSet": 1341591552
+    },
+    {
+      "cpuS": 16.15625,
+      "elapsedS": 9.373259899999999,
+      "active": 16,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 348,
+      "workingSet": 1341870080
+    }
+  ],
+  "chain": "Rate chain: capture=1024000 Hz, base_decim=8, I/Q step L/M=9/16, post=1 -> demod=72000 Hz; resampler bypassed -> output=72000 Hz.",
+  "warnings": [],
+  "environment": {
+    "isolated": true,
+    "sharedArrayBuffer": "function",
+    "logicalCores": 16,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+  },
+  "cpuS": 11.703125,
+  "peakCorePct": 174.47175487589598,
+  "speed": 14.91482701597095,
+  "cpuPerRadioS": 0.09752604166666666,
+  "avgCorePct": 145.45840410107084,
+  "pass": false
+}

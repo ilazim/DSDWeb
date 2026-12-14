@@ -1,0 +1,1101 @@
+{
+  "runtime": "edge",
+  "mode": "tetra",
+  "rate": 1024000,
+  "pacing": "realtime",
+  "cap": 0,
+  "radioS": 120,
+  "exitCode": 0,
+  "wallS": 120.24334500000067,
+  "workerCount": 8,
+  "startedWorkers": 0,
+  "matches": 888,
+  "samples": 122880000,
+  "chain": "Rate chain: capture=1024000 Hz, base_decim=8, I/Q step L/M=9/16, post=1 -> demod=72000 Hz; resampler bypassed -> output=72000 Hz.",
+  "warnings": [],
+  "environment": {
+    "isolated": true,
+    "sharedArrayBuffer": "function",
+    "logicalCores": 16,
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+  },
+  "cpuS": 17.734375,
+  "peakCorePct": 91.98204981335734,
+  "cpuSamples": [
+    {
+      "cpuS": 3.8125,
+      "elapsedS": 0.9416095999999999,
+      "active": 14,
+      "total": 19,
+      "exitCode": 259,
+      "threads": 309,
+      "workingSet": 1092755456
+    },
+    {
+      "cpuS": 4.4375,
+      "elapsedS": 1.9688390999999998,
+      "active": 14,
+      "total": 19,
+      "exitCode": 259,
+      "threads": 324,
+      "workingSet": 1132216320
+    },
+    {
+      "cpuS": 4.984375,
+      "elapsedS": 2.994526,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 350,
+      "workingSet": 1211867136
+    },
+    {
+      "cpuS": 5.15625,
+      "elapsedS": 4.0181149,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 352,
+      "workingSet": 1210191872
+    },
+    {
+      "cpuS": 5.3125,
+      "elapsedS": 5.0430572,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 352,
+      "workingSet": 1212887040
+    },
+    {
+      "cpuS": 5.5,
+      "elapsedS": 6.0669154999999995,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1212370944
+    },
+    {
+      "cpuS": 5.625,
+      "elapsedS": 7.0913477,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1215950848
+    },
+    {
+      "cpuS": 5.921875,
+      "elapsedS": 8.116061199999999,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1218961408
+    },
+    {
+      "cpuS": 6.015625,
+      "elapsedS": 9.1449608,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1217269760
+    },
+    {
+      "cpuS": 6.203125,
+      "elapsedS": 10.168964299999999,
+      "active": 16,
+      "total": 24,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1225158656
+    },
+    {
+      "cpuS": 6.40625,
+      "elapsedS": 11.194987699999999,
+      "active": 16,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1216671744
+    },
+    {
+      "cpuS": 6.578125,
+      "elapsedS": 12.221649,
+      "active": 16,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1219059712
+    },
+    {
+      "cpuS": 6.671875,
+      "elapsedS": 13.2498582,
+      "active": 16,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1219420160
+    },
+    {
+      "cpuS": 6.78125,
+      "elapsedS": 14.2802565,
+      "active": 16,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1220726784
+    },
+    {
+      "cpuS": 6.890625,
+      "elapsedS": 15.302982499999999,
+      "active": 16,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 353,
+      "workingSet": 1222131712
+    },
+    {
+      "cpuS": 7.109375,
+      "elapsedS": 16.327103,
+      "active": 12,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1038389248
+    },
+    {
+      "cpuS": 7.328125,
+      "elapsedS": 17.3489218,
+      "active": 12,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1041141760
+    },
+    {
+      "cpuS": 7.46875,
+      "elapsedS": 18.366858999999998,
+      "active": 12,
+      "total": 25,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1042944000
+    },
+    {
+      "cpuS": 7.59375,
+      "elapsedS": 19.3856368,
+      "active": 12,
+      "total": 26,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1045110784
+    },
+    {
+      "cpuS": 7.765625,
+      "elapsedS": 20.4161307,
+      "active": 12,
+      "total": 27,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1047044096
+    },
+    {
+      "cpuS": 8.703125,
+      "elapsedS": 21.4353513,
+      "active": 12,
+      "total": 28,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1046822912
+    },
+    {
+      "cpuS": 9.15625,
+      "elapsedS": 22.4556196,
+      "active": 12,
+      "total": 28,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1053679616
+    },
+    {
+      "cpuS": 9.53125,
+      "elapsedS": 23.476708499999997,
+      "active": 12,
+      "total": 29,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1050693632
+    },
+    {
+      "cpuS": 9.609375,
+      "elapsedS": 24.5006292,
+      "active": 12,
+      "total": 29,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1051930624
+    },
+    {
+      "cpuS": 9.828125,
+      "elapsedS": 25.5193491,
+      "active": 12,
+      "total": 29,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1054650368
+    },
+    {
+      "cpuS": 9.953125,
+      "elapsedS": 26.5397508,
+      "active": 12,
+      "total": 29,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1056169984
+    },
+    {
+      "cpuS": 10.140625,
+      "elapsedS": 27.5667542,
+      "active": 12,
+      "total": 29,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1057579008
+    },
+    {
+      "cpuS": 10.234375,
+      "elapsedS": 28.684979,
+      "active": 12,
+      "total": 29,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1058889728
+    },
+    {
+      "cpuS": 10.296875,
+      "elapsedS": 29.7358825,
+      "active": 12,
+      "total": 29,
+      "exitCode": 259,
+      "threads": 292,
+      "workingSet": 1062600704
+    },
+    {
+      "cpuS": 10.71875,
+      "elapsedS": 30.785616599999997,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 945328128
+    },
+    {
+      "cpuS": 10.9375,
+      "elapsedS": 31.8083058,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 946339840
+    },
+    {
+      "cpuS": 11.015625,
+      "elapsedS": 32.8284022,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 946556928
+    },
+    {
+      "cpuS": 11.265625,
+      "elapsedS": 33.848447799999995,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 948334592
+    },
+    {
+      "cpuS": 11.359375,
+      "elapsedS": 34.8751375,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 949047296
+    },
+    {
+      "cpuS": 11.453125,
+      "elapsedS": 35.8951826,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 949493760
+    },
+    {
+      "cpuS": 11.546875,
+      "elapsedS": 36.9131091,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 949878784
+    },
+    {
+      "cpuS": 11.578125,
+      "elapsedS": 37.929089499999996,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 950288384
+    },
+    {
+      "cpuS": 11.734375,
+      "elapsedS": 38.949282,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 950861824
+    },
+    {
+      "cpuS": 11.875,
+      "elapsedS": 39.966797,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 951918592
+    },
+    {
+      "cpuS": 11.984375,
+      "elapsedS": 40.983146,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 952881152
+    },
+    {
+      "cpuS": 12.046875,
+      "elapsedS": 42.001553799999996,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 954400768
+    },
+    {
+      "cpuS": 12.140625,
+      "elapsedS": 43.017032199999996,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 955850752
+    },
+    {
+      "cpuS": 12.21875,
+      "elapsedS": 44.0319183,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 957657088
+    },
+    {
+      "cpuS": 12.296875,
+      "elapsedS": 45.0521647,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 960516096
+    },
+    {
+      "cpuS": 12.34375,
+      "elapsedS": 46.073000099999994,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 962535424
+    },
+    {
+      "cpuS": 12.453125,
+      "elapsedS": 47.0930676,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 963387392
+    },
+    {
+      "cpuS": 12.515625,
+      "elapsedS": 48.1153966,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 965349376
+    },
+    {
+      "cpuS": 12.59375,
+      "elapsedS": 49.140807099999996,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 967221248
+    },
+    {
+      "cpuS": 12.78125,
+      "elapsedS": 50.160427999999996,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 968916992
+    },
+    {
+      "cpuS": 12.8125,
+      "elapsedS": 51.1788868,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 969420800
+    },
+    {
+      "cpuS": 12.890625,
+      "elapsedS": 52.1959118,
+      "active": 9,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 975220736
+    },
+    {
+      "cpuS": 13.03125,
+      "elapsedS": 53.208556099999996,
+      "active": 8,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 235,
+      "workingSet": 953286656
+    },
+    {
+      "cpuS": 13.1875,
+      "elapsedS": 54.2234613,
+      "active": 8,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 235,
+      "workingSet": 955404288
+    },
+    {
+      "cpuS": 13.28125,
+      "elapsedS": 55.242320799999995,
+      "active": 8,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 235,
+      "workingSet": 955809792
+    },
+    {
+      "cpuS": 13.375,
+      "elapsedS": 56.258902,
+      "active": 8,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 235,
+      "workingSet": 956272640
+    },
+    {
+      "cpuS": 13.53125,
+      "elapsedS": 57.2758915,
+      "active": 8,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 235,
+      "workingSet": 956489728
+    },
+    {
+      "cpuS": 13.671875,
+      "elapsedS": 58.2905716,
+      "active": 8,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 235,
+      "workingSet": 956645376
+    },
+    {
+      "cpuS": 13.71875,
+      "elapsedS": 59.3050255,
+      "active": 8,
+      "total": 30,
+      "exitCode": 259,
+      "threads": 235,
+      "workingSet": 956788736
+    },
+    {
+      "cpuS": 14.40625,
+      "elapsedS": 60.3206202,
+      "active": 9,
+      "total": 31,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 989499392
+    },
+    {
+      "cpuS": 14.84375,
+      "elapsedS": 61.3429618,
+      "active": 9,
+      "total": 31,
+      "exitCode": 259,
+      "threads": 244,
+      "workingSet": 987484160
+    },
+    {
+      "cpuS": 14.953125,
+      "elapsedS": 62.357691599999995,
+      "active": 9,
+      "total": 31,
+      "exitCode": 259,
+      "threads": 246,
+      "workingSet": 988082176
+    },
+    {
+      "cpuS": 15.171875,
+      "elapsedS": 63.3764264,
+      "active": 9,
+      "total": 31,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 988766208
+    },
+    {
+      "cpuS": 15.21875,
+      "elapsedS": 64.392915,
+      "active": 9,
+      "total": 31,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 986365952
+    },
+    {
+      "cpuS": 15.28125,
+      "elapsedS": 65.4140821,
+      "active": 9,
+      "total": 32,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 986890240
+    },
+    {
+      "cpuS": 15.34375,
+      "elapsedS": 66.4303243,
+      "active": 9,
+      "total": 32,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 987320320
+    },
+    {
+      "cpuS": 15.5,
+      "elapsedS": 67.4469199,
+      "active": 9,
+      "total": 32,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 987533312
+    },
+    {
+      "cpuS": 15.59375,
+      "elapsedS": 68.460937,
+      "active": 9,
+      "total": 32,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 986931200
+    },
+    {
+      "cpuS": 15.6875,
+      "elapsedS": 69.4767821,
+      "active": 9,
+      "total": 32,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 987230208
+    },
+    {
+      "cpuS": 15.859375,
+      "elapsedS": 70.4998342,
+      "active": 9,
+      "total": 32,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 987004928
+    },
+    {
+      "cpuS": 16.015625,
+      "elapsedS": 71.5150702,
+      "active": 9,
+      "total": 32,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 987291648
+    },
+    {
+      "cpuS": 16.203125,
+      "elapsedS": 72.5326658,
+      "active": 9,
+      "total": 32,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 988188672
+    },
+    {
+      "cpuS": 16.34375,
+      "elapsedS": 73.5523493,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 989990912
+    },
+    {
+      "cpuS": 16.5625,
+      "elapsedS": 74.5669284,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 991444992
+    },
+    {
+      "cpuS": 16.625,
+      "elapsedS": 75.58799909999999,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 992403456
+    },
+    {
+      "cpuS": 16.6875,
+      "elapsedS": 76.6045599,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 993419264
+    },
+    {
+      "cpuS": 16.78125,
+      "elapsedS": 77.6202236,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 994775040
+    },
+    {
+      "cpuS": 16.84375,
+      "elapsedS": 78.6354432,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 996352000
+    },
+    {
+      "cpuS": 16.921875,
+      "elapsedS": 79.6536951,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 998043648
+    },
+    {
+      "cpuS": 16.96875,
+      "elapsedS": 80.67241059999999,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 998940672
+    },
+    {
+      "cpuS": 17.171875,
+      "elapsedS": 81.6936705,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1000587264
+    },
+    {
+      "cpuS": 17.25,
+      "elapsedS": 82.7148739,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1002168320
+    },
+    {
+      "cpuS": 17.296875,
+      "elapsedS": 83.7330759,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1004961792
+    },
+    {
+      "cpuS": 17.375,
+      "elapsedS": 84.7505781,
+      "active": 9,
+      "total": 33,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1005858816
+    },
+    {
+      "cpuS": 17.421875,
+      "elapsedS": 85.7690195,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1007603712
+    },
+    {
+      "cpuS": 17.515625,
+      "elapsedS": 86.78563369999999,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1008336896
+    },
+    {
+      "cpuS": 17.625,
+      "elapsedS": 87.8001615,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1009766400
+    },
+    {
+      "cpuS": 17.765625,
+      "elapsedS": 88.8168397,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1011351552
+    },
+    {
+      "cpuS": 17.890625,
+      "elapsedS": 89.83176189999999,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 245,
+      "workingSet": 1013055488
+    },
+    {
+      "cpuS": 17.984375,
+      "elapsedS": 90.8501575,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1014145024
+    },
+    {
+      "cpuS": 18.125,
+      "elapsedS": 91.8665654,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 243,
+      "workingSet": 1014685696
+    },
+    {
+      "cpuS": 18.1875,
+      "elapsedS": 92.8821201,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 243,
+      "workingSet": 1015640064
+    },
+    {
+      "cpuS": 18.328125,
+      "elapsedS": 93.9019588,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 243,
+      "workingSet": 1017376768
+    },
+    {
+      "cpuS": 18.390625,
+      "elapsedS": 94.9163171,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 243,
+      "workingSet": 1019154432
+    },
+    {
+      "cpuS": 18.53125,
+      "elapsedS": 95.9321263,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 243,
+      "workingSet": 1020944384
+    },
+    {
+      "cpuS": 18.9375,
+      "elapsedS": 96.9514106,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1032806400
+    },
+    {
+      "cpuS": 19.046875,
+      "elapsedS": 97.969357,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1033359360
+    },
+    {
+      "cpuS": 19.109375,
+      "elapsedS": 98.9862138,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1033637888
+    },
+    {
+      "cpuS": 19.203125,
+      "elapsedS": 100.0055266,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1034276864
+    },
+    {
+      "cpuS": 19.28125,
+      "elapsedS": 101.0189661,
+      "active": 9,
+      "total": 34,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1034252288
+    },
+    {
+      "cpuS": 19.53125,
+      "elapsedS": 102.03573349999999,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1034530816
+    },
+    {
+      "cpuS": 19.609375,
+      "elapsedS": 103.0524293,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1034665984
+    },
+    {
+      "cpuS": 19.6875,
+      "elapsedS": 104.0657856,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1034764288
+    },
+    {
+      "cpuS": 19.796875,
+      "elapsedS": 105.07915059999999,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1034858496
+    },
+    {
+      "cpuS": 19.875,
+      "elapsedS": 106.0952988,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1034989568
+    },
+    {
+      "cpuS": 19.96875,
+      "elapsedS": 107.1142835,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035120640
+    },
+    {
+      "cpuS": 20.125,
+      "elapsedS": 108.1304995,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035186176
+    },
+    {
+      "cpuS": 20.1875,
+      "elapsedS": 109.1484594,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035231232
+    },
+    {
+      "cpuS": 20.296875,
+      "elapsedS": 110.16952859999999,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035296768
+    },
+    {
+      "cpuS": 20.390625,
+      "elapsedS": 111.18367669999999,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035444224
+    },
+    {
+      "cpuS": 20.546875,
+      "elapsedS": 112.199799,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035407360
+    },
+    {
+      "cpuS": 20.6875,
+      "elapsedS": 113.21630619999999,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035448320
+    },
+    {
+      "cpuS": 20.796875,
+      "elapsedS": 114.22966319999999,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035554816
+    },
+    {
+      "cpuS": 20.8125,
+      "elapsedS": 115.24227909999999,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1035739136
+    },
+    {
+      "cpuS": 20.96875,
+      "elapsedS": 116.2578951,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1036083200
+    },
+    {
+      "cpuS": 21,
+      "elapsedS": 117.2719937,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1036140544
+    },
+    {
+      "cpuS": 21.078125,
+      "elapsedS": 118.288174,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1036337152
+    },
+    {
+      "cpuS": 21.203125,
+      "elapsedS": 119.30408179999999,
+      "active": 9,
+      "total": 35,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1036222464
+    },
+    {
+      "cpuS": 21.421875,
+      "elapsedS": 120.3199551,
+      "active": 9,
+      "total": 36,
+      "exitCode": 259,
+      "threads": 242,
+      "workingSet": 1038528512
+    },
+    {
+      "cpuS": 21.546875,
+      "elapsedS": 121.33848619999999,
+      "active": 9,
+      "total": 36,
+      "exitCode": 259,
+      "threads": 233,
+      "workingSet": 1029804032
+    }
+  ],
+  "speed": 0.9979762289547028,
+  "cpuPerRadioS": 0.14778645833333334,
+  "avgCorePct": 14.748737237807132,
+  "pass": true
+}

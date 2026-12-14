@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="UTF-8">
+<title>DSDWeb RTL-SDR permission and probe</title>
+<h1>DSDWeb RTL-SDR permission and probe</h1>
+<p>Click Connect, select the RTL2838 device, and confirm. The sample probe runs in a dedicated worker.</p>
+<button type="button" id="connect">Connect</button>
+<pre id="status">Checking permissions…</pre>
+<script type="module">
+  const filter = { vendorId: 0x0bda, productId: 0x2838 };
+  const connect = document.querySelector('#connect');
+  const status = document.querySelector('#status');
+  function report(result) {
+    window.rtlResult = result;
+    status.textContent = JSON.stringify(result, null, 2);
+  }
+  async function run(request) {
+    connect.disabled = true;
+    try {
+      if (request) await navigator.usb.requestDevice({ filters: [filter] });
+      const devices = await navigator.usb.getDevices();
+      const granted = devices.filter(d => d.vendorId === filter.vendorId && d.productId === filter.productId);
+      if (!granted.length) {
+        report({ granted: false, isolated: crossOriginIsolated });
+        return;
+      }
+      status.textContent = 'Reading samples…';
+      const worker = new Worker('./dist/probe-worker.js', { type: 'module' });
+      try {
+        const result = await new Promise((resolve, reject) => {
+          worker.onmessage = event => {
+            if (event.data.pending) report({ granted: true, ...event.data });
+            else resolve(event.data);
+          };
+          worker.onerror = event => reject(new Error(event.message));
+          const query = new URLSearchParams(location.search);
+          worker.postMessage({ rate: Number(query.get('rate')), seconds: Number(query.get('seconds') ?? '600') });
+        });
+        report({ granted: true, pageDevices: granted.map(d => ({ serial: d.serialNumber })), isolated: crossOriginIsolated, ...result });
+      } finally {
+        worker.terminate();
+      }
+    } catch (error) {
+      report({ error: String(error) });
+    } finally {
+      connect.disabled = false;
+    }
+  }
+  connect.addEventListener('click', () => run(true));
+  window.rtlRawStart = () => { run(false); };
+  if (new URLSearchParams(location.search).has('manual')) report({ ready: true });
+  else run(false);
+</script>
+</html>

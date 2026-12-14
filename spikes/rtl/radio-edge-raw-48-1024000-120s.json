@@ -1,0 +1,61 @@
+{
+  "browser": "edge",
+  "source": "raw",
+  "duration": 120,
+  "bandwidth": 48,
+  "requestedRate": 1024000,
+  "report": {
+    "granted": true,
+    "pageDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "isolated": true,
+    "workerUsb": true,
+    "workerDevices": [
+      {
+        "serial": "00000001"
+      }
+    ],
+    "result": {
+      "tuner": "R820T",
+      "serial": "00000001",
+      "requestedRate": 1024000,
+      "rate": 1024000,
+      "frequency": 390449919.77923584,
+      "gain": 28,
+      "ppm": 46,
+      "seconds": 120.00801999999955,
+      "bytesReceived": 245760000,
+      "expectedNominalBytes": 245776425,
+      "counterMissingModulo": 0,
+      "counterDiscontinuities": 0,
+      "closeWarning": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred."
+    }
+  },
+  "cpu": {
+    "startCpu": {
+      "436": 0.109375,
+      "10592": 0.015625,
+      "24512": 0.28125,
+      "27432": 0.015625,
+      "27956": 0.03125,
+      "32684": 0.0625,
+      "33148": 0.9375
+    },
+    "endCpu": {
+      "436": 0.25,
+      "10592": 0.03125,
+      "24512": 0.625,
+      "27048": 0.046875,
+      "27432": 0.015625,
+      "27956": 0.03125,
+      "32684": 2.125,
+      "33148": 2.953125
+    },
+    "cpuSeconds": 4.625,
+    "wallSeconds": 121.52472999999999,
+    "percentOfOneLogicalCpu": 3.805809731072844
+  }
+}

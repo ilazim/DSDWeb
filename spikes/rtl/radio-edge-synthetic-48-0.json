@@ -1,0 +1,209 @@
+{
+  "browser": "edge",
+  "source": "synthetic",
+  "duration": 6,
+  "bandwidth": 48,
+  "requestedRate": 0,
+  "retuneReturn": 0,
+  "cpu": {
+    "startCpu": {
+      "8284": 0.1875,
+      "15456": 0.4375,
+      "29068": 0.015625,
+      "29628": 0.015625,
+      "31052": 1.0625,
+      "32456": 0.140625,
+      "33688": 0.03125
+    },
+    "endCpu": {
+      "5076": 0.03125,
+      "8284": 0.421875,
+      "15456": 1.234375,
+      "29068": 0.015625,
+      "29628": 0.015625,
+      "31052": 1.4375,
+      "32456": 0.15625,
+      "33688": 0.046875
+    },
+    "cpuSeconds": 1.46875,
+    "wallSeconds": 5.9994606,
+    "percentOfOneLogicalCpu": 24.481367541608655
+  },
+  "report": {
+    "synthetic": true,
+    "counter": true,
+    "isolated": true,
+    "commands": [
+      {
+        "command": 8,
+        "value": 0,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 0,
+        "manual": false
+      },
+      {
+        "command": 3,
+        "value": 1,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 0,
+        "manual": true
+      },
+      {
+        "command": 4,
+        "value": 229,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 22.9,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 0,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 22.9,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 99884000,
+        "actualHz": 99884000,
+        "rate": 0,
+        "gain": 22.9,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 99884000,
+        "rate": 1536000,
+        "gain": 22.9,
+        "manual": true
+      },
+      {
+        "command": 10,
+        "value": 0,
+        "actualHz": 99884000,
+        "rate": 1536000,
+        "gain": 22.9,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 0,
+        "actualHz": 99884000,
+        "rate": 1536000,
+        "gain": 22.9,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 100484000,
+        "actualHz": 100484000,
+        "rate": 1536000,
+        "gain": 22.9,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 100484000,
+        "rate": 1536000,
+        "gain": 22.9,
+        "manual": true
+      }
+    ],
+    "tunes": [
+      {
+        "requestedHz": 99884000,
+        "receivedAt": 1797242336792.055,
+        "actualHz": 99884000,
+        "enqueuedAt": 1797242336803.56,
+        "firstEnqueueMs": 11.505126953125,
+        "uiToEnqueueMs": null
+      },
+      {
+        "requestedHz": 100484000,
+        "receivedAt": 1797242337829.93,
+        "actualHz": 100484000,
+        "enqueuedAt": 1797242337841.85,
+        "firstEnqueueMs": 11.920166015625,
+        "uiToEnqueueMs": 20.18505859375
+      }
+    ],
+    "engine": [
+      "NOTICE: Frontend: none",
+      "NOTICE: Decoding only DMR frames.",
+      "NOTICE: ------------------------------------------------------------------------------",
+      "NOTICE: | Digital Speech Decoder: DSD-neo v2.14.1 (unknown) ",
+      "NOTICE: ------------------------------------------------------------------------------",
+      "NOTICE: MBElib-neo Version: 2.6.15",
+      "NOTICE: RTL_TCP Input: webusb:12340",
+      "Audio In Device: rtltcp:webusb:12340:99500000:22:0:48:0:2",
+      "Setting DSP baseband to 48000 Hz",
+      "Setting RTL Power Squelch Level to off",
+      "rtl_tcp: Connected to webusb:12340 (tuner R820T, 29 gains)",
+      "Using rtl_tcp source webusb:12340.",
+      "rtl_tcp: offset tuning capability is determined by the server; defaulting to disabled to match USB fs/4/rotate path (override with DSD_NEO_RTL_OFFSET_TUNING=1).",
+      "Rate plan: backend 1, request 1536000, programmed 1536000, read back 0 Hz -> nominal 1536000 Hz, 5 passes, half-band out 48000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 48000 Hz, forced 0, status 0.",
+      "Oversampling input by: 32x.",
+      "Oversampling output by: 1x.",
+      "Buffer size: 5.33ms",
+      "Rate plan: backend 1, request 1536000, programmed 1536000, read back 1536000 Hz -> nominal 1536000 Hz, 5 passes, half-band out 48000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 48000 Hz, forced 0, status 0.",
+      "Demod output at 48000 Hz.",
+      "Rate chain: capture=1536000 Hz, base_decim=32, post=1 -> demod=48000 Hz; resampler bypassed -> output=48000 Hz.",
+      "Derived SPS (@48000 Hz): P25P1≈10, P25P2≈8, NXDN48≈20.",
+      "rtltcp resized input ring to 6144000 samples (23.44 MiB) for ~1000 ms prebuffer.",
+      "rtltcp prebuffer target: 3072000 samples (1.000 s at 1536000 Hz).",
+      "Starting RTL async read (rtltcp prebuffer 1000 ms)...",
+      "rtltcp prebuffer filled: 3080192/3072000 samples in ring.",
+      "Rate plan: backend 1, request 1536000, programmed 1536000, read back 0 Hz -> nominal 1536000 Hz, 5 passes, half-band out 48000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 48000 Hz, forced 0, status 0.",
+      "Rate plan: backend 1, request 1536000, programmed 1536000, read back 1536000 Hz -> nominal 1536000 Hz, 5 passes, half-band out 48000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 48000 Hz, forced 0, status 0.",
+      "Retune applied: 100100000 Hz.",
+      "WARNING: RF Level CLIP 1.6%: lower RF gain or add filtering/attenuation",
+      "soft stopping...",
+      "NOTICE: ",
+      "NOTICE: Total audio errors: 0",
+      "NOTICE: Total header errors: 0",
+      "NOTICE: Total irrecoverable header errors: 0",
+      "NOTICE: Exiting."
+    ],
+    "ready": {
+      "ready": true,
+      "tuner": "R820T",
+      "synthetic": true
+    },
+    "stats": {
+      "rate": 1536000,
+      "actualHz": 100484000,
+      "bytesReceived": 21331968,
+      "bytesEnqueued": 21331968,
+      "overflowBytes": 0,
+      "bytesDequeued": 21299200,
+      "counterMissingModulo": 0,
+      "counterDiscontinuities": 0,
+      "engineMissingModulo": 0,
+      "engineDiscontinuities": 0,
+      "seconds": 7.064200000001118,
+      "expectedNominalBytes": 21701222
+    },
+    "final": {
+      "rate": 1536000,
+      "actualHz": 100484000,
+      "bytesReceived": 23953408,
+      "bytesEnqueued": 23953408,
+      "overflowBytes": 0,
+      "bytesDequeued": 23920640,
+      "counterMissingModulo": 0,
+      "counterDiscontinuities": 0,
+      "engineMissingModulo": 0,
+      "engineDiscontinuities": 0,
+      "seconds": 7.940690000001341,
+      "expectedNominalBytes": 24393800
+    },
+    "closed": true,
+    "exitCode": 0
+  }
+}
