@@ -65,12 +65,69 @@ async function stopWorkerReplay(fixture: string) {
   }
 }
 
+async function playWorkerAudio(fixture: string, mode: VoiceMode, sampleRate: number) {
+  const base = `/third_party/dsd-neo/tests/fixtures/iq/${fixture}`;
+  const [data, sidecar] = await Promise.all([
+    fetchBytes(`${base}.iq`), fetchBytes(`${base}.iq.json`).then((bytes) => new TextDecoder().decode(bytes)),
+  ]);
+  const context = new AudioContext({ sampleRate });
+  let unexit = () => {};
+  let capture: AudioWorkletNode | undefined;
+  try {
+    await context.resume();
+    const gain = await engine.audio.attach(context);
+    engine.audio.volume = 0.5;
+    await context.audioWorklet.addModule('/tests/e2e/audio-capture.worklet.js');
+    capture = new AudioWorkletNode(context, 'dsdweb-test-capture');
+    gain.connect(capture).connect(context.destination);
+    const ended = new Promise<EngineExit>((resolve) => { unexit = engine.onExit(resolve); });
+    let bytes = 0;
+    let sourcePeak = 0;
+    let format;
+    await engine.start({
+      input: { kind: 'iq', data, sidecar }, mode, replayRate: 'realtime',
+      onPcm(block, pcmFormat) {
+        bytes += block.length;
+        format = pcmFormat;
+        const samples = new DataView(block.buffer, block.byteOffset, block.byteLength);
+        for (let i = 0; i < block.length; i += 2) {
+          sourcePeak = Math.max(sourcePeak, Math.abs(samples.getInt16(i, true)) / 32768);
+        }
+      },
+    });
+    const exit = await ended;
+    const playedAtExit = engine.audio.stats.playedFrames;
+    const deadline = performance.now() + 8_000;
+    while (!engine.audio.stats.drained && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const rendered = await new Promise<{ peak: number; audibleFrames: number }>((resolve) => {
+      capture!.port.onmessage = ({ data }) => resolve(data);
+      capture!.port.postMessage('stats');
+    });
+    const stats = engine.audio.stats;
+    engine.audio.muted = true;
+    const mutedGain = gain.gain.value;
+    engine.audio.muted = false;
+    return { stats, bytes, format, rendered, sourcePeak, exit, playedAtExit, mutedGain, restoredGain: gain.gain.value };
+  } finally {
+    unexit();
+    capture?.disconnect();
+    capture?.port.close();
+    await engine.stop();
+    engine.audio.detach();
+    await context.close();
+  }
+}
+
 declare global {
   interface Window {
     decodeWorkerWav: typeof decodeWorkerWav;
     stopWorkerReplay: typeof stopWorkerReplay;
+    playWorkerAudio: typeof playWorkerAudio;
   }
 }
 
 window.decodeWorkerWav = decodeWorkerWav;
 window.stopWorkerReplay = stopWorkerReplay;
+window.playWorkerAudio = playWorkerAudio;

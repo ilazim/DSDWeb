@@ -25,6 +25,7 @@ still report its calls. The native TCP transport retains its wall-time cadence.
 
 Each start creates a dedicated worker and a fresh wasm module/MEMFS. `stop()`
 submits upstream `quit` once running, with worker termination as a fallback;
-stopping during startup cancels the worker. PCM is discarded by this worker.
+stopping during startup cancels the worker. See [Browser voice output](AUDIO.md)
+for playback and raw PCM capture.
 Deploy the generated `.mjs` and `.wasm` as static files: Emscripten uses the
 module's URL both to load the wasm and to launch its own pthread workers.

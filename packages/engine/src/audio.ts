@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { channelsFor, createPcmRing, pcmHeader, pcmRate, type PcmRing } from './pcm-ring';
+import type { VoiceMode } from './index';
+
+export interface EngineAudioStats {
+  /** Decoder-rate frames written to the ring, including frames later dropped. */
+  writtenFrames: number;
+  /** Oldest decoder-rate frames dropped by the producer. */
+  overrunFrames: number;
+  /** Output-rate silent frames inserted on starvation after priming, excluding startup and EOF. */
+  underrunFrames: number;
+  /** Output-rate frames rendered from PCM, including any silence in the source itself. */
+  playedFrames: number;
+  drained: boolean;
+}
+
+export interface EngineAudio {
+  /** Attach before starting the decoder. Returns the volume node, already connected to destination. */
+  attach(context: BaseAudioContext): Promise<GainNode>;
+  detach(): void;
+  volume: number;
+  muted: boolean;
+  readonly stats: EngineAudioStats;
+}
+
+const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
+const prebufferFrames = pcmRate * 0.9;
+const emptyStats: EngineAudioStats = { writtenFrames: 0, overrunFrames: 0, underrunFrames: 0, playedFrames: 0, drained: false };
+
+export function createAudio(isActive: () => boolean) {
+  let graph: { context: BaseAudioContext; player: AudioWorkletNode; gain: GainNode } | undefined;
+  let ring: PcmRing | undefined;
+  let volume = 1;
+  let muted = false;
+  let attachment = 0;
+
+  function disconnect() {
+    if (!graph) return;
+    graph.player.disconnect();
+    graph.player.port.close();
+    graph.gain.disconnect();
+    graph = undefined;
+  }
+
+  function updateGain() {
+    if (graph) graph.gain.gain.value = muted ? 0 : volume;
+  }
+
+  const audio: EngineAudio = {
+    async attach(context) {
+      if (graph?.context === context) return graph.gain;
+      if (isActive()) throw new Error('Attach engine audio before starting a decoder session');
+      if (!globalThis.crossOriginIsolated || !context.audioWorklet) {
+        throw new Error('Engine audio needs AudioWorklet on a cross-origin isolated page');
+      }
+      const revision = ++attachment;
+      let module = loaded.get(context);
+      if (!module) {
+        module = context.audioWorklet.addModule(new URL('./audio.worklet.js?no-inline', import.meta.url));
+        loaded.set(context, module);
+        void module.catch(() => loaded.delete(context));
+      }
+      await module;
+      if (revision !== attachment || isActive()) throw new Error('Engine audio attachment was superseded');
+      const player = new AudioWorkletNode(context, 'dsdweb-pcm', {
+        numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+      });
+      const gain = context.createGain();
+      disconnect();
+      graph = { context, player, gain };
+      updateGain();
+      player.connect(gain).connect(context.destination);
+      return gain;
+    },
+    detach() {
+      attachment++;
+      disconnect();
+    },
+    get volume() { return volume; },
+    set volume(value) {
+      if (!Number.isFinite(value) || value < 0 || value > 1) throw new RangeError('Audio volume must be between 0 and 1');
+      volume = value;
+      updateGain();
+    },
+    get muted() { return muted; },
+    set muted(value) { muted = value; updateGain(); },
+    get stats() {
+      const header = ring?.header;
+      if (!header) return { ...emptyStats };
+      const load = (index: number) => Atomics.load(header, index) >>> 0;
+      return {
+        writtenFrames: load(pcmHeader.write), overrunFrames: load(pcmHeader.overrun),
+        underrunFrames: load(pcmHeader.underrun), playedFrames: load(pcmHeader.played),
+        drained: Boolean(load(pcmHeader.drained)),
+      };
+    },
+  };
+
+  return {
+    audio,
+    begin(mode: VoiceMode) {
+      ring = graph ? createPcmRing(channelsFor(mode)) : undefined;
+      if (ring) graph?.player.port.postMessage({ ring, sourceRate: pcmRate, prebuffer: prebufferFrames });
+      return ring;
+    },
+  };
+}

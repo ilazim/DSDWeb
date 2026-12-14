@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { loadEngine, wavDecodeArgs } from './index';
 import type { FromWorker, ToWorker } from './worker-messages';
+import { channelsFor, pcmHeader, writePcm } from './pcm-ring';
 
 const worker = self as unknown as {
-  postMessage(message: FromWorker): void;
+  postMessage(message: FromWorker, transfer?: Transferable[]): void;
   onmessage: ((event: MessageEvent<ToWorker>) => void) | null;
 };
 const encoder = new TextEncoder();
@@ -30,13 +31,36 @@ function read(target: Uint8Array): number {
   return count;
 }
 
-async function run({ input, mode, moduleUrl, replayRate }: Extract<ToWorker, { type: 'start' }>) {
+async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm }: Extract<ToWorker, { type: 'start' }>) {
+  const frameBytes = channelsFor(mode) * 2;
+  const buffer = new Uint8Array(160 * frameBytes); // Batch the MEMFS stdout callback into 20 ms blocks.
+  let used = 0;
+  function flushPcm() {
+    const wholeBytes = used - (used % frameBytes);
+    if (wholeBytes === 0) return;
+    const block = buffer.subarray(0, wholeBytes);
+    if (audioRing) writePcm(audioRing, block);
+    if (capturePcm) {
+      const bytes = block.slice();
+      worker.postMessage({ type: 'pcm', bytes }, [bytes.buffer]);
+    }
+    buffer.copyWithin(0, wholeBytes, used);
+    used -= wholeBytes;
+  }
+
   const engine = await loadEngine(moduleUrl, {
     noExitRuntime: false,
     print: (text) => worker.postMessage({ type: 'log', text }),
     printErr: (text) => worker.postMessage({ type: 'log', text }),
-    stdout: () => {},
-    onExit: (code) => finish({ type: 'exit', code }),
+    stdout: audioRing || capturePcm ? (byte) => {
+      buffer[used++] = byte;
+      if (used === buffer.length) flushPcm();
+    } : () => {},
+    onExit: (code) => {
+      flushPcm();
+      if (audioRing) Atomics.store(audioRing.header, pcmHeader.ended, 1);
+      finish({ type: 'exit', code });
+    },
     onAbort: (reason) => finish({ type: 'error', message: String(reason) }),
     apiRead: read,
     apiWrite: (source) => {

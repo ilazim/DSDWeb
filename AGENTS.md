@@ -19,6 +19,11 @@ Register `engine.subscribe(['call', 'status'], handler)` and `engine.onExit(hand
 `engine.stop()` closes the current session; start again on the same client to replay another file.
 Pass `beforeDecode(command)` to `start` for queries that must complete before a short replay begins.
 
+For voice playback, resume an `AudioContext` from a user gesture and `await engine.audio.attach(context)`
+before starting. Set `engine.audio.volume` or `.muted`, and read `.stats` for underruns,
+overruns and drain state. Use I/Q `replayRate: 'realtime'` for paced playback, or pass
+`onPcm` to capture raw decoder PCM. See [audio format and buffering](packages/engine/AUDIO.md).
+
 The worker uses the native API's NDJSON protocol over `postMessage` and a private,
 socket-free session; see [the transport notes](packages/engine/API-TRANSPORT.md).
 Use `command('list_commands')` for discovery. To type another command, add its params
