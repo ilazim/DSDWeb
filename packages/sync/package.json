@@ -1,0 +1,16 @@
+{
+  "name": "@dsdweb/sync",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@dsdweb/shared": "workspace:*",
+    "@supabase/supabase-js": "2.120.0",
+    "idb": "8.0.4"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "fake-indexeddb": "6.2.9"
+  }
+}
