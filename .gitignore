@@ -1,7 +1,7 @@
 # Portable toolchain (tools/setup-toolchain.ps1)
 .tools/
 
-# Third-party sources (tools/fetch-third-party.ps1 clones them at pinned versions)
+# Ignore local third-party checkouts. The four pinned submodules are tracked.
 third_party/*
 !third_party/README.md
 
@@ -11,6 +11,8 @@ dist/
 out/
 node_modules/
 *.log
+playwright-report/
+test-results/
 
 # Spike results, downloads, generated data and browser profiles
 spikes/**/results/

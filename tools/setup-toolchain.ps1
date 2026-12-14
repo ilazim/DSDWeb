@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Installs the portable build toolchain into .tools\ (no admin rights needed).
 # Run again to repair; finished parts are skipped.
 #   powershell -ExecutionPolicy Bypass -File tools\setup-toolchain.ps1
@@ -48,7 +49,7 @@ foreach ($p in $Packages) {
 }
 
 $emsdk = Join-Path $Tools 'emsdk'
-$emcc = Join-Path $emsdk 'upstream\emscripten\emcc.bat'
+$emcc = Join-Path $emsdk 'upstream\emscripten\emcc.exe'
 if (-not (Test-Path $emcc)) {
     Write-Host "emsdk   install $EmsdkVersion"
     $env:PATH = "$(Join-Path $Tools 'git\cmd');$env:PATH"
