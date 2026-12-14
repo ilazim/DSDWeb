@@ -14,7 +14,7 @@ The first target is Windows 10/11 with desktop Chrome and Edge. macOS, Linux, An
 | Spike | State | Results |
 | --- | --- | --- |
 | 0.1 dsd-neo built to WebAssembly, decoding in Node and the browser | Working: 18/18 upstream I/Q fixture tests pass; output matches the official Windows build | [spikes/engine/RESULTS.md](spikes/engine/RESULTS.md) |
-| 0.1 codec2 (M17 voice) and WAV input | In progress | `spikes/deps/` |
+| 0.1 codec2 (M17 voice) and WAV input | Working: P25 Phase 1 and DMR voice decode from WAV in Chrome and Edge; M17 voice with codec2 1.2.0 | [spikes/deps/RESULTS.md](spikes/deps/RESULTS.md) |
 | 0.2 RTL-SDR over WebUSB | In progress | `spikes/rtl/` |
 | 0.3 Threads, performance and CPU budget | In progress | `spikes/perf/` |
 
