@@ -5,6 +5,7 @@ const integer = (max: number, min = 0) => z.number().int().min(min).max(max);
 const hex = (widths: readonly number[]) => z.string().regex(/^[a-f\d]+$/i)
   .refine(value => widths.includes(value.length), 'Invalid hex key length');
 const hexWord = z.string().regex(/^[a-f\d]{1,16}$/i);
+const nonzero = (value: string) => !/^0+$/.test(value);
 const decWord = z.string().regex(/^\d{1,20}$/).refine(value => BigInt(value) <= 0xffffffffffn);
 const keystream = z.object({
   bits: integer(882, 1),
@@ -36,8 +37,8 @@ export const radioKeySchema = z.discriminatedUnion('kind', [
   withValue('kenwood-scrambler', integer(32767)),
   withValue('anytone-bp', hex([4])),
   withValue('keystream', keystream),
-  withValue('m17-scrambler', hex([2, 4, 6]).refine(value => !/^0+$/.test(value))),
-  withValue('m17-aes', hex([32, 48, 64])),
+  withValue('m17-scrambler', hex([2, 4, 6]).refine(nonzero)),
+  withValue('m17-aes', hex([32, 48, 64]).refine(nonzero)),
   withValue('tetra-network', tetraNetwork),
   withValue('tetra-channel', tetraChannel),
   withValue('decimal-keyring', z.array(z.object({ id: integer(0xffffff), key: decWord })).min(1).max(65536)),
@@ -47,6 +48,11 @@ export const radioKeySchema = z.discriminatedUnion('kind', [
 ]);
 export type RadioKey = z.infer<typeof radioKeySchema>;
 
+// These CLI options share the same native state slot even across protocols.
+const sharedSlots: Partial<Record<RadioKey['kind'], string>> = {
+  aes: 'aes', 'hytera-bp': 'aes', 'm17-aes': 'aes',
+  'rc4-des': 'scalar', 'nxdn-dpmr-scrambler': 'scalar', 'm17-scrambler': 'scalar',
+};
 export const sessionKeysSchema = z.array(radioKeySchema).max(40).superRefine((entries, ctx) => {
   const flags = new Set<string>();
   let tetraKeys = 0;
@@ -54,7 +60,7 @@ export const sessionKeysSchema = z.array(radioKeySchema).max(40).superRefine((en
     if (kind === 'tetra-network' || kind === 'tetra-channel') {
       if (++tetraKeys <= 16) continue;
     } else {
-      const slot = kind === 'aes' || kind === 'hytera-bp' ? 'direct-hex' : kind;
+      const slot = sharedSlots[kind] ?? kind;
       if (!flags.has(slot)) {
         flags.add(slot);
         continue;
