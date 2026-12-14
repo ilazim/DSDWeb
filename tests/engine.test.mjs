@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { replay } from './node-engine.mjs';
+
+// Same modes, regexes and minimum matches as spikes/engine/run-fixtures.mjs.
+const cases = [
+  ['P25 Phase 1 C4FM voice', 'p25p1_c4fm_vc', '-f1', /Group Voice Channel User/g, 1],
+  ['P25 Phase 1 C4FM voice (IMBE)', 'p25p1_c4fm_no_hdu_synth', '-f1 -Z', /IMBE [0-9A-F]+ err = \[0\] \[0\]/g, 108],
+  ['P25 Phase 1 C4FM control', 'p25p1_c4fm_cc', '-f1', /NAC\/CC: 140/g, 1],
+  ['P25 Phase 1 CQPSK voice', 'p25p1_cqpsk_vc', '-f1 -mq', /Group Voice Channel User/g, 1],
+  ['P25 Phase 2 control', 'p25p2_cc', '-f2', /P25p2 scrambling code recovered: WACN BEE00 SYSID 164 NAC 161/g, 1],
+  ['DMR voice', 'dmr_voice_synth', '-fs', /Color Code=02 \| VC6/g, 1],
+  ['DMR Tier III control', 'dmr_t3_cc', '-fs', /Color Code=01 \| CSBK/g, 1],
+  ['NXDN48', 'nxdn48', '-fi', /Src=901/g, 1],
+  ['NXDN96', 'nxdn96', '-fn', /RAN 00/g, 1],
+  ['D-STAR (AMBE)', 'dstar', '-fd -Z', /AMBE F709018E901180 err = \[0\] \[0\]/g, 1],
+  ['YSF', 'ysf', '-fy', /V\/D2 RID Mode Repeater CC/g, 1],
+  ['dPMR', 'dpmr', '-fm -xd -Z', /CCH OK\/OK/g, 50],
+  ['M17', 'm17', '-fz', /SRC: N0CALL/g, 1],
+  ['EDACS', 'edacs', '-fh', /Site ID \[02\]\[002\]/g, 1],
+  ['ProVoice (IMBE)', 'provoice', '-fp -Z', /IMBE [0-9A-F]+ err = \[0\] \[0\]  7100/g, 1],
+  ['TETRA real-air sync', 'tetra_call_real_air_72k', '-fT', /\[TETRA BSCH\] MCC=228 MNC=8889 CC=0x01/g, 200],
+  ['TETRA real-air speech', 'tetra_call_real_air_72k', '-fT -Z', /\[TETRA TCH\/FS\] CC=1  dec_bits=274  crc=ok/g, 40],
+  ['Auto mode, M17', 'm17', '-fa', /SRC: N0CALL/g, 1],
+];
+
+for (const [name, fixture, mode, expected, minMatches] of cases) {
+  test(name, () => {
+    const { log } = replay(fixture, fixture, [...mode.split(' '), '-o', 'null']);
+    const matches = log.match(expected)?.length ?? 0;
+    assert.ok(matches >= minMatches, `Matched ${expected} ${matches} times; expected at least ${minMatches}`);
+  });
+}
+
+test('M17 Codec2 produces nonzero PCM', () => {
+  const { log, stdout } = replay('m17-codec2', 'm17', ['-fz', '-Z', '-o', '-']);
+  assert.match(log, /SRC: N0CALL/);
+  assert.match(log, /CODEC2:/);
+  assert.equal(stdout.length % 2, 0);
+  assert.ok(stdout.some((byte) => byte !== 0), 'Expected nonempty, nonzero PCM');
+});
