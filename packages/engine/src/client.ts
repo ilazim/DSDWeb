@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import type { ApiCommand, ApiParams, ApiResponse, ApiTelemetry, ApiTopic, ApiWelcome } from '@dsdweb/shared';
+import type { VoiceMode } from './index';
+import type { EngineInput, FromWorker, ToWorker } from './worker-messages';
+
+export type { EngineInput } from './worker-messages';
+
+export interface StartOptions {
+  input: EngineInput;
+  mode: VoiceMode;
+  replayRate?: 'fast' | 'realtime';
+  /** Run API queries after welcome/initial subscribe, before the first sample is decoded. */
+  beforeDecode?: (command: ApiCommand) => void | Promise<void>;
+}
+
+export interface EngineExit {
+  code: number | null;
+  stopped: boolean;
+  error?: string;
+}
+
+export interface EngineClientOptions {
+  /** URL of dsd-neo.mjs, deployed alongside dsd-neo.wasm. Relative to the page. */
+  moduleUrl: string | URL;
+  /** Defaults to a dedicated module worker. Injectable for tests and custom bundlers. */
+  workerFactory?: () => EngineTransport;
+}
+
+export interface EngineTransport {
+  postMessage(message: ToWorker): void;
+  onmessage: ((event: MessageEvent<FromWorker>) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+  onmessageerror: ((event: MessageEvent) => void) | null;
+  terminate(): void;
+}
+
+export interface EngineClient {
+  start(options: StartOptions): Promise<ApiWelcome>;
+  stop(): Promise<void>;
+  command: ApiCommand;
+  subscribe<T extends ApiTopic>(topics: readonly T[], handler: (message: ApiTelemetry<T>) => void): () => void;
+  onStatus(handler: (status: 'starting' | 'running' | 'stopping' | 'idle') => void): () => void;
+  onExit(handler: (exit: EngineExit) => void): () => void;
+  onLog(handler: (line: string) => void): () => void;
+}
+
+function listeners<T>() {
+  const handlers = new Set<(value: T) => void>();
+  return {
+    add(handler: (value: T) => void) {
+      handlers.add(handler);
+      return () => { handlers.delete(handler); };
+    },
+    emit(value: T) {
+      for (const handler of [...handlers]) notify(handler, value);
+    },
+  };
+}
+
+function notify<T>(handler: (value: T) => void, value: T) {
+  try { handler(value); } catch (error) { queueMicrotask(() => { throw error; }); }
+}
+
+const startupTimeout = 30_000;
+const commandTimeout = 10_000;
+const stopTimeout = 2_000;
+const maxLine = 1024 * 1024;
+const encoder = new TextEncoder();
+
+interface Session {
+  worker: EngineTransport;
+  welcome?: ApiWelcome;
+  done: Promise<void>;
+  finish(exit: EngineExit): void;
+  request(name: string, params?: ApiParams): Promise<ApiResponse>;
+  sentTopics: Set<ApiTopic>;
+  running: boolean;
+  stopping: boolean;
+}
+
+export function createEngine(options: EngineClientOptions): EngineClient {
+  const status = listeners<'starting' | 'running' | 'stopping' | 'idle'>();
+  const exitEvents = listeners<EngineExit>();
+  const log = listeners<string>();
+  const subscriptions = new Set<{ topics: Set<ApiTopic>; deliver(message: ApiTelemetry): void }>();
+  let active: Session | undefined;
+  let subscriptionRevision = 0;
+
+  async function syncTopics(session: Session) {
+    const desired = new Set([...subscriptions].flatMap(({ topics }) => [...topics]));
+    const added = [...desired].filter((topic) => !session.sentTopics.has(topic));
+    const removed = [...session.sentTopics].filter((topic) => !desired.has(topic));
+    session.sentTopics = desired;
+    const changes = [];
+    if (added.length) changes.push(session.request('subscribe', { topics: added }));
+    if (removed.length) changes.push(session.request('unsubscribe', { topics: removed }));
+    for (const reply of await Promise.all(changes)) {
+      if (!reply.ok) throw new Error(reply.error.message);
+    }
+  }
+
+  function subscriptionsChanged() {
+    subscriptionRevision++;
+    const session = active;
+    if (session?.running && !session.stopping) {
+      void syncTopics(session).catch((error) => session.finish({ code: null, stopped: false, error: String(error) }));
+    }
+  }
+
+  function start({ beforeDecode, ...startOptions }: StartOptions): Promise<ApiWelcome> {
+    if (active) return Promise.reject(new Error('Engine session is already active'));
+    let worker: EngineTransport;
+    let moduleUrl: string;
+    try {
+      moduleUrl = new URL(options.moduleUrl, globalThis.location?.href).href;
+      worker = options.workerFactory?.() ?? new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return new Promise<ApiWelcome>((resolve, reject) => {
+      let done!: () => void;
+      let id = 0;
+      let pendingText = '';
+      const requests = new Map<number, {
+        resolve(reply: ApiResponse): void;
+        reject(error: Error): void;
+        timer: ReturnType<typeof setTimeout>;
+      }>();
+      const session: Session = {
+        worker,
+        done: new Promise<void>((resolve) => { done = resolve; }),
+        sentTopics: new Set(),
+        running: false,
+        stopping: false,
+        finish(exit) {
+          if (active !== session) return;
+          active = undefined;
+          clearTimeout(startupTimer);
+          worker.terminate();
+          const error = new Error(exit.error ?? (exit.stopped ? 'Engine stopped' : `Engine exited (${exit.code})`));
+          for (const request of requests.values()) {
+            clearTimeout(request.timer);
+            request.reject(error);
+          }
+          requests.clear();
+          reject(error);
+          done();
+          status.emit('idle');
+          exitEvents.emit(exit);
+        },
+        request(name, params) {
+          return new Promise((resolve, reject) => {
+            if (active !== session || !session.welcome) throw new Error('Engine API is not connected');
+            const requestId = ++id;
+            const line = JSON.stringify({ id: requestId, cmd: name, params });
+            if (encoder.encode(line).length > session.welcome.max_line) throw new Error('API request exceeds max_line');
+            const timer = setTimeout(() => {
+              requests.delete(requestId);
+              reject(new Error(`Engine API command timed out: ${name}`));
+            }, commandTimeout);
+            requests.set(requestId, { resolve, reject, timer });
+            try {
+              worker.postMessage({ type: 'ndjson', text: `${line}\n` });
+            } catch (error) {
+              clearTimeout(timer);
+              requests.delete(requestId);
+              throw error;
+            }
+          });
+        },
+      };
+      const fail = (error: unknown) => session.finish({ code: null, stopped: session.stopping, error: String(error) });
+      const startupTimer = setTimeout(() => fail('Engine startup timed out'), startupTimeout);
+      active = session;
+
+      async function begin(welcome: ApiWelcome) {
+        session.welcome = welcome;
+        await syncTopics(session);
+        if (active !== session) return;
+        await beforeDecode?.(session.request as ApiCommand);
+        while (active === session) {
+          const revision = subscriptionRevision;
+          await syncTopics(session);
+          // Subscriptions may have changed while the initial replies were in flight.
+          if (revision === subscriptionRevision) break;
+        }
+        if (active !== session) return;
+        worker.postMessage({ type: 'decode' });
+        session.running = true;
+        clearTimeout(startupTimer);
+        resolve(welcome);
+        status.emit('running');
+      }
+
+      function receive(text: string) {
+        pendingText += text;
+        let start = 0;
+        for (let end = pendingText.indexOf('\n'); end !== -1; end = pendingText.indexOf('\n', start)) {
+          if (end - start > maxLine) throw new Error('Engine API response line too long');
+          const line = pendingText.slice(start, end).trim();
+          start = end + 1;
+          if (!line) continue;
+          const message = JSON.parse(line);
+          if (!message || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid engine API message');
+          if (message.type === 'welcome') {
+            if (session.welcome || message.protocol !== 1 || message.auth_required !== false
+                || !Number.isSafeInteger(message.max_line) || message.max_line <= 0) {
+              throw new Error('Unsupported engine API handshake');
+            }
+            void begin(message).catch(fail);
+          } else if (typeof message.type === 'string') {
+            const topic = message.type === 'position' ? 'positions'
+              : message.type === 'result_gap' ? 'result' : message.type;
+            for (const subscription of [...subscriptions]) {
+              if (active === session && subscription.topics.has(topic)) subscription.deliver(message);
+            }
+          } else if (typeof message.ok === 'boolean') {
+            const request = requests.get(message.id);
+            if (!request) continue;
+            requests.delete(message.id);
+            clearTimeout(request.timer);
+            request.resolve(message);
+          }
+        }
+        pendingText = pendingText.slice(start);
+        if (pendingText.length > maxLine) throw new Error('Engine API response line too long');
+      }
+
+      worker.onmessage = ({ data }) => {
+        if (active !== session) return;
+        try {
+          switch (data.type) {
+            case 'ndjson': receive(data.text); break;
+            case 'log': log.emit(data.text); break;
+            case 'exit': session.finish({ code: data.code, stopped: session.stopping }); break;
+            case 'error': fail(data.message); break;
+          }
+        } catch (error) {
+          fail(error);
+        }
+      };
+      worker.onerror = (event) => fail(event.message || 'Engine worker failed');
+      worker.onmessageerror = () => fail('Engine worker message could not be decoded');
+      status.emit('starting');
+      if (active === session) {
+        try { worker.postMessage({ type: 'start', moduleUrl, ...startOptions }); } catch (error) { fail(error); }
+      }
+    });
+  }
+
+  return {
+    start,
+    async stop() {
+      const session = active;
+      if (!session) return;
+      if (!session.stopping) {
+        session.stopping = true;
+        status.emit('stopping');
+        if (!session.running) {
+          session.finish({ code: null, stopped: true });
+        } else {
+          const timer = setTimeout(() => session.finish({ code: null, stopped: true }), stopTimeout);
+          void session.done.then(() => clearTimeout(timer));
+          // Very short files can finish before the quit reply; let their exit arrive first.
+          void session.request('quit').catch(() => {});
+        }
+      }
+      await session.done;
+    },
+    command: ((name: string, params?: ApiParams) => {
+      if (!active || active.stopping) return Promise.reject(new Error('Engine API is not connected'));
+      return active.request(name, params);
+    }) as ApiCommand,
+    subscribe(topics, handler) {
+      const subscription = { topics: new Set<ApiTopic>(topics), deliver: (message: ApiTelemetry) => {
+        notify(handler, message as Parameters<typeof handler>[0]);
+      } };
+      subscriptions.add(subscription);
+      subscriptionsChanged();
+      return () => {
+        if (subscriptions.delete(subscription)) subscriptionsChanged();
+      };
+    },
+    onStatus: status.add,
+    onExit: exitEvents.add,
+    onLog: log.add,
+  };
+}

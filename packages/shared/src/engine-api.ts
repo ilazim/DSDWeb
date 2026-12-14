@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Protocol v1, from third_party/dsd-neo/docs/api.md.
+export type ApiTopic = 'call' | 'event' | 'system' | 'metrics' | 'quality' | 'status' | 'result' | 'positions';
+
+export interface ApiWelcome {
+  type: 'welcome';
+  protocol: 1;
+  auth_required: boolean;
+  topics: ApiTopic[];
+  commands: number;
+  max_line: number;
+}
+
+export interface CallSlot {
+  slot: number;
+  state: 1 | 2 | 3;
+  protocol_label: string;
+  tg_id: number;
+  src_id: number;
+  kind?: number;
+}
+
+export interface ApiTelemetryByTopic {
+  call: { type: 'call'; seq: number; slots: CallSlot[] };
+  system: { type: 'system'; seq: number; protocol?: string; synctype: number; trunking?: boolean };
+  status: { type: 'status'; seq: number; synctype: number; message: { text: string; expires: number } | null }
+    & ({ available: false } | { available: true; protocol: string; tunable: boolean });
+  event: { type: 'event'; seq: number };
+  metrics: { type: 'metrics'; seq: number };
+  quality: { type: 'quality'; seq: number };
+  result: { type: 'result'; command: string; sequence: number; ok: boolean }
+    | { type: 'result_gap'; command: string; missed: number };
+  positions: { type: 'position'; seq: number };
+}
+
+export type ApiTelemetry<T extends ApiTopic = ApiTopic> = ApiTelemetryByTopic[T];
+export type ApiParams = Record<string, unknown>;
+
+export interface ApiCommandCatalogEntry {
+  name: string;
+  id: number;
+  params: string;
+}
+
+export interface ApiCommands {
+  hello: { params: undefined; result: { protocol: 1; authenticated: boolean } };
+  ping: ApiCommands['hello'];
+  subscribe: { params: { topics: (ApiTopic | 'all')[] }; result: { topics: ApiTopic[] } };
+  unsubscribe: ApiCommands['subscribe'];
+  get: {
+    params: { what?: 'status' | 'snapshot' | 'call' | 'system' | 'metrics' | 'quality' }
+      | { what: 'scan_avoids'; offset?: number | string; limit?: number | string }
+      | { what: 'scan_list_results'; after?: number | string; limit?: number | string } | undefined;
+    result: { what: string; data: unknown };
+  };
+  list_commands: { params: undefined; result: { commands: ApiCommandCatalogEntry[] } };
+  quit: { params: undefined; result: { cmd: 'quit'; status: 'queued' | 'coalesced' } };
+}
+
+type CommandParams<Name extends string> = Name extends keyof ApiCommands ? ApiCommands[Name]['params'] : ApiParams | undefined;
+type CommandResult<Name extends string> = Name extends keyof ApiCommands ? ApiCommands[Name]['result'] : ApiParams;
+
+export type ApiResponse<Name extends string = string> =
+  | ({ id: number; ok: true } & CommandResult<Name>)
+  | { id: number; ok: false; cmd?: string; error: { code: string; message: string } };
+
+export type ApiCommand = <Name extends string>(
+  name: Name,
+  ...args: undefined extends CommandParams<NoInfer<Name>>
+    ? [params?: CommandParams<NoInfer<Name>>]
+    : [params: CommandParams<NoInfer<Name>>]
+) => Promise<ApiResponse<Name>>;

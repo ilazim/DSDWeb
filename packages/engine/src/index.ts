@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 export type VoiceMode = 'p25-phase1' | 'dmr';
+export { createEngine } from './client';
+export type { EngineClient, EngineClientOptions, EngineExit, StartOptions, EngineInput } from './client';
 
 const modeFlags: Record<VoiceMode, string> = { 'p25-phase1': '-f1', dmr: '-fs' };
 
@@ -15,6 +17,9 @@ export interface EngineOptions {
   onAbort?: (reason: unknown) => void;
   noExitRuntime?: boolean;
   locateFile?: (path: string, prefix: string) => string;
+  apiRead?: (target: Uint8Array) => number;
+  apiWrite?: (source: Uint8Array) => void;
+  apiReady?: () => boolean;
 }
 
 export interface Engine {

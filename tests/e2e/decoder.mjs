@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import createDsdNeo from '/packages/engine/dist/browser/dsd-neo.mjs';
+const engineUrl = '/packages/engine/dist/browser/dsd-neo.mjs';
+const { default: createDsdNeo } = await import(/* @vite-ignore */ engineUrl);
 
 window.decodeWav = async (fixture, mode) => {
   const response = await fetch(`/build/test-results/wav/${fixture}.wav`);

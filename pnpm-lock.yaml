@@ -46,7 +46,11 @@ importers:
         specifier: 7.3.1
         version: 7.3.1(@types/node@24.10.15)
 
-  packages/engine: {}
+  packages/engine:
+    dependencies:
+      '@dsdweb/shared':
+        specifier: workspace:*
+        version: link:../shared
 
   packages/inputs:
     dependencies:
