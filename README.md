@@ -21,6 +21,10 @@ Feasibility and implementation results:
 | 0.2 RTL-SDR over WebUSB | Working: live P25 Phase 1 control channel decoded in Chrome and Edge with no transfer errors or overruns; 20/20 retunes in each browser (about 180 ms, about 1.4 s when the dongle's -9 fault forces a reopen). 10-minute runs deferred to Phase 7; the libusb approach is not pursued | [spikes/rtl/RESULTS.md](spikes/rtl/RESULTS.md) |
 | 0.3 Threads, performance and CPU budget | Measured: full-rate replay at 10–21× real time in Chrome and Edge; paced decode uses 14–27% of one CPU thread | [spikes/perf/RESULTS.md](spikes/perf/RESULTS.md) |
 | 2. Engine worker and control/telemetry | Dedicated worker and typed client for file replay, dsd-neo commands and telemetry | [packages/engine/API-TRANSPORT.md](packages/engine/API-TRANSPORT.md) |
+| 2. Voice playback | Decoded voice plays through an AudioWorklet with volume, mute and underrun/overrun counters | [packages/engine/AUDIO.md](packages/engine/AUDIO.md) |
+| 3. Live inputs | Microphone or virtual cable input with level and polarity; RTL-SDR over WebUSB with live retune, gain, PPM and recovery from dongle control faults. The controls are not in the app yet | [AGENTS.md](AGENTS.md#live-inputs) |
+| 4. Decoder console | Source, call cards, system and site, activity history, audio, spectrum, waterfall, constellation and eye diagram | `apps/web/` |
+| 5. Accounts and sync | Local IndexedDB store with an offline queue, last-write-wins sync and dsd-neo CSV import/export; Supabase migration with owner-only access. Not connected to a hosted project yet | [supabase/README.md](supabase/README.md) |
 
 ## Layout
 
@@ -28,8 +32,11 @@ Feasibility and implementation results:
 | --- | --- |
 | `apps/web/` | React, Vite and TypeScript app |
 | `packages/engine/` | WebAssembly build and TypeScript loader |
-| `packages/inputs/`, `packages/shared/` | Input contracts, WAV/PCM reader and shared types |
-| `bridge/`, `supabase/` | Placeholders for the local bridge and backend |
+| `packages/inputs/` | WAV/PCM reader, microphone and RTL-SDR (WebUSB) inputs, capability checks |
+| `packages/shared/` | Engine API types, sync row schemas and dsd-neo CSV formats |
+| `packages/sync/` | Local IndexedDB store and Supabase sync adapter |
+| `supabase/` | Database migrations and account setup |
+| `bridge/` | Placeholder for the local network bridge |
 | `third_party/`, `patches/dsd-neo/` | Pinned upstream submodules and the dsd-neo patch series |
 | `tests/`, `spikes/` | Regression tests and Phase 0 experiments |
 | `tools/` | Portable Windows setup and the emsdk version pin |
