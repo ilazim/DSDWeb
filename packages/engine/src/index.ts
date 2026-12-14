@@ -5,6 +5,7 @@ export { voiceModes, type VoiceMode } from './voice-modes';
 export { createEngine } from './client';
 export type { EngineClient, EngineClientOptions, EngineExit, StartOptions, EngineInput } from './client';
 export type { EngineAudio, EngineAudioStats } from './audio';
+export type { RadioKey } from '@dsdweb/shared';
 export { createVisualReader, type VisualReader, type VisualFrame } from './visuals';
 
 export function wavDecodeArgs(mode: VoiceMode, input: string): string[] {

@@ -1,0 +1,50 @@
+From b1b5a8a415915280156e9f54286c14c3e4c7a32a Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:35:40 +0600
+Subject: [PATCH] wasm: exercise the portable radio ciphers from upstream
+ vectors
+
+---
+ src/crypto/CMakeLists.txt      | 16 +++++++++++++++-
+ src/crypto/wasm_crypto_stubs.c |  1 +
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/crypto/CMakeLists.txt b/src/crypto/CMakeLists.txt
+index 2ff9dfe..48105be 100644
+--- a/src/crypto/CMakeLists.txt
++++ b/src/crypto/CMakeLists.txt
+@@ -4,5 +4,7 @@ add_library(dsd-neo_crypto STATIC)
++# Radio payload ciphers (including AES, DES and RC4) use the same portable
++# sources on native and wasm. Only the two OpenSSL-dependent features differ.
+ if(EMSCRIPTEN)
+-    # DSDWeb: no OpenSSL in the browser build; see wasm_crypto_stubs.c.
++    # M17 signature verification and Qt backup sealing; see wasm_crypto_stubs.c.
+     target_sources(dsd-neo_crypto PRIVATE wasm_crypto_stubs.c)
+ else()
+     target_sources(dsd-neo_crypto PRIVATE backup_seal.c crypt-ecdsa.c)
+@@ -42,3 +44,15 @@ target_link_libraries(
+ if(NOT EMSCRIPTEN)
+     target_link_libraries(dsd-neo_crypto PRIVATE OpenSSL::Crypto)
+ endif()
++
++# The web build does not enable the native integration suite. Run these same
++# upstream known-answer tests against the library linked by the wasm decoder.
++if(EMSCRIPTEN AND DSD_WEB_CRYPTO_TESTS)
++    foreach(cipher IN ITEMS aes_ofb des rc4)
++        add_executable(dsd-web-test-${cipher} "${PROJECT_SOURCE_DIR}/tests/crypto/test_${cipher}.c")
++        target_link_libraries(dsd-web-test-${cipher} PRIVATE dsd-neo_crypto)
++        target_link_options(dsd-web-test-${cipher} PRIVATE -pthread -sENVIRONMENT=node -sEXIT_RUNTIME=1)
++        set_target_properties(dsd-web-test-${cipher} PROPERTIES
++            SUFFIX .cjs RUNTIME_OUTPUT_DIRECTORY "${DSD_WEB_CRYPTO_TESTS}")
++    endforeach()
++endif()
+diff --git a/src/crypto/wasm_crypto_stubs.c b/src/crypto/wasm_crypto_stubs.c
+index d18d2cf..e4695b5 100644
+--- a/src/crypto/wasm_crypto_stubs.c
++++ b/src/crypto/wasm_crypto_stubs.c
+@@ -3,4 +3,5 @@
+  * DSDWeb WebAssembly build: stand-ins for the two OpenSSL users.
++ * Radio payload decryption uses the portable implementations in this directory.
+  *
+  * M17 signature verification reports an internal error (shown as "VERIFY ERR"), and sealed backups,
+  * which only the Qt app uses, are unavailable. Both are to be replaced with WebCrypto-backed versions.

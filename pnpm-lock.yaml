@@ -98,6 +98,25 @@ importers:
         specifier: ^1.0.14
         version: 1.0.14
 
+  packages/keys:
+    dependencies:
+      '@dsdweb/shared':
+        specifier: workspace:*
+        version: link:../shared
+      idb:
+        specifier: 8.0.4
+        version: 8.0.4
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@dsdweb/sync':
+        specifier: workspace:*
+        version: link:../sync
+      fake-indexeddb:
+        specifier: 6.2.9
+        version: 6.2.9
+
   packages/shared:
     dependencies:
       zod:
