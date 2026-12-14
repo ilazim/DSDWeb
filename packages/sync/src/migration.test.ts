@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { expect, test } from 'vitest';
 import { syncTables } from '@dsdweb/shared';
@@ -15,8 +15,10 @@ test('PostgreSQL migration enforces owner isolation, LWW and tombstones', async 
         as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
       grant usage on schema auth to authenticated;
       insert into auth.users values ('${owner}'), ('${other}');`);
-    const migration = new URL('../../../supabase/migrations/20261214000100_account_sync.sql', import.meta.url);
-    await db.exec(readFileSync(migration, 'utf8'));
+    const migrations = new URL('../../../supabase/migrations/', import.meta.url);
+    for (const name of readdirSync(migrations).filter(file => file.endsWith('.sql')).sort()) {
+      await db.exec(readFileSync(new URL(name, migrations), 'utf8'));
+    }
     const policies = await db.query<{ tablename: string }>(`select tablename from pg_policies where schemaname='public'`);
     expect(policies.rows.map(row => row.tablename).sort()).toEqual([...syncTables].sort());
     await db.exec(`set role authenticated; set request.jwt.claim.sub = '${owner}';`);
@@ -35,5 +37,9 @@ test('PostgreSQL migration enforces owner isolation, LWW and tombstones', async 
     expect((await db.query('select * from public.talkgroup_lists')).rows).toEqual([]);
     await expect(apply(row)).rejects.toThrow(/does not match/);
     await expect(db.query('insert into public.talkgroup_lists (owner_id,id,name) values ($1,$2,$3)', [owner, row.id, 'No'])).rejects.toThrow(/row-level security/i);
+    const settings = { id: crypto.randomUUID(), updated_at: '2026-12-15T12:00:00Z', deleted_at: null, volume: 1, muted: false, polarity_inverted: false };
+    const stored = await apply({ ...settings, theme: 'amber' }, 'settings', other) as unknown as { theme: string };
+    expect(stored.theme).toBe('amber');
+    await expect(apply({ ...settings, theme: 'neon', updated_at: '2026-12-15T13:00:00Z' }, 'settings', other)).rejects.toThrow(/settings_theme_check/);
   } finally { await db.close(); }
 }, 15000);

@@ -11,8 +11,11 @@ import { QualityPanel } from './quality-panel';
 import { RecordingsPanel } from './recording-panel';
 import { PositionMap } from './position-map';
 import { Shortcuts } from './shortcuts';
+import { ThemePicker, useTheme } from './theme';
+import { UtcClock } from './utc-clock';
 
 export function App() {
+  const { theme, setTheme, resolved } = useTheme();
   const { start, stop, audio, audioError, visuals, live, command, recording, setRecording, recordingsRevision, captureError } = useReplay();
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
@@ -20,6 +23,10 @@ export function App() {
   const radioRunning = live?.kind === 'rtl-sdr' && phase === 'Decoding';
   return (
     <div className="console">
+      <div className="status-strip micro muted">
+        <span>DSDWEB / DIGITAL VOICE</span>
+        <span className="flex items-center gap-4"><UtcClock /><ThemePicker theme={theme} onChange={setTheme} /></span>
+      </div>
       <header className="masthead">
         <div className="flex items-center gap-4">
           <div className="brand-mark" aria-hidden="true">
@@ -45,7 +52,7 @@ export function App() {
             <ReceiverPanel command={radioRunning ? command : undefined} />
             <SystemPanel />
           </div>
-          {visuals && <SignalPlots reader={visuals} active={busy} />}
+          {visuals && <SignalPlots reader={visuals} active={busy} theme={resolved} />}
           <TrunkingPanel command={command} radioRunning={radioRunning || (phase === 'Decoding' && live?.kind === 'bridge' && live.tunable)}
             rigctl={live?.kind === 'bridge' && live.options.mode === 'pcm' && live.options.rigctl} />
           <ActivityPanel />
