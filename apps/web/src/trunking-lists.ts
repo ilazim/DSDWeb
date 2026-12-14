@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { exportChannelMapCsv, exportGroupListCsv, importChannelMapCsv, importGroupListCsv,
+  type SyncRow, type TalkgroupEntry } from '@dsdweb/shared';
+import { openSyncStore } from '@dsdweb/sync';
+
+export const csvLimit = 128 * 1024;
+export type ChannelMap = SyncRow<'channel_maps'>;
+export type GroupList = SyncRow<'talkgroup_lists'> & { rows: SyncRow<'talkgroup_rows'>[] };
+
+export async function withLocalLists<T>(operation: (store: ReturnType<Awaited<ReturnType<typeof openSyncStore>>['forScope']>) => Promise<T>) {
+  const store = await openSyncStore();
+  try { return await operation(store.forScope('local')); }
+  finally { store.close(); }
+}
+
+function checkCsv(csv: string) {
+  if (new TextEncoder().encode(csv).length > csvLimit) throw new Error('The decoder accepts up to 128 KiB per CSV.');
+  return csv;
+}
+
+export const channelCsv = (list: ChannelMap) => checkCsv(exportChannelMapCsv(list.entries));
+export const groupCsv = (rows: readonly TalkgroupEntry[]) => checkCsv(exportGroupListCsv(rows));
+
+export async function importList(kind: 'channels' | 'groups', file: File) {
+  if (file.size > csvLimit) throw new Error('Choose a CSV of 128 KiB or less.');
+  const csv = await file.text();
+  const name = file.name.slice(0, 200) || 'Imported list';
+  if (kind === 'channels') {
+    const entries = importChannelMapCsv(csv);
+    if (!entries.length) throw new Error('The channel map contains no rows.');
+    checkCsv(exportChannelMapCsv(entries));
+    return withLocalLists((store) => store.put('channel_maps', { name, entries }));
+  }
+  const entries = importGroupListCsv(csv);
+  if (!entries.length) throw new Error('The group list contains no rows.');
+  groupCsv(entries);
+  return withLocalLists(async (store) => {
+    const list_id = crypto.randomUUID();
+    // Publish the list only after its rows are committed. Failed imports never become selectable.
+    const ids: string[] = [];
+    try {
+      for (const [position, entry] of entries.entries()) {
+        const row = await store.put('talkgroup_rows', { ...entry, list_id, position });
+        ids.push(row.id);
+      }
+      return await store.put('talkgroup_lists', { name }, list_id);
+    } catch (error) {
+      await Promise.allSettled(ids.map((id) => store.remove('talkgroup_rows', id)));
+      throw error;
+    }
+  });
+}
+
+export async function loadLists() {
+  return withLocalLists(async (store) => {
+    const [maps, lists, rows] = await Promise.all([
+      store.list('channel_maps'), store.list('talkgroup_lists'), store.list('talkgroup_rows'),
+    ]);
+    return { maps, groups: lists.map((list) => ({ ...list,
+      rows: rows.filter((row) => row.list_id === list.id).sort((a, b) => a.position - b.position),
+    })) };
+  });
+}

@@ -32,9 +32,15 @@ importers:
       '@dsdweb/engine':
         specifier: workspace:*
         version: link:../../packages/engine
+      '@dsdweb/inputs':
+        specifier: workspace:*
+        version: link:../../packages/inputs
       '@dsdweb/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@dsdweb/sync':
+        specifier: workspace:*
+        version: link:../../packages/sync
       '@radix-ui/react-switch':
         specifier: ^1.4.4
         version: 1.4.4(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)

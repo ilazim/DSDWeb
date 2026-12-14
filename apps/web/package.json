@@ -10,7 +10,9 @@
   },
   "dependencies": {
     "@dsdweb/engine": "workspace:*",
+    "@dsdweb/inputs": "workspace:*",
     "@dsdweb/shared": "workspace:*",
+    "@dsdweb/sync": "workspace:*",
     "@radix-ui/react-switch": "^1.4.4",
     "react": "19.2.4",
     "react-dom": "19.2.4",

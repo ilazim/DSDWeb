@@ -1,0 +1,67 @@
+From 6c42c933b7207a70a079578f516ab26d708ee026 Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:44:52 +0600
+Subject: [PATCH] wasm: accept inline channel and group CSV imports
+
+---
+ src/api/api_commands.c | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/src/api/api_commands.c b/src/api/api_commands.c
+index be471b17..db1e7ca9 100644
+--- a/src/api/api_commands.c
++++ b/src/api/api_commands.c
+@@ -34,6 +34,7 @@
+ #include <float.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -275,6 +276,31 @@ submit_string(const api_command_desc* d, const dsd_json_node* params, uint64_t*
+     return dsd_app_command_set_string(d->cmd_id, s);
+ }
+ 
++#ifdef __EMSCRIPTEN__
++/* The browser cannot stage CSV files on the decoder's MEMFS through the native path API.
++ * Accept inline text for these two imports only, using fixed decoder-owned paths. */
++static int
++submit_browser_csv(const api_command_desc* d, const dsd_json_node* params, uint64_t* request_id) {
++    if (dsd_json_obj_get(params, "csv") == NULL) {
++        return submit_string(d, params, request_id);
++    }
++    const char* csv = dsd_json_as_str_bounded(dsd_json_obj_get(params, "csv"), 128U * 1024U + 1U);
++    if (csv == NULL || csv[0] == '\0' || dsd_json_obj_get(params, "value") != NULL) {
++        return API_INVALID_PARAMS;
++    }
++    const char* path = d->cmd_id == DSD_APP_CMD_IMPORT_CHANNEL_MAP ? "/work/channels.csv" : "/work/groups.csv";
++    FILE* file = fopen(path, "wb");
++    if (file == NULL) {
++        return API_NO_MEMORY;
++    }
++    const int failed = fputs(csv, file) == EOF;
++    if (fclose(file) != 0 || failed) {
++        return API_NO_MEMORY;
++    }
++    return dsd_app_command_set_string(d->cmd_id, path);
++}
++#endif
++
+ /* A string command whose value may be left out: without one it goes as the action (the group list reload's configured
+    file). */
+ static int
+@@ -1173,8 +1199,13 @@ static const api_command_desc k_commands[] = {
+     API_STR("lrrp_set_custom", DSD_APP_CMD_LRRP_SET_CUSTOM, 1023, "{value:path, <=1023 bytes}"),
+     API_ACTION("lrrp_disable", DSD_APP_CMD_LRRP_DISABLE),
+ 
++#ifdef __EMSCRIPTEN__
++    {"import_channel_map", DSD_APP_CMD_IMPORT_CHANNEL_MAP, submit_browser_csv, 0, 1023, "{value:path}|{csv:text}"},
++    {"import_group_list", DSD_APP_CMD_IMPORT_GROUP_LIST, submit_browser_csv, 0, 1023, "{value:path}|{csv:text}"},
++#else
+     API_STR("import_channel_map", DSD_APP_CMD_IMPORT_CHANNEL_MAP, 1023, "{value:path, <=1023 bytes}"),
+     API_STR("import_group_list", DSD_APP_CMD_IMPORT_GROUP_LIST, 1023, "{value:path, <=1023 bytes}"),
++#endif
+     API_STR("import_keys_dec", DSD_APP_CMD_IMPORT_KEYS_DEC, 1023, "{value:path, <=1023 bytes}"),
+     API_STR("import_keys_hex", DSD_APP_CMD_IMPORT_KEYS_HEX, 1023, "{value:path, <=1023 bytes}"),
+     API_ACTION("import_channel_map_clear", DSD_APP_CMD_IMPORT_CHANNEL_MAP_CLEAR),

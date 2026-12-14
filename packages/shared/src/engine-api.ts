@@ -57,7 +57,8 @@ export interface ApiTelemetryByTopic {
     p25_neighbors?: { freq_hz: number; wacn: number | null; sysid: number; rfss: number; site: number; current_cc: boolean }[];
   };
   status: { type: 'status'; seq: number; synctype: number; message: { text: string; expires: number } | null }
-    & ({ available: false } | { available: true; protocol: string; tunable: boolean });
+    & ({ available: false } | { available: true; protocol: string; tunable: boolean;
+        trunking?: boolean; trunk_tuned?: boolean; cc_freq_hz?: number; vc_freq_hz?: number });
   event: { type: 'event'; seq: number; update: boolean; row: ApiEventRow };
   metrics: { type: 'metrics'; seq: number };
   quality: { type: 'quality'; seq: number };
@@ -76,6 +77,14 @@ export interface ApiCommandCatalogEntry {
 }
 
 export interface ApiCommands {
+  trunk_set: QueuedCommand<{ value: 0 | 1 }>;
+  tg_hold_set: QueuedCommand<{ value: number }>;
+  skip_slot: QueuedCommand<{ value: 0 | 1 }>;
+  lockout_slot: QueuedCommand<{ value: 0 | 1 }>;
+  import_group_list: QueuedCommand<{ value: string } | { csv: string }>;
+  import_channel_map: ApiCommands['import_group_list'];
+  import_group_list_clear: QueuedCommand<undefined>;
+  import_channel_map_clear: QueuedCommand<undefined>;
   hello: { params: undefined; result: { protocol: 1; authenticated: boolean } };
   ping: ApiCommands['hello'];
   subscribe: { params: { topics: (ApiTopic | 'all')[] }; result: { topics: ApiTopic[] } };
@@ -89,6 +98,8 @@ export interface ApiCommands {
   list_commands: { params: undefined; result: { commands: ApiCommandCatalogEntry[] } };
   quit: { params: undefined; result: { cmd: 'quit'; status: 'queued' | 'coalesced' } };
 }
+
+type QueuedCommand<Params> = { params: Params; result: { cmd: string; status: 'queued' | 'coalesced' } };
 
 type CommandParams<Name extends string> = Name extends keyof ApiCommands ? ApiCommands[Name]['params'] : ApiParams | undefined;
 type CommandResult<Name extends string> = Name extends keyof ApiCommands ? ApiCommands[Name]['result'] : ApiParams;
