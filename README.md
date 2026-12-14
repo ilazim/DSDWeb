@@ -9,7 +9,10 @@ The first target is Windows 10/11 with desktop Chrome and Edge. macOS, Linux, An
 
 ## Status
 
-**Phase 0: feasibility spikes.** Nothing here is a usable app yet.
+**Phase 1: repository and toolchain.** The React app shows browser isolation status. The separate
+WebAssembly engine build and its tests exercise decoding in Node, Chromium and Edge. The decoder is not yet connected to the app UI.
+
+Phase 0 feasibility results:
 
 | Spike | State | Results |
 | --- | --- | --- |
@@ -22,27 +25,43 @@ The first target is Windows 10/11 with desktop Chrome and Edge. macOS, Linux, An
 
 | Path | What |
 | --- | --- |
-| `tools/` | Portable Windows toolchain setup (`setup-toolchain.ps1`, `env.ps1`, pinned `emsdk-version`) and `fetch-third-party.ps1` |
-| `patches/dsd-neo/` | DSDWeb's changes to dsd-neo, as a `git am` patch series on top of v2.14.1 |
-| `spikes/engine/` | Build scripts for mbelib-neo, libsndfile and dsd-neo (wasm), fixture runner, native comparison, benchmarks, browser harness |
-| `spikes/server.mjs` | Local static server with the COOP/COEP headers that SharedArrayBuffer needs |
+| `apps/web/` | React, Vite and TypeScript app |
+| `packages/engine/` | WebAssembly build and TypeScript loader |
+| `packages/inputs/`, `packages/shared/` | Input contracts, WAV/PCM reader and shared types |
+| `bridge/`, `supabase/` | Placeholders for the local bridge and backend |
+| `third_party/`, `patches/dsd-neo/` | Pinned upstream submodules and the dsd-neo patch series |
+| `tests/`, `spikes/` | Regression tests and Phase 0 experiments |
+| `tools/` | Portable Windows setup and the emsdk version pin |
 
-## Building the spikes (Windows, no admin rights needed)
+## Build and test
+
+Use Node 24, CMake, Ninja, Git and the Emscripten version in `tools/emsdk-version`. On Windows, the
+portable setup needs no admin rights; run it once if you do not already have `.tools`:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup-toolchain.ps1   # Git, CMake, Ninja, Node, emsdk into .tools\
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\fetch-third-party.ps1 # dsd-neo + patches, mbelib-neo, libsndfile
-powershell -NoProfile -ExecutionPolicy Bypass -File spikes\engine\build-mbelib.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File spikes\engine\build-sndfile.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File spikes\engine\build-dsdneo.ps1
-.tools\node\node.exe spikes\engine\run-fixtures.mjs
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup-toolchain.ps1
+Set-ExecutionPolicy -Scope Process Bypass -Force; . tools\env.ps1
+git submodule update --init --recursive
+corepack pnpm install --frozen-lockfile
+corepack pnpm build:engine
+corepack pnpm build
+corepack pnpm typecheck
+corepack pnpm test
+corepack pnpm test:e2e
 ```
+
+On Linux, install and activate the pinned emsdk, set `EMSDK` to its directory, and use the same pnpm
+commands. Run `corepack pnpm exec playwright install --with-deps chromium msedge` before the browser tests.
+On Windows the browser tests use installed Google Chrome and Microsoft Edge. They generate the P25 and DMR
+discriminator WAVs from the submodule I/Q fixtures with the Node WebAssembly CLI.
+
+Run `corepack pnpm --filter @dsdweb/web dev` for the web skeleton. Both Vite dev and preview set COOP and COEP.
+The Node CLI and browser ES module are under `packages/engine/dist/{node,browser}/`, with a `.wasm` next to
+each JavaScript entry point. See [AGENTS.md](AGENTS.md) for patch maintenance and shared-machine job scheduling.
 
 ## License
 
-DSDWeb is licensed under the GNU General Public License v3.0 or later (see [LICENSE](LICENSE)), the same as dsd-neo.
-Third-party components keep their own licenses: dsd-neo (GPL-3.0-or-later), mbelib-neo (GPL-2.0-or-later, with
-pffft-neo), libsndfile (LGPL-2.1-or-later), codec2 (LGPL-2.1), @jtarrio/webrtlsdr (Apache-2.0). Full notices will be
-collected before the first release.
+DSDWeb is licensed under the GNU General Public License v3.0 or later (see [LICENSE](LICENSE)). See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream attributions and licensing caveats.
 
 Receiving and decoding radio traffic is regulated differently in each country. Check your local laws.

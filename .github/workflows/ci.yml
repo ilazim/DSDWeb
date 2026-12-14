@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Build and test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      EM_CACHE: ${{ github.workspace }}/build/emscripten-cache
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+          cache: pnpm
+      - name: Read toolchain and source pins
+        id: pins
+        shell: bash
+        run: |
+          printf 'emsdk=%s\n' "$(cat tools/emsdk-version)" >> "$GITHUB_OUTPUT"
+          printf 'sources=%s\n' "$(git ls-tree HEAD third_party/ | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: emsdk-cache
+        with:
+          path: |
+            .tools/emsdk
+            build/emscripten-cache
+          key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.emsdk }}-v1
+      - name: Install pinned emsdk
+        if: steps.emsdk-cache.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.pins.outputs.emsdk }}
+        run: |
+          mkdir -p .tools
+          git clone --depth 1 --branch "$VERSION" https://github.com/emscripten-core/emsdk.git .tools/emsdk
+          .tools/emsdk/emsdk install "$VERSION"
+          .tools/emsdk/emsdk activate "$VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build/wasm
+            packages/engine/dist
+          key: wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.emsdk }}-${{ steps.pins.outputs.sources }}-${{ hashFiles('patches/dsd-neo/*.patch', 'packages/engine/build.mjs') }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:engine
+      - run: pnpm build
+      - run: pnpm typecheck
+      - name: Unit tests
+        run: pnpm test:unit --reporter=default --reporter=junit --outputFile.junit=build/test-results/unit.xml
+      - name: Node engine tests
+        shell: bash
+        run: |
+          mkdir -p build/test-results
+          pnpm test:engine | tee build/test-results/node.tap
+      - run: pnpm exec playwright install --with-deps chromium msedge
+      - run: pnpm test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports
+          path: |
+            build/test-results/**/*.log
+            build/test-results/unit.xml
+            build/test-results/node.tap
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore

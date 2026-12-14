@@ -1,0 +1,12 @@
+[submodule "third_party/dsd-neo"]
+	path = third_party/dsd-neo
+	url = https://github.com/arancormonk/dsd-neo.git
+[submodule "third_party/mbelib-neo"]
+	path = third_party/mbelib-neo
+	url = https://github.com/arancormonk/mbelib-neo.git
+[submodule "third_party/libsndfile"]
+	path = third_party/libsndfile
+	url = https://github.com/libsndfile/libsndfile.git
+[submodule "third_party/codec2"]
+	path = third_party/codec2
+	url = https://github.com/drowe67/codec2.git

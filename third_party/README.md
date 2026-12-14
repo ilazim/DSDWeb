@@ -1,12 +1,16 @@
 # third_party
 
-Third-party sources are not stored in this repository. `tools\fetch-third-party.ps1` clones them here at pinned
-releases and applies DSDWeb's patches from `patches\`:
+Initialize the pinned submodules with `git submodule update --init --recursive`, or clone DSDWeb with
+`--recurse-submodules`. The root Git tree records the exact commit of each dependency.
 
 | Folder | Source | Pinned | License |
 | --- | --- | --- | --- |
-| `dsd-neo` | https://github.com/arancormonk/dsd-neo | v2.14.1 (`da2d7fd`) + `patches/dsd-neo/` on branch `dsdweb/wasm` | GPL-3.0-or-later |
+| `dsd-neo` | https://github.com/arancormonk/dsd-neo | v2.14.1 (`da2d7fd`) | GPL-3.0-or-later |
 | `mbelib-neo` | https://github.com/arancormonk/mbelib-neo | v2.6.15 (`ee5c8c3`) | GPL-2.0-or-later |
 | `libsndfile` | https://github.com/libsndfile/libsndfile | 1.2.2 (`72f6af1`) | LGPL-2.1-or-later |
+| `codec2` | https://github.com/drowe67/codec2 | 1.2.0 (`06d4c11`) | LGPL-2.1 (see component notices) |
 
-Phase 1 replaces this with pinned git submodules.
+`pnpm build:engine` extracts the committed trees into `build/wasm/src/`. It applies the ordered
+`patches/dsd-neo/*.patch` series to the staged dsd-neo tree and adapts the staged Codec2 generator
+for cross-compilation. The submodule checkouts stay at their upstream commits. For licenses and
+additional bundled sources see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,12 @@
+{
+  "name": "@dsdweb/engine",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./dist/node/dsd-neo.js",
+    "./browser": "./dist/browser/dsd-neo.mjs",
+    "./browser/wasm": "./dist/browser/dsd-neo.wasm"
+  }
+}

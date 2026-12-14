@@ -1,0 +1,76 @@
+# Working on DSDWeb
+
+`apps/web/` is the Vite/React shell. `packages/engine/` builds and exports the Node CLI and browser
+ES module; `packages/inputs/` and `packages/shared/` hold TypeScript contracts and WAV support.
+`tests/` contains Node replay and Playwright coverage; Vitest tests live with their packages.
+`spikes/` preserves Phase 0 experiments. `bridge/` and `supabase/` are placeholders.
+
+The `spikes/` build scripts predate the submodule layout. They build from a dsd-neo checkout with the
+patch series applied as commits (branch `dsdweb/wasm`, see the patch workflow below), not from the
+upstream submodule. Use `pnpm build:engine` for current work.
+
+## Build and test
+
+Initialize `git submodule update --init --recursive` and run `corepack pnpm install --frozen-lockfile`.
+Use `corepack pnpm build:engine`, `corepack pnpm build`, `corepack pnpm typecheck`, `corepack pnpm test`
+and `corepack pnpm test:e2e`. `tools/verify-phase1.ps1` runs those five checks in that order and writes
+`build/verify-phase1.log`. After installation, run it in a heavy job on shared Windows machines.
+
+The engine uses the pinned `tools/emsdk-version`, `EMSDK` or `.tools/emsdk`, and CMake/Ninja on PATH.
+Sources and CMake state are under `build/wasm/`; deliverables are under `packages/engine/dist/`.
+Playwright uses installed Chrome/Edge on Windows, port 8791 for the local server, and logs to
+`playwright-report/`, `test-results/` and `build/test-results/`.
+
+## Shared Windows workstation
+
+- Work in your assigned worktree. Do not install or modify a shared `.tools` junction. Keep caches
+  in your worktree or user profile. Use `Set-ExecutionPolicy -Scope Process Bypass -Force; . tools\env.ps1`
+  in each PowerShell shell. Keep `core.autocrlf=false`; `.gitattributes` sets `.ps1` checkout to CRLF.
+- Invoke scripts with `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`. Quote arguments
+  such as `'-DVAR=3.5'` so PowerShell preserves the dot. For native stderr, set
+  `$ErrorActionPreference='Continue'` and use `2>&1 | ForEach-Object { "$_" }`; check `$LASTEXITCODE`.
+- Before a build, test suite or browser run longer than a few seconds, reserve a heavy-job slot.
+  Run `wait` with a short foreground timeout (~20 seconds). If queued, wait for admission. Claim
+  the printed ticket within two minutes, and keep the claim in the foreground for the whole job.
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE = '1'
+$oc = Join-Path $env:LOCALAPPDATA 'Programs\@openchamberelectron'
+$heavy = Join-Path $oc 'OpenChamber Server.exe'
+$cli = Join-Path $oc 'resources\app.asar.unpacked\node_modules\@openchamber\web\build\bin\heavy.cjs'
+& $heavy $cli wait 'DSDWeb: build and test'
+# Substitute the printed ticket.
+$claim = Start-Process -FilePath $heavy -ArgumentList ('"{0}" claim TICKET -- powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify-phase1.ps1' -f $cli) -NoNewWindow -PassThru
+$claim.WaitForExit()
+$claim.ExitCode
+```
+
+Have the child command write its own log; redirecting the claim's output with `*>` can leave an
+empty file. If Defender temporarily locks a new object file, rerun under a new slot; Ninja resumes.
+Use assigned ports, and coordinate any access to shared radio hardware.
+
+## dsd-neo patch workflow
+
+From the root, make an independent development clone of the submodule and apply the patch series:
+
+```powershell
+$pin = git -C third_party/dsd-neo rev-parse HEAD
+$root = (Get-Location).Path
+git clone --no-hardlinks third_party/dsd-neo build/dsd-neo-dev
+git -C build/dsd-neo-dev switch -c dsdweb/wasm $pin
+$patches = @(Get-ChildItem patches/dsd-neo/*.patch | Sort-Object Name)
+git -C build/dsd-neo-dev am @($patches.FullName)
+# Edit and commit in build/dsd-neo-dev, then export the whole series to a scratch directory.
+git -C build/dsd-neo-dev format-patch -o "$root/build/exported-patches" "$pin..HEAD"
+```
+
+Review and replace the corresponding patches under `patches/dsd-neo/`, removing any superseded files.
+Verify with `pnpm build:engine` and the tests. The normal build stages tracked sources, applies the
+patches there, and never edits the submodule. Upgrade an upstream dependency by updating its gitlink
+and reviewing affected patches, tests and notices.
+
+## CI
+
+CI uses a single Linux job with cancellation for superseded runs. It caches the pinned emsdk and
+separately caches the staged engine build keyed by submodule commits, patches and build script. Keep
+the suite serial on shared runners; failure artifacts contain reports and decoder logs.
