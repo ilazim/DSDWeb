@@ -20,6 +20,7 @@ test('records a decoded call to OPFS, restores it after reload and deletes it', 
   await row.getByRole('button', { name: 'Play', exact: true }).click();
   const player = recordings.locator('audio');
   await expect.poll(() => player.evaluate((element: HTMLAudioElement) => element.duration)).toBeGreaterThan(0.1);
+  await player.evaluate((element: HTMLAudioElement) => element.play());
   const downloadEvent = page.waitForEvent('download');
   await row.getByRole('button', { name: 'Download' }).click();
   const download = await downloadEvent;

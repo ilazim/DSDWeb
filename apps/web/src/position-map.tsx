@@ -20,7 +20,10 @@ export function PositionMap() {
     <h2 id="map-title">Radio positions</h2>
     <p className="muted mt-1 text-sm">{reports.length ? `${reports.length} latest radio reports` : 'Waiting for position reports'} · {tile ? 'External world tile' : 'Offline grid'}</p>
     <svg viewBox={`0 0 ${width} ${width}`} className="position-grid mt-3" role="img" aria-label="Radio position map">
-      {tile && <image href={tile} width={width} height={width} crossOrigin="anonymous" />}
+      {tile && <image href={tile} width={width} height={width} crossOrigin="anonymous" onError={() => {
+        setTile('');
+        setError('The tile could not be loaded. The offline grid is active.');
+      }} />}
       {[-150, -120, -90, -60, -30, 0, 30, 60, 90, 120, 150].map((lon) => <g key={lon}>
         <path d={`M${x(lon)} 0V${width}`} /><text x={x(lon) + 4} y="20">{lon}°</text>
       </g>)}
