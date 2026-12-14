@@ -2,6 +2,8 @@
 import type { ApiCommand, ApiParams, ApiResponse, ApiTelemetry, ApiTopic, ApiWelcome } from '@dsdweb/shared';
 import type { VoiceMode } from './index';
 import type { EngineInput, FromWorker, ToWorker } from './worker-messages';
+import { createAudio, type EngineAudio } from './audio';
+import { channelsFor, pcmHeader, pcmRate, type PcmChannels, type PcmRing } from './pcm-ring';
 
 export type { EngineInput } from './worker-messages';
 
@@ -11,6 +13,8 @@ export interface StartOptions {
   replayRate?: 'fast' | 'realtime';
   /** Run API queries after welcome/initial subscribe, before the first sample is decoded. */
   beforeDecode?: (command: ApiCommand) => void | Promise<void>;
+  /** Optional unmodified stdout PCM tap, independent of playback gain and ring drops. */
+  onPcm?: (bytes: Uint8Array, format: { sampleRate: number; channels: PcmChannels }) => void;
 }
 
 export interface EngineExit {
@@ -35,6 +39,7 @@ export interface EngineTransport {
 }
 
 export interface EngineClient {
+  readonly audio: EngineAudio;
   start(options: StartOptions): Promise<ApiWelcome>;
   stop(): Promise<void>;
   command: ApiCommand;
@@ -84,6 +89,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
   const log = listeners<string>();
   const subscriptions = new Set<{ topics: Set<ApiTopic>; deliver(message: ApiTelemetry): void }>();
   let active: Session | undefined;
+  const { audio, begin: beginAudio } = createAudio(() => active !== undefined);
   let subscriptionRevision = 0;
 
   async function syncTopics(session: Session) {
@@ -107,13 +113,16 @@ export function createEngine(options: EngineClientOptions): EngineClient {
     }
   }
 
-  function start({ beforeDecode, ...startOptions }: StartOptions): Promise<ApiWelcome> {
+  function start({ beforeDecode, onPcm, ...startOptions }: StartOptions): Promise<ApiWelcome> {
     if (active) return Promise.reject(new Error('Engine session is already active'));
     let worker: EngineTransport;
     let moduleUrl: string;
+    let audioRing: PcmRing | undefined;
+    const pcmFormat = { sampleRate: pcmRate, channels: channelsFor(startOptions.mode) };
     try {
       moduleUrl = new URL(options.moduleUrl, globalThis.location?.href).href;
       worker = options.workerFactory?.() ?? new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
+      try { audioRing = beginAudio(startOptions.mode); } catch (error) { worker.terminate(); throw error; }
     } catch (error) {
       return Promise.reject(error);
     }
@@ -137,6 +146,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
           active = undefined;
           clearTimeout(startupTimer);
           worker.terminate();
+          if (audioRing) Atomics.store(audioRing.header, pcmHeader.ended, 1);
           const error = new Error(exit.error ?? (exit.stopped ? 'Engine stopped' : `Engine exited (${exit.code})`));
           for (const request of requests.values()) {
             clearTimeout(request.timer);
@@ -232,6 +242,9 @@ export function createEngine(options: EngineClientOptions): EngineClient {
           switch (data.type) {
             case 'ndjson': receive(data.text); break;
             case 'log': log.emit(data.text); break;
+            case 'pcm':
+              if (onPcm) notify((bytes) => onPcm(bytes, pcmFormat), data.bytes);
+              break;
             case 'exit': session.finish({ code: data.code, stopped: session.stopping }); break;
             case 'error': fail(data.message); break;
           }
@@ -243,12 +256,15 @@ export function createEngine(options: EngineClientOptions): EngineClient {
       worker.onmessageerror = () => fail('Engine worker message could not be decoded');
       status.emit('starting');
       if (active === session) {
-        try { worker.postMessage({ type: 'start', moduleUrl, ...startOptions }); } catch (error) { fail(error); }
+        try {
+          worker.postMessage({ type: 'start', moduleUrl, ...startOptions, audioRing, capturePcm: Boolean(onPcm) });
+        } catch (error) { fail(error); }
       }
     });
   }
 
   return {
+    audio,
     start,
     async stop() {
       const session = active;

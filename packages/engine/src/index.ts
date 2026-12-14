@@ -2,6 +2,7 @@
 export type VoiceMode = 'p25-phase1' | 'dmr';
 export { createEngine } from './client';
 export type { EngineClient, EngineClientOptions, EngineExit, StartOptions, EngineInput } from './client';
+export type { EngineAudio, EngineAudioStats } from './audio';
 
 const modeFlags: Record<VoiceMode, string> = { 'p25-phase1': '-f1', dmr: '-fs' };
 
