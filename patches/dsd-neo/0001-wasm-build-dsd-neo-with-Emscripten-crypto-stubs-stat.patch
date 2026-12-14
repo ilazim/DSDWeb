@@ -1,0 +1,152 @@
+From 3de36a2e8aecc1a3a308bcc77ea600910c0808c4 Mon Sep 17 00:00:00 2001
+From: DSDWeb <dsdweb@localhost>
+Date: Mon, 14 Dec 2026 15:27:25 +0600
+Subject: [PATCH] wasm: build dsd-neo with Emscripten (crypto stubs, static
+ mbe, posix threading, getopt reset)
+
+---
+ CMakeLists.txt                 |  6 +++--
+ src/crypto/CMakeLists.txt      | 14 +++++++++---
+ src/crypto/wasm_crypto_stubs.c | 42 ++++++++++++++++++++++++++++++++++
+ src/platform/threading_posix.c |  2 +-
+ src/runtime/cli/args.c         |  2 +-
+ 5 files changed, 59 insertions(+), 7 deletions(-)
+ create mode 100644 src/crypto/wasm_crypto_stubs.c
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d9a4579..975aeb2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -617,7 +617,9 @@ endif()
+ 
+ # Dependencies
+ find_package(LibSndFile REQUIRED)
+-find_package(OpenSSL 3.0 REQUIRED)
++if(NOT EMSCRIPTEN)
++    find_package(OpenSSL 3.0 REQUIRED)
++endif()
+ 
+ # Require mbelib-neo 2.6+. Its ABI provides the
+ # soft-decision frame decode and result-based processing APIs used by dsd-neo,
+@@ -630,7 +632,7 @@ find_package(OpenSSL 3.0 REQUIRED)
+ # the component notices and unresolved licensing disclosures shipped with DSD.
+ set(_DSD_MBE_REQUIRED_VERSION 2.6)
+ find_package(mbe-neo ${_DSD_MBE_REQUIRED_VERSION} CONFIG REQUIRED)
+-if(ANDROID AND TARGET mbe_neo::mbe_static)
++if((ANDROID OR EMSCRIPTEN) AND TARGET mbe_neo::mbe_static)
+     # Every shared library an Android app uses has to be bundled into the APK
+     # and loaded by name; link mbe-neo statically so there is one less.
+     set(MBE_LINK_TARGET mbe_neo::mbe_static)
+diff --git a/src/crypto/CMakeLists.txt b/src/crypto/CMakeLists.txt
+index 086e9df..2ff9dfe 100644
+--- a/src/crypto/CMakeLists.txt
++++ b/src/crypto/CMakeLists.txt
+@@ -1,14 +1,19 @@
+ # Crypto module library
+ add_library(dsd-neo_crypto STATIC)
+ 
++if(EMSCRIPTEN)
++    # DSDWeb: no OpenSSL in the browser build; see wasm_crypto_stubs.c.
++    target_sources(dsd-neo_crypto PRIVATE wasm_crypto_stubs.c)
++else()
++    target_sources(dsd-neo_crypto PRIVATE backup_seal.c crypt-ecdsa.c)
++endif()
++
+ target_sources(
+     dsd-neo_crypto
+     PRIVATE
+-        backup_seal.c
+         crypt-aes.c
+         crypt-csi72.c
+         crypt-des.c
+-        crypt-ecdsa.c
+         crypt-etc.c
+         crypt-kirisun.c
+         crypt-pc4.c
+@@ -32,5 +37,8 @@ target_include_directories(
+ # dsd-neo_tetra_crypto holds the TEA generators from cmake/TetraCrypto.cmake.
+ target_link_libraries(
+     dsd-neo_crypto
+-    PRIVATE dsd-neo_warnings OpenSSL::Crypto dsd-neo_tetra_crypto
++    PRIVATE dsd-neo_warnings dsd-neo_tetra_crypto
+ )
++if(NOT EMSCRIPTEN)
++    target_link_libraries(dsd-neo_crypto PRIVATE OpenSSL::Crypto)
++endif()
+diff --git a/src/crypto/wasm_crypto_stubs.c b/src/crypto/wasm_crypto_stubs.c
+new file mode 100644
+index 0000000..d18d2cf
+--- /dev/null
++++ b/src/crypto/wasm_crypto_stubs.c
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++/*
++ * DSDWeb WebAssembly build: stand-ins for the two OpenSSL users.
++ *
++ * M17 signature verification reports an internal error (shown as "VERIFY ERR"), and sealed backups,
++ * which only the Qt app uses, are unavailable. Both are to be replaced with WebCrypto-backed versions.
++ */
++
++#include <dsd-neo/crypto/backup_seal.h>
++#include <dsd-neo/crypto/ecdsa.h>
++
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++int
++dsd_ecdsa_p256_verify_digest(const uint8_t* digest, size_t digest_len,
++                             const uint8_t public_key_xy[DSD_ECDSA_P256_PUBLIC_KEY_BYTES],
++                             const uint8_t signature_rs[DSD_ECDSA_P256_SIGNATURE_BYTES]) {
++    (void)digest;
++    (void)digest_len;
++    (void)public_key_xy;
++    (void)signature_rs;
++    return -1;
++}
++
++void
++dsd_backup_kdf_params_default(dsd_backup_kdf_params* out) {
++    if (out) {
++        memset(out, 0, sizeof(*out));
++    }
++}
++
++size_t
++dsd_backup_sealed_size(size_t payload_len) {
++    return DSD_BACKUP_HEADER_BYTES + payload_len + DSD_BACKUP_TAG_BYTES;
++}
++
++int
++dsd_backup_has_magic(const uint8_t* bytes, size_t len) {
++    return bytes && len >= 8U && memcmp(bytes, "DSDNEOBK", 8U) == 0;
++}
+diff --git a/src/platform/threading_posix.c b/src/platform/threading_posix.c
+index f3f44a4..9c29948 100644
+--- a/src/platform/threading_posix.c
++++ b/src/platform/threading_posix.c
+@@ -14,7 +14,7 @@
+ /* Include sched.h early:
+  * - Linux: CPU_* affinity macros (requires _GNU_SOURCE)
+  * - macOS: struct sched_param/SCHED_* constants for pthread scheduling */
+-#if defined(__linux__) || (defined(__APPLE__) && defined(__MACH__))
++#if defined(__linux__) || (defined(__APPLE__) && defined(__MACH__)) || defined(__EMSCRIPTEN__)
+ // IWYU can incorrectly suggest libc-internal bits headers for sched_param.
+ // Keep the portable public header explicitly.
+ // IWYU pragma: no_include <bits/types/struct_sched_param.h>
+diff --git a/src/runtime/cli/args.c b/src/runtime/cli/args.c
+index 61b6379..3b751cf 100644
+--- a/src/runtime/cli/args.c
++++ b/src/runtime/cli/args.c
+@@ -3205,7 +3205,7 @@ cli_reset_getopt(void) {
+     // Reset getopt index and parse short options here (migrated)
+     // NOTE: We invoke getopt() multiple times (unit tests, bootstrap flows).
+     // Linux getopt supports optind=0 full reset; BSD variants use optreset.
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
+     optind = 0;
+ #else
+     optind = 1;
+-- 
+2.56.1.windows.2
+

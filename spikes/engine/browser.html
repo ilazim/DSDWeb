@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DSDWeb spike: dsd-neo in the browser</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 2rem; }
+  table { border-collapse: collapse; margin-top: 1rem; }
+  td, th { border: 1px solid #ccc; padding: 4px 8px; text-align: left; }
+  .pass { color: #0a0; font-weight: bold; } .fail { color: #c00; font-weight: bold; }
+  pre { background: #f4f4f4; padding: 8px; max-height: 18rem; overflow: auto; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>dsd-neo WebAssembly in the browser</h1>
+<p id="env"></p>
+<table id="results"><thead><tr><th>Protocol</th><th>Result</th><th>Matches</th><th>Radio</th><th>Decode time</th><th>Speed</th></tr></thead><tbody></tbody></table>
+<h3>Last log</h3>
+<pre id="log"></pre>
+<script type="module">
+const FIXTURES = '/third_party/dsd-neo/tests/fixtures/iq/';
+const CASES = [
+  ['P25 Phase 1 voice', 'p25p1_c4fm_vc', '-f1', 'Group Voice Channel User', 1],
+  ['P25 Phase 1 IMBE frames', 'p25p1_c4fm_no_hdu_synth', '-f1 -Z', 'IMBE [0-9A-F]+ err = \\[0\\] \\[0\\]', 108],
+  ['P25 Phase 1 CQPSK voice', 'p25p1_cqpsk_vc', '-f1 -mq', 'Group Voice Channel User', 1],
+  ['P25 Phase 2 control', 'p25p2_cc', '-f2', 'P25p2 scrambling code recovered: WACN BEE00 SYSID 164 NAC 161', 1],
+  ['DMR voice', 'dmr_voice_synth', '-fs', 'Color Code=02 \\| VC6', 1],
+  ['NXDN48', 'nxdn48', '-fi', 'Src=901', 1],
+  ['D-STAR AMBE', 'dstar', '-fd -Z', 'AMBE F709018E901180 err = \\[0\\] \\[0\\]', 1],
+  ['YSF', 'ysf', '-fy', 'V/D2 RID Mode Repeater CC', 1],
+  ['TETRA speech', 'tetra_call_real_air_72k', '-fT -Z', '\\[TETRA TCH/FS\\] CC=1  dec_bits=274  crc=ok', 40],
+];
+
+const env = document.getElementById('env');
+const tbody = document.querySelector('#results tbody');
+const logEl = document.getElementById('log');
+const ua = navigator.userAgentData?.brands?.map((b) => `${b.brand} ${b.version}`).join(', ') ?? navigator.userAgent;
+env.textContent = `crossOriginIsolated=${self.crossOriginIsolated}  SharedArrayBuffer=${typeof SharedArrayBuffer}  cores=${navigator.hardwareConcurrency}  ${ua}`;
+
+const { default: createDsdNeo } = await import('/build/wasm/web/dsd-neo.mjs');
+const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
+
+async function runCase([label, fixture, mode, expected, minMatches]) {
+  const meta = await (await fetch(`${FIXTURES}${fixture}.iq.json`)).json();
+  const data = new Uint8Array(await (await fetch(`${FIXTURES}${meta.data_file}`)).arrayBuffer());
+  const out = [];
+  let exitCode = null;
+  let resolveExit;
+  const exited = new Promise((r) => (resolveExit = r));
+  const mod = await createDsdNeo({
+    print: (t) => out.push(t),
+    printErr: (t) => out.push(t),
+    onExit: (code) => { exitCode = code; resolveExit(); },
+    noExitRuntime: false,
+  });
+  mod.FS.mkdir('/work');
+  mod.FS.writeFile(`/work/${fixture}.iq.json`, JSON.stringify(meta));
+  mod.FS.writeFile(`/work/${meta.data_file}`, data);
+  mod.FS.chdir('/work');
+  const t0 = performance.now();
+  try {
+    mod.callMain(['--frontend', 'none', ...mode.split(' '), '-o', 'null', '--iq-replay', `/work/${fixture}.iq.json`]);
+  } catch (e) {
+    if (!(e && e.name === 'ExitStatus')) out.push(`exception: ${e}`);
+  }
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 120000))]);
+  const ms = performance.now() - t0;
+  const text = strip(out.join('\n'));
+  const matches = (text.match(new RegExp(expected, 'g')) ?? []).length;
+  const radioS = data.length / 2 / meta.sample_rate_hz;
+  const pass = exitCode === 0 && matches >= minMatches;
+  return { label, pass, exitCode, matches, minMatches, radioS, ms, speed: radioS / (ms / 1000), log: text };
+}
+
+const results = [];
+for (const c of CASES) {
+  const r = await runCase(c);
+  results.push({ ...r, log: undefined });
+  logEl.textContent = r.log.split('\n').slice(-40).join('\n');
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${r.label}</td><td class="${r.pass ? 'pass' : 'fail'}">${r.pass ? 'PASS' : `FAIL (exit ${r.exitCode})`}</td><td>${r.matches}/${r.minMatches}</td><td>${r.radioS.toFixed(1)} s</td><td>${(r.ms / 1000).toFixed(2)} s</td><td>${r.speed.toFixed(1)}x</td>`;
+  tbody.appendChild(tr);
+}
+window.__results = { env: env.textContent, results };
+document.title = `done ${results.filter((r) => r.pass).length}/${results.length}`;
+</script>
+</body>
+</html>

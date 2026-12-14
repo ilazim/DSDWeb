@@ -1,0 +1,19 @@
+{
+  "name": "dsdweb-spikes",
+  "private": true,
+  "type": "module",
+  "description": "Phase 0 feasibility spikes for DSDWeb",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "build:webusb": "esbuild webusb/main.ts --bundle --format=esm --target=chrome120 --outfile=webusb/dist/main.js",
+    "serve": "node server.mjs"
+  },
+  "dependencies": {
+    "@jtarrio/webrtlsdr": "3.0.7",
+    "usb": "3.3.1"
+  },
+  "devDependencies": {
+    "@types/w3c-web-usb": "1.0.10",
+    "esbuild": "0.27.0"
+  }
+}

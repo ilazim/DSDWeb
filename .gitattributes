@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.patch -text
+*.wasm binary
+*.iq binary
+*.wav binary

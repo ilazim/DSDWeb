@@ -1,0 +1,20 @@
+# Portable toolchain (tools/setup-toolchain.ps1)
+.tools/
+
+# Third-party sources (tools/fetch-third-party.ps1 clones them at pinned versions)
+third_party/*
+!third_party/README.md
+
+# Build output
+build/
+dist/
+out/
+node_modules/
+*.log
+
+# Spike results, downloads, generated data and browser profiles
+spikes/**/results/
+spikes/**/downloads/
+spikes/**/data/
+spikes/**/profiles/
+spikes/**/dist/
