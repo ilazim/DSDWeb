@@ -23,6 +23,9 @@ export interface CallSlot {
   src_label?: string;
   enc?: boolean;
   emergency?: boolean;
+  receive_kind?: number;
+  receive_known?: boolean;
+  receive_value?: number;
 }
 
 export interface ApiEventRow {
@@ -35,6 +38,8 @@ export interface ApiEventRow {
   src_str: string;
   tgt_str: string;
   event_time: number;
+  access_code_kind?: number;
+  access_code?: number;
   sysid_string: string;
   site_text: string;
   alias: string;

@@ -58,6 +58,11 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .event-list { max-height: 22rem; overflow: auto; padding: 0 .85rem; }
 .event-list li { padding: .7rem 0; }
 .event-list li + li { border-top: 1px solid var(--line); }
+.plot { display: block; width: 100%; height: 7rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--inset); }
+.plot-caption, .plot-axis { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem .6rem; }
+.plot-caption { margin-bottom: .35rem; font-size: .8rem; }
+.plot-caption span, .plot-axis { color: var(--text-muted); font: .69rem var(--mono); }
+.plot-axis { margin-top: .25rem; }
 
 @media (max-width: 900px) {
   .signal-grid { grid-template-columns: minmax(0, 1fr); }
