@@ -13,6 +13,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -54,7 +58,6 @@ jobs:
             LICENSES/gorilla-websocket-BSD-2-Clause.txt
       - name: Read toolchain and source pins
         id: pins
-        shell: bash
         run: |
           printf 'emsdk=%s\n' "$(cat tools/emsdk-version)" >> "$GITHUB_OUTPUT"
           printf 'sources=%s\n' "$(git ls-tree HEAD third_party/ | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
@@ -66,33 +69,48 @@ jobs:
             build/emscripten-cache
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.emsdk }}-v1
       - name: Install pinned emsdk
+        id: emsdk
         if: steps.emsdk-cache.outputs.cache-hit != 'true'
         env:
           VERSION: ${{ steps.pins.outputs.emsdk }}
         run: |
-          mkdir -p .tools
-          git clone --depth 1 --branch "$VERSION" https://github.com/emscripten-core/emsdk.git .tools/emsdk
-          .tools/emsdk/emsdk install "$VERSION"
-          .tools/emsdk/emsdk activate "$VERSION"
+          mkdir -p build/test-results
+          {
+            mkdir -p .tools
+            git clone --depth 1 --branch "$VERSION" https://github.com/emscripten-core/emsdk.git .tools/emsdk
+            .tools/emsdk/emsdk install "$VERSION"
+            .tools/emsdk/emsdk activate "$VERSION"
+          } 2>&1 | tee build/test-results/emsdk.log
       - uses: actions/cache@v4
         with:
           path: |
             build/wasm
             packages/engine/dist
           key: wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.emsdk }}-${{ steps.pins.outputs.sources }}-${{ hashFiles('patches/dsd-neo/*.patch', 'packages/engine/build.mjs') }}
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build:engine
-      - run: pnpm build
-      - run: pnpm typecheck
+      - name: Install dependencies
+        id: install
+        run: mkdir -p build/test-results && pnpm install --frozen-lockfile 2>&1 | tee build/test-results/install.log
+      - name: Build WASM engine
+        id: engine
+        run: pnpm build:engine 2>&1 | tee build/test-results/engine.log
+      - name: Build web app
+        id: web
+        run: pnpm build 2>&1 | tee build/test-results/web.log
+      - name: Typecheck
+        id: types
+        run: pnpm typecheck 2>&1 | tee build/test-results/types.log
       - name: Unit tests
-        run: pnpm test:unit --reporter=default --reporter=junit --outputFile.junit=build/test-results/unit.xml
+        id: unit
+        run: pnpm test:unit --reporter=default --reporter=junit --outputFile.junit=build/test-results/unit.xml 2>&1 | tee build/test-results/unit.log
       - name: Node engine tests
-        shell: bash
-        run: |
-          mkdir -p build/test-results
-          pnpm test:engine | tee build/test-results/node.tap
-      - run: pnpm exec playwright install --with-deps chromium msedge
-      - run: pnpm test:e2e
+        id: node
+        run: pnpm test:engine 2>&1 | tee build/test-results/node.tap
+      - name: Install Playwright browsers
+        id: browsers
+        run: pnpm exec playwright install --with-deps chromium msedge 2>&1 | tee build/test-results/browsers.log
+      - name: Playwright tests
+        id: playwright
+        run: pnpm test:e2e 2>&1 | tee build/test-results/playwright.log
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -104,3 +122,58 @@ jobs:
             playwright-report/
             test-results/
           if-no-files-found: ignore
+
+  report:
+    needs: verify
+    if: >-
+      ${{ failure() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: test-reports
+          path: failure-report
+      - name: Post failing step and log tail
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const logs = {
+              'Install pinned emsdk': 'emsdk.log', 'Install dependencies': 'install.log',
+              'Build WASM engine': 'engine.log', 'Build web app': 'web.log', Typecheck: 'types.log',
+              'Unit tests': 'unit.log', 'Node engine tests': 'node.tap',
+              'Install Playwright browsers': 'browsers.log', 'Playwright tests': 'playwright.log',
+            };
+            const root = path.join('failure-report', 'build', 'test-results');
+            function read(file) {
+              const target = path.join(root, file);
+              if (!fs.existsSync(target) || !fs.lstatSync(target).isFile()) return '';
+              const fd = fs.openSync(target, 'r');
+              try {
+                const size = fs.fstatSync(fd).size;
+                const bytes = Buffer.alloc(Math.min(size, 65536));
+                fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length);
+                return bytes.toString('utf8');
+              } finally { fs.closeSync(fd); }
+            }
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const issue_number = context.payload.pull_request.number;
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const { data } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+              owner, repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT),
+            });
+            const failed = data.jobs.find(job => job.name === 'verify')?.steps?.find(step => step.conclusion === 'failure');
+            const file = Object.hasOwn(logs, failed?.name) ? logs[failed.name] : undefined;
+            const log = file ? read(file).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+              .trimEnd().split('\n').slice(-80).join('\n').slice(-12000) : '';
+            const escaped = log.replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch]);
+            const body = `**CI failed:** ${failed?.name ?? 'verify'} · [Actions run](${run})\n\n`
+              + (escaped ? `<pre>${escaped}</pre>` : 'No captured command output was available for this step.');
+            await github.rest.issues.createComment({ owner, repo, issue_number, body });
