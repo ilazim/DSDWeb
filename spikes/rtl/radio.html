@@ -13,6 +13,7 @@
   const query = new URLSearchParams(location.search);
   const synthetic = query.has('synthetic');
   const counter = query.has('counter') || synthetic;
+  const hopping = query.has('hopping');
   const bw = Number(query.get('bw') ?? '48');
   const mode = query.get('mode') ?? (synthetic ? '-fs' : '-f1');
   const gain = Number(query.get('gain') ?? (synthetic ? '22' : '28'));
@@ -24,7 +25,7 @@
   const freq = document.querySelector('#freq');
   freq.value = query.get('freq') ?? (synthetic ? '99500000' : '390450000');
   const status = document.querySelector('#status');
-  const report = window.rtlReport = { synthetic, counter, isolated: crossOriginIsolated, commands: [], tunes: [], engine: [], decoded: [] };
+  const report = window.rtlReport = { synthetic, counter, isolated: crossOriginIsolated, commands: [], tunes: [], tuneFailures: [], engine: [], decoded: [] };
   let mod;
   let worker;
   let tuneTime;
@@ -33,7 +34,10 @@
     if (report.engine.length >= 45) report.engine.shift();
     const clean = line.replace(/\x1b\[[0-9;]*m/g, '');
     report.engine.push(clean);
-    if (/NAC|WACN|SYSID|TSBK|RFSS|Site|errors/i.test(clean)) report.decoded.push(clean);
+    if (/NAC|WACN|SYSID|TSBK|RFSS|Site|errors/i.test(clean)) {
+      report.decoded.push(clean);
+      if (hopping) (report.decodeTimes ??= []).push(performance.timeOrigin + performance.now());
+    }
   }
   window.rtlTune = function(hz) {
     tuneTime = performance.timeOrigin + performance.now();
@@ -60,6 +64,8 @@
           stop.disabled = false;
         }
         if (data.command !== undefined || data.unsupportedCommand !== undefined) report.commands.push(data);
+        if (data.tuneFailure) report.tuneFailures.push(data.tuneFailure);
+        if (data.recoveryFailure) (report.recoveryFailures ??= []).push(data.recoveryFailure);
         if (data.stats) {
           report.stats = data.stats;
           retune.disabled = false;
@@ -72,7 +78,8 @@
         show();
       };
       // Emscripten exposes the shared wasm heap on the module; only the worker moves IQ bytes.
-      worker.postMessage({ memory: mod.HEAPU8.buffer, pointer: mod._dsd_rtl_web_ring(), synthetic, counter, requestedRate });
+      worker.postMessage({ memory: mod.HEAPU8.buffer, pointer: mod._dsd_rtl_web_ring(), synthetic, counter, requestedRate,
+        strategy: query.get('strategy') ?? 'reopen' });
     } catch (error) {
       report.error = String(error);
       show();

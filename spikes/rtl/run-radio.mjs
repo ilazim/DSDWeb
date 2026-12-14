@@ -2,19 +2,19 @@ import { spawn, execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const [browser, source = 'synthetic', duration = '6', bandwidth = '48', rate = '0'] = process.argv.slice(2);
+const [browser, source = 'synthetic', duration = '6', bandwidth = '48', rate = '0', strategy = '', hopCount = '20'] = process.argv.slice(2);
 const browsers = {
   chrome: ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 9323],
   edge: ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 9324],
 };
-if (!browsers[browser] || !['synthetic', 'counter', 'live', 'retunes', 'raw', 'jspi', 'asyncify'].includes(source) || !(Number(duration) > 0)) {
-  throw new Error('Usage: node spikes/rtl/run-radio.mjs chrome|edge synthetic|counter|live|retunes|raw|jspi|asyncify seconds [dsp-kHz] [rate-hz]');
+if (!browsers[browser] || !['synthetic', 'counter', 'live', 'retunes', 'hopping', 'raw', 'jspi', 'asyncify'].includes(source) || !(Number(duration) > 0)) {
+  throw new Error('Usage: node spikes/rtl/run-radio.mjs chrome|edge synthetic|counter|live|retunes|hopping|raw|jspi|asyncify seconds [dsp-kHz] [rate-hz]');
 }
 const [exe, port] = browsers[browser];
 const isA = ['jspi', 'asyncify'].includes(source);
 const isRaw = source === 'raw';
 const page = isRaw ? `connect.html?rate=${rate}&seconds=${duration}&manual` : isA ? `a.html?${source}&seconds=${duration}`
-  : `radio.html?${source}&bw=${bandwidth}&rate=${rate}`;
+  : `radio.html?${source}&bw=${bandwidth}&rate=${rate}${strategy ? `&strategy=${strategy}` : ''}`;
 const pageUrl = `http://localhost:8789/spikes/rtl/${page}`;
 const profile = resolve('spikes/rtl/profiles', browser);
 const proc = spawn(exe, ['--headless=new', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`,
@@ -107,7 +107,7 @@ try {
     await until(report => report?.stats?.bytesDequeued > 0, 'wasm IQ intake', 45);
   }
   if (source === 'retunes' || source === 'synthetic') {
-    const tunes = source === 'retunes' ? 20 : 1;
+    const tunes = source === 'retunes' ? Number(hopCount) : 1;
     for (let i = 0; i < tunes; i++) {
       const hz = source === 'synthetic' ? 100100000 : i % 2 ? 390450000 : 390500000;
       // IQ intake starts before the 1 s prebuffer is full and the retune controller starts.
@@ -128,12 +128,22 @@ try {
       'USB measurement', Number(duration) + 30);
   } else {
     const deadline = startAt + Number(duration) * 1000;
+    const hops = [];
+    let nextHopAt = startAt + 10_000;
     while (performance.now() < deadline) {
       await sleep(Math.min(1000, Math.max(0, deadline - performance.now())));
       const progress = await evaluate(reportExpression);
       if (progress?.error) {
         result.report = progress;
         throw new Error(progress.error);
+      }
+      if (source === 'hopping' && performance.now() >= nextHopAt && nextHopAt < deadline) {
+        const hz = hops.length % 2 ? 390450000 : 390500000;
+        const hop = { hz, atSeconds: (performance.now() - startAt) / 1000, decodedStartIndex: progress.decoded.length };
+        hop.returnCode = await evaluate(`window.rtlTune(${hz})`);
+        hops.push(hop);
+        result.hops = hops;
+        nextHopAt += 10_000;
       }
     }
   }
@@ -147,10 +157,33 @@ try {
     result.report = await until(report => report?.closed && report.exitCode !== undefined, 'clean shutdown');
     result.startStats = startStats;
     if (source === 'retunes') {
-      const values = result.report.tunes.slice(1).map(tune => tune.uiToEnqueueMs).sort((a, b) => a - b);
-      const middle = Math.floor(values.length / 2);
-      result.latency = { count: values.length, medianMs: (values[middle - 1] + values[middle]) / 2,
-        worstMs: values.at(-1) };
+      const summarize = tunes => {
+        const values = tunes.map(tune => tune.uiToEnqueueMs).sort((a, b) => a - b);
+        const middle = Math.floor(values.length / 2);
+        return values.length ? { count: values.length,
+          medianMs: (values[Math.floor((values.length - 1) / 2)] + values[middle]) / 2,
+          worstMs: values.at(-1) } : { count: 0 };
+      };
+      const tunes = result.report.tunes.slice(1);
+      result.latency = { ...summarize(tunes), clean: summarize(tunes.filter(tune => tune.attempts === 1)),
+        recovered: summarize(tunes.filter(tune => tune.recoveries?.length)) };
+    }
+    if (source === 'hopping') {
+      for (const [i, hop] of result.hops.entries()) {
+        const end = result.hops[i + 1]?.decodedStartIndex ?? result.report.decoded.length;
+        const tune = result.report.tunes[i + 1];
+        hop.tune = tune;
+        if (hop.hz === 390450000) {
+          const times = result.report.decodeTimes ?? [];
+          const matches = result.report.decoded.slice(hop.decodedStartIndex, end).flatMap((line, offset) => {
+            const at = times[hop.decodedStartIndex + offset];
+            return at >= (tune?.enqueuedAt ?? Infinity) && /Sync: \+P25p1.*WACN: BEE00; SYS: C7B; NAC\/CC: C7F; RFSS: 001; Site: 014;.*TSBK/.test(line) ? [at] : [];
+          });
+          hop.expectedTsbkLines = matches.length;
+          hop.relocked = matches.length > 0;
+          if (hop.relocked) hop.firstExpectedTsbkAfterEnqueueMs = matches[0] - tune.enqueuedAt;
+        }
+      }
     }
   }
   await send('Browser.close').catch(() => {});
@@ -167,6 +200,8 @@ try {
   }
   const json = JSON.stringify(result, null, 2) + '\n';
   const durationSuffix = source === 'synthetic' ? '' : `-${duration}s`;
-  writeFileSync(new URL(`radio-${browser}-${source}-${bandwidth}-${rate}${durationSuffix}.json`, import.meta.url), json);
-  console.log(json);
+  const hopSuffix = source === 'retunes' && strategy ? `-${hopCount}hops` : '';
+  const file = `radio-${browser}-${source}-${bandwidth}-${rate}${durationSuffix}${strategy ? `-${strategy}` : ''}${hopSuffix}.json`;
+  writeFileSync(new URL(file, import.meta.url), json);
+  console.log(JSON.stringify({ file, error: result.error, latency: result.latency, hops: result.hops }));
 }

@@ -1,4 +1,4 @@
-param([ValidateSet('live','chrome','edge','retunes','a','smoke','matrix')][string]$Group)
+param([ValidateSet('live','chrome','edge','retunes','a','smoke','matrix','recheck','hopping')][string]$Group)
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $Root 'tools\env.ps1')
@@ -29,6 +29,11 @@ switch ($Group) {
     chrome { foreach ($Rate in 1024000,2048000,2400000) { foreach ($Source in 'raw','counter') { Invoke-Run chrome $Source 120 $Rate } } }
     edge { foreach ($Rate in 2400000,1024000,2048000) { foreach ($Source in 'raw','counter') { Invoke-Run edge $Source 120 $Rate } } }
     retunes { foreach ($Browser in 'chrome','edge') { Invoke-Run $Browser retunes 2 } }
+    recheck {
+        foreach ($Browser in 'chrome','edge') { Invoke-Run $Browser live 60 }
+        Invoke-Run chrome counter 60 2400000
+    }
+    hopping { Invoke-Run chrome hopping 60 }
     a { foreach ($Source in 'jspi','asyncify') { Invoke-Run chrome $Source 120 2400000 } }
     smoke { Invoke-Run chrome live 8; Invoke-Run chrome raw 5 2400000; Invoke-Run edge counter 5 2400000; Invoke-Run chrome jspi 5 2400000 }
     matrix {

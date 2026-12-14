@@ -1,6 +1,7 @@
 import { closeRadio, describeError, openRadio } from './probe.mjs';
 import { createBulkReader } from './bulk-reads.mjs';
 import { createCounterTracker } from './counter-tracker.mjs';
+import { tuneWithRetry } from './tune-retry.mjs';
 
 const [iqRead, iqWrite, cmdRead, cmdWrite, state, wake, counterSlot, engineMissing, engineDiscontinuities, rateSlot] =
   [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -14,7 +15,7 @@ onmessage = ({ data }) => {
   else run(data).catch(error => postMessage({ error: describeError(error), stack: error.stack }));
 };
 
-async function run({ memory, pointer, synthetic = false, counter = false, requestedRate = 0 }) {
+async function run({ memory, pointer, synthetic = false, counter = false, requestedRate = 0, strategy = 'reopen' }) {
   const slots = new Int32Array(memory, pointer, 10);
   const iq = new Uint8Array(memory, pointer + slots.byteLength, iqSize);
   const commands = new Uint8Array(memory, iq.byteOffset + iqSize, cmdSize);
@@ -58,6 +59,26 @@ async function run({ memory, pointer, synthetic = false, counter = false, reques
   let last;
   const word = new DataView(new ArrayBuffer(5));
 
+  async function recover() {
+    const oldDevice = rtl.com.device;
+    if (strategy === 'reset') {
+      try {
+        await oldDevice.reset();
+      } finally {
+        if (oldDevice.opened) await oldDevice.close();
+      }
+    } else if (oldDevice.opened) {
+      // The control pipe is already failing. Close the handle without tuner register writes.
+      await oldDevice.close();
+    }
+    ({ rtl } = await openRadio(navigator.usb));
+    bulk = createBulkReader(rtl);
+    await rtl.setSampleRate(rate);
+    await rtl.setFrequencyCorrection(ppm);
+    await rtl.setGain(manual ? gain : null);
+    await rtl.com.setDemodReg(0, 0x19, test ? 0x07 : digitalAgc ? 0x25 : 0x05, 1);
+  }
+
   function stats() {
     return { rate, actualHz, manual, gain: rtl?.getGain() ?? gain, ppm, bytesReceived, bytesEnqueued, overflowBytes,
       bulkTransfers, shortTransfers, transferErrors,
@@ -96,11 +117,34 @@ async function run({ memory, pointer, synthetic = false, counter = false, reques
         const value = word.getUint32(1);
         const signed = word.getInt32(1);
         switch (command) {
-          case 0x01:
-            tune = { requestedHz: value, receivedAt: performance.timeOrigin + performance.now() };
-            actualHz = rtl ? await rtl.setCenterFrequency(value) : value;
+          case 0x01: {
+            const errors = [];
+            tune = { requestedHz: value, receivedAt: performance.timeOrigin + performance.now(), errors };
+            const recoveries = [];
+            tune.recoveries = recoveries;
+            let attempt = 0;
+            const result = await tuneWithRetry(async () => {
+              if (!rtl) return value;
+              if (++attempt > 1 && ['reset', 'reopen'].includes(strategy) && rate) {
+                const start = performance.now();
+                try {
+                  await recover();
+                  recoveries.push({ attempt, ms: performance.now() - start });
+                } catch (error) {
+                  postMessage({ recoveryFailure: { attempt, error: describeError(error) } });
+                  throw error;
+                }
+              }
+              return rtl.setCenterFrequency(value);
+            }, failure => {
+              errors.push(failure);
+              postMessage({ tuneFailure: { requestedHz: value, ...failure } });
+            }, strategy === 'backoff' ? () => sleep(errors.length === 1 ? 500 : 1000) : sleep);
+            ({ actualHz } = result);
+            tune.attempts = result.attempts;
             reset = true;
             break;
+          }
           case 0x02:
             if (value === rate) break;
             rate = rtl ? await rtl.setSampleRate(value) : value;
