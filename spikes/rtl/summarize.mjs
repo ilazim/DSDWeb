@@ -12,13 +12,15 @@ function decode(text) {
 }
 console.log('Native', decode(native));
 const rows = [];
-for (const filename of readdirSync(here).filter(name => /^radio-.*s\.json$/.test(name))) {
+for (const filename of readdirSync(here).filter(name => /^radio-.*s(?:-[\w-]+)?\.json$/.test(name))) {
   const { browser, source, requestedRate, duration, report, cpu, latency, error } = JSON.parse(readFileSync(new URL(filename, here), 'utf8'));
   const metrics = report?.final ?? report?.result ?? report?.output?.map(line => {
     try { return JSON.parse(line); } catch { return null; }
   }).find(line => line?.bytes !== undefined);
   const row = { filename, browser, source, requestedRate, duration, error, exit: report?.exitCode ?? report?.exit,
     cpu: cpu?.percentOfOneLogicalCpu, metrics, latency,
+    retries: report?.tuneFailures?.filter(failure => failure.retrying).length,
+    failedTunes: report?.tuneFailures?.filter(failure => !failure.retrying).length,
     decode: report?.decoded ? decode(report.decoded.join('\n')) : undefined };
   rows.push(row);
   console.log(filename, JSON.stringify(row));
@@ -33,18 +35,19 @@ if (process.argv.includes('--update-results')) {
     '| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |',
   ];
   const count = value => value === undefined ? '—' : value.toLocaleString('en-US');
-  for (const row of rows.filter(row => row.duration === 120 || row.source === 'retunes')) {
+  for (const row of rows.filter(row => [60, 120].includes(row.duration) || row.source === 'retunes')) {
     const m = row.metrics ?? {};
-    const valid = row.source !== 'live' && row.source !== 'retunes';
+    const valid = !['live', 'retunes', 'hopping'].includes(row.source);
     const status = row.error ? 'Failed (see JSON)' : row.exit === 0 || (row.source === 'raw' && row.metrics)
       ? 'Completed' : `Exit ${row.exit ?? 'unknown'}`;
-    table.push(`| ${row.browser} / ${row.source} | ${((m.rate ?? row.requestedRate) / 1e6).toFixed(3)} | [${status}](${row.filename}) | ${count(m.bytesReceived ?? m.bytes)} / ${count(m.expectedNominalBytes)} | ${valid ? `${count(m.counterDiscontinuities)} (${count(m.counterMissingModulo)})` : 'RF I/Q'} | ${count(m.bytesDequeued)} / ${valid ? count(m.engineDiscontinuities) : 'RF I/Q'} | ${count(m.overflowBytes)} | ${row.cpu?.toFixed(1) ?? '—'} |`);
+    const label = row.source === 'retunes' ? row.source : `${row.source} ${row.duration}s`;
+    table.push(`| ${row.browser} / ${label} | ${((m.rate ?? row.requestedRate) / 1e6).toFixed(3)} | [${status}](${row.filename}) | ${count(m.bytesReceived ?? m.bytes)} / ${count(m.expectedNominalBytes)} | ${valid ? `${count(m.counterDiscontinuities)} (${count(m.counterMissingModulo)})` : 'RF I/Q'} | ${count(m.bytesDequeued)} / ${valid ? count(m.engineDiscontinuities) : 'RF I/Q'} | ${count(m.overflowBytes)} | ${row.cpu?.toFixed(1) ?? '—'} |`);
   }
-  const lines = rows.filter(row => row.source === 'live' && row.duration === 120).map(row => {
+  const lines = rows.filter(row => row.source === 'live' && [60, 120].includes(row.duration)).map(row => {
     const d = row.decode ?? {};
-    return `- **${row.browser}:** ${d.identity ?? 'Control-channel identity unavailable'}; ${d.tsbk ?? 0} TSBK sync lines, ${d.acquisitionDrops ?? 0} dropped acquisition syncs, ${d.crcErrors ?? 0} matching CRC-error lines. ${row.metrics?.actualHz ? `Capture frequency ${row.metrics.actualHz} Hz; gain ${row.metrics.gain} dB; correction ${row.metrics.ppm} ppm.` : ''}`;
+    return `- **${row.browser} live ${row.duration}s:** ${d.identity ?? 'Control-channel identity unavailable'}; ${d.tsbk ?? 0} TSBK sync lines, ${d.acquisitionDrops ?? 0} dropped acquisition syncs, ${d.crcErrors ?? 0} matching CRC-error lines. ${row.metrics?.actualHz ? `Capture frequency ${row.metrics.actualHz} Hz; gain ${row.metrics.gain} dB; correction ${row.metrics.ppm} ppm.` : ''}`;
   });
-  for (const row of rows.filter(row => row.latency)) {
+  for (const row of rows.filter(row => row.latency?.count)) {
     lines.push(`- **${row.browser} retune:** ${row.latency.count} retunes; median ${row.latency.medianMs.toFixed(2)} ms, worst ${row.latency.worstMs.toFixed(2)} ms from tune API call to enqueue of the first new block.`);
   }
   writeFileSync(path, `${intro}\n\n${marker}\n\n## Saved measurement results\n\n${table.join('\n')}\n\n${lines.join('\n')}\n`);

@@ -1,0 +1,1085 @@
+{
+  "browser": "edge",
+  "source": "retunes",
+  "duration": 2,
+  "bandwidth": 48,
+  "requestedRate": 0,
+  "retuneReturn": 0,
+  "cpu": {
+    "startCpu": {
+      "1948": 0.65625,
+      "15272": 0.875,
+      "18424": 1.6875,
+      "20724": 0.0625,
+      "26100": 0.046875,
+      "28196": 0.015625,
+      "32112": 0.1875,
+      "33696": 0.03125
+    },
+    "endCpu": {
+      "1948": 0.65625,
+      "15272": 1.203125,
+      "18424": 1.75,
+      "20724": 0.0625,
+      "26100": 0.046875,
+      "28196": 0.015625,
+      "32112": 0.1875,
+      "33696": 0.03125
+    },
+    "cpuSeconds": 0.390625,
+    "wallSeconds": 2.0006693999999987,
+    "percentOfOneLogicalCpu": 19.52471507786345
+  },
+  "report": {
+    "synthetic": false,
+    "counter": false,
+    "isolated": true,
+    "commands": [
+      {
+        "command": 8,
+        "value": 0,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 0,
+        "manual": false
+      },
+      {
+        "command": 3,
+        "value": 1,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 0,
+        "manual": true
+      },
+      {
+        "command": 4,
+        "value": 280,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 10,
+        "value": 0,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390884000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390883899.6902771,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      }
+    ],
+    "tunes": [
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251699691.105,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251699841.925,
+        "firstEnqueueMs": 150.820068359375,
+        "uiToEnqueueMs": null
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251700951.345,
+        "errors": [
+          {
+            "attempt": 1,
+            "error": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+            "retrying": true
+          }
+        ],
+        "recoveries": [
+          {
+            "attempt": 2,
+            "ms": 1030.460000000894
+          }
+        ],
+        "attempts": 2,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251702299.86,
+        "firstEnqueueMs": 1348.51513671875,
+        "uiToEnqueueMs": 1435.170166015625
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251702459.985,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251702560.905,
+        "firstEnqueueMs": 100.919921875,
+        "uiToEnqueueMs": 186.074951171875
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251702710.1602,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251702811.0151,
+        "firstEnqueueMs": 100.85498046875,
+        "uiToEnqueueMs": 182.125
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251702960.19,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251703060.83,
+        "firstEnqueueMs": 100.64013671875,
+        "uiToEnqueueMs": 178.60498046875
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251703210.135,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251703310.7852,
+        "firstEnqueueMs": 100.650146484375,
+        "uiToEnqueueMs": 175.960205078125
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251703470.7852,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251703570.77,
+        "firstEnqueueMs": 99.98486328125,
+        "uiToEnqueueMs": 183.294921875
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251703720.1401,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251703820.815,
+        "firstEnqueueMs": 100.6748046875,
+        "uiToEnqueueMs": 178.81982421875
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251703980.86,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251704080.945,
+        "firstEnqueueMs": 100.0849609375,
+        "uiToEnqueueMs": 184.89013671875
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251704230.34,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251704330.78,
+        "firstEnqueueMs": 100.43994140625,
+        "uiToEnqueueMs": 181.885009765625
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251704480.1401,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251704580.81,
+        "firstEnqueueMs": 100.669921875,
+        "uiToEnqueueMs": 180.114990234375
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251704730.18,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251704831.235,
+        "firstEnqueueMs": 101.05517578125,
+        "uiToEnqueueMs": 178.3701171875
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251704980.34,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251705081.01,
+        "firstEnqueueMs": 100.669921875,
+        "uiToEnqueueMs": 175.574951171875
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251705240.94,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251705341.845,
+        "firstEnqueueMs": 100.905029296875,
+        "uiToEnqueueMs": 182.06982421875
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251705491.145,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251705594.79,
+        "firstEnqueueMs": 103.64501953125,
+        "uiToEnqueueMs": 182.375
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251705744.355,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251705845.155,
+        "firstEnqueueMs": 100.800048828125,
+        "uiToEnqueueMs": 178.945068359375
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251705994.46,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251706094.93,
+        "firstEnqueueMs": 100.469970703125,
+        "uiToEnqueueMs": 175.684814453125
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251706254.96,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251706355.84,
+        "firstEnqueueMs": 100.880126953125,
+        "uiToEnqueueMs": 183.14501953125
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251706505.1501,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251706605.7551,
+        "firstEnqueueMs": 100.60498046875,
+        "uiToEnqueueMs": 180.85498046875
+      },
+      {
+        "requestedHz": 390884000,
+        "receivedAt": 1797251706755.125,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390883899.6902771,
+        "enqueuedAt": 1797251706855.76,
+        "firstEnqueueMs": 100.635009765625,
+        "uiToEnqueueMs": 178.284912109375
+      },
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251707015.74,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251707115.7751,
+        "firstEnqueueMs": 100.03515625,
+        "uiToEnqueueMs": 185.18505859375
+      }
+    ],
+    "tuneFailures": [
+      {
+        "requestedHz": 390884000,
+        "attempt": 1,
+        "error": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+        "retrying": true
+      }
+    ],
+    "engine": [
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "  P25 FREQ: map ch=0x4344 -> 390.450000 MHz",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " MFID90 (Moto) Traffic Channel ID",
+      "  MSG: 4000C00000000800",
+      "",
+      " SNDCP Data Channel Announcement ",
+      "  AA: 0; RA: 1; DSO: 00; DAC: 0001; CHAN-T: FFFF; CHAN-R: FFFF; [Circuit NSAPI 0]",
+      " Identifier Update for TDMA - Abbreviated",
+      "  Channel Identifier [3] Channel Type [3] Transmit Offset [0960]",
+      "  Channel Spacing [064] Base Frequency [09157562] [762006250]",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " Identifier Update UHF/VHF",
+      "  Channel Identifier [4] BW [5] Transmit Offset [FFFFFCE0]",
+      "  Channel Spacing [064] Base Frequency [0487AB00] [380000000]",
+      " Identifier Update for TDMA - Abbreviated",
+      "  Channel Identifier [5] Channel Type [3] Transmit Offset [FFFFFCE0]",
+      "  Channel Spacing [064] Base Frequency [0487AB00] [380000000]",
+      " Synchronization Broadcast",
+      "  Date: 2026.12.14 Time: 12:35:46 UTC",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " MFID90 (Moto) Scan Marker Broadcast",
+      "  MK: 0 MS: 192 Value: 0",
+      "",
+      " Secondary Control Channel Broadcast - Implicit",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "  P25 FREQ: iden=4 type=1 ch=0x4358 -> 390.700000 MHz (base5=380000000Hz spac125=12500Hz denom=1 step=856)",
+      "  P25 FREQ: map ch=0x4358 -> 390.700000 MHz",
+      " Adjacent Status Broadcast - Abbreviated",
+      "  LRA [00] RFSS[001] SITE [052] SYSID [000] CHAN-T [434A] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      "  P25 FREQ: iden=4 type=1 ch=0x434A -> 390.525000 MHz (base5=380000000Hz spac125=12500Hz denom=1 step=842)",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      "  P25 FREQ: iden=4 type=1 ch=0x4344 -> 390.450000 MHz (base5=380000000Hz spac125=12500Hz denom=1 step=836)",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "  P25 FREQ: map ch=0x4344 -> 390.450000 MHz",
+      "soft stopping...",
+      "NOTICE: ",
+      "NOTICE: Total audio errors: 0",
+      "NOTICE: Total header errors: 1",
+      "NOTICE: Total irrecoverable header errors: 0",
+      "NOTICE: Exiting."
+    ],
+    "decoded": [
+      "18:35:00 Sync: +P25p1 NAC/CC: C7F;  TSBK",
+      "  LRA [00] RFSS[001] SITE [034] SYSID [000] CHAN-T [4346] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      "18:35:00 Sync: +P25p1 NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "  P25 TSBK NET_STS: ignoring invalid channel->freq (CHAN-T=4344)",
+      "18:35:00 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:00 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "18:35:00 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  LRA [00] RFSS[001] SITE [003] SYSID [000] CHAN-T [4348] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "  P25 TSBK NET_STS: ignoring invalid channel->freq (CHAN-T=4344)",
+      "18:35:00 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  LRA [00] RFSS[001] SITE [052] SYSID [000] CHAN-T [434A] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  LRA [00] RFSS[001] SITE [063] SYSID [000] CHAN-T [434C] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:07 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "  LRA [00] RFSS[001] SITE [034] SYSID [000] CHAN-T [4346] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "  LRA [00] RFSS[001] SITE [003] SYSID [000] CHAN-T [4348] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "  LRA [00] RFSS[001] SITE [052] SYSID [000] CHAN-T [434A] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "  LRA [00] RFSS[001] SITE [063] SYSID [000] CHAN-T [434C] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:35:08 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  LRA [00] RFSS[001] SITE [034] SYSID [000] CHAN-T [4346] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  LRA [00] RFSS[001] SITE [003] SYSID [000] CHAN-T [4348] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "  LRA [00] RFSS[001] SITE [052] SYSID [000] CHAN-T [434A] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      "18:35:09 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "NOTICE: Total audio errors: 0",
+      "NOTICE: Total header errors: 1",
+      "NOTICE: Total irrecoverable header errors: 0"
+    ],
+    "ready": {
+      "ready": true,
+      "tuner": "R820T",
+      "synthetic": false
+    },
+    "stats": {
+      "rate": 1536000,
+      "actualHz": 390833909.5992584,
+      "manual": true,
+      "gain": 28,
+      "ppm": 46,
+      "bytesReceived": 15335424,
+      "bytesEnqueued": 15335424,
+      "overflowBytes": 0,
+      "bulkTransfers": 468,
+      "shortTransfers": 0,
+      "transferErrors": 0,
+      "bytesDequeued": 15319040,
+      "counterMissingModulo": 0,
+      "counterDiscontinuities": 0,
+      "counterGapsOmitted": 0,
+      "engineMissingModulo": 0,
+      "engineDiscontinuities": 0,
+      "seconds": 9.534595000002533,
+      "expectedNominalBytes": 29290276
+    },
+    "final": {
+      "rate": 1536000,
+      "actualHz": 390833909.5992584,
+      "manual": true,
+      "gain": 28,
+      "ppm": 46,
+      "bytesReceived": 16646144,
+      "bytesEnqueued": 16646144,
+      "overflowBytes": 0,
+      "bulkTransfers": 508,
+      "shortTransfers": 0,
+      "transferErrors": 0,
+      "bytesDequeued": 16629760,
+      "counterMissingModulo": 0,
+      "counterDiscontinuities": 0,
+      "counterGapsOmitted": 0,
+      "engineMissingModulo": 0,
+      "engineDiscontinuities": 0,
+      "seconds": 9.961310000002385,
+      "expectedNominalBytes": 30601144,
+      "counterGaps": []
+    },
+    "closed": true,
+    "closeWarning": "tuner power-down: RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+    "exitCode": 0
+  },
+  "startStats": {
+    "rate": 1536000,
+    "actualHz": 390833909.5992584,
+    "manual": true,
+    "gain": 28,
+    "ppm": 46,
+    "bytesReceived": 9175040,
+    "bytesEnqueued": 9175040,
+    "overflowBytes": 0,
+    "bulkTransfers": 280,
+    "shortTransfers": 0,
+    "transferErrors": 0,
+    "bytesDequeued": 9142272,
+    "counterMissingModulo": 0,
+    "counterDiscontinuities": 0,
+    "counterGapsOmitted": 0,
+    "engineMissingModulo": 0,
+    "engineDiscontinuities": 0,
+    "seconds": 7.529130000002683,
+    "expectedNominalBytes": 23129487
+  },
+  "latency": {
+    "count": 20,
+    "medianMs": 181.3699951171875,
+    "worstMs": 1435.170166015625,
+    "clean": {
+      "count": 19,
+      "medianMs": 180.85498046875,
+      "worstMs": 186.074951171875
+    },
+    "recovered": {
+      "count": 1,
+      "medianMs": 1435.170166015625,
+      "worstMs": 1435.170166015625
+    }
+  }
+}

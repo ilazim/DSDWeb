@@ -1,0 +1,238 @@
+{
+  "browser": "chrome",
+  "source": "retunes",
+  "duration": 2,
+  "bandwidth": 48,
+  "requestedRate": 0,
+  "retuneReturn": 0,
+  "report": {
+    "synthetic": false,
+    "counter": false,
+    "isolated": true,
+    "commands": [
+      {
+        "command": 8,
+        "value": 0,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 0,
+        "manual": false
+      },
+      {
+        "command": 3,
+        "value": 1,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 0,
+        "manual": true
+      },
+      {
+        "command": 4,
+        "value": 280,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 0,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 1,
+        "value": 390834000,
+        "actualHz": 390833909.5992584,
+        "rate": 0,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 2,
+        "value": 1536000,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 10,
+        "value": 0,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      },
+      {
+        "command": 5,
+        "value": 46,
+        "actualHz": 390833909.5992584,
+        "rate": 1536000,
+        "gain": 28,
+        "manual": true
+      }
+    ],
+    "tunes": [
+      {
+        "requestedHz": 390834000,
+        "receivedAt": 1797251642568.8398,
+        "errors": [],
+        "recoveries": [],
+        "attempts": 1,
+        "actualHz": 390833909.5992584,
+        "enqueuedAt": 1797251642719.6848,
+        "firstEnqueueMs": 150.844970703125,
+        "uiToEnqueueMs": null
+      }
+    ],
+    "tuneFailures": [
+      {
+        "requestedHz": 390884000,
+        "attempt": 1,
+        "error": "RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by NetworkError: Failed to execute 'controlTransferOut' on 'USBDevice': A transfer error has occurred.",
+        "retrying": true
+      },
+      {
+        "requestedHz": 390884000,
+        "attempt": 2,
+        "error": "NetworkError: Failed to execute 'reset' on 'USBDevice': Unable to reset the device.",
+        "retrying": false
+      }
+    ],
+    "engine": [
+      "  Channel Identifier [4] BW [5] Transmit Offset [FFFFFCE0]",
+      "  Channel Spacing [064] Base Frequency [0487AB00] [380000000]",
+      "  P25 FREQ: iden=4 type=1 ch=0x4358 -> 390.700000 MHz (base5=380000000Hz spac125=12500Hz denom=1 step=856)",
+      "  P25 FREQ: iden=4 type=1 ch=0x434C -> 390.550000 MHz (base5=380000000Hz spac125=12500Hz denom=1 step=844)",
+      " Identifier Update for TDMA - Abbreviated",
+      "  Channel Identifier [5] Channel Type [3] Transmit Offset [FFFFFCE0]",
+      "  Channel Spacing [064] Base Frequency [0487AB00] [380000000]",
+      " Synchronization Broadcast",
+      "  Date: 2026.12.14 Time: 12:34:40 UTC",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " MFID90 (Moto) Scan Marker Broadcast",
+      "  MK: 0 MS: 0 Value: 0",
+      "",
+      " Secondary Control Channel Broadcast - Implicit",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "  P25 FREQ: map ch=0x4358 -> 390.700000 MHz",
+      "  P25 FREQ: map ch=0x4358 -> 390.700000 MHz",
+      " SNDCP Data Channel Announcement ",
+      "  AA: 0; RA: 1; DSO: 00; DAC: 0001; CHAN-T: FFFF; CHAN-R: FFFF; [Circuit NSAPI 0]",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " Adjacent Status Broadcast - Abbreviated",
+      "  LRA [00] RFSS[001] SITE [034] SYSID [000] CHAN-T [4346] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      "  P25 FREQ: iden=4 type=1 ch=0x4346 -> 390.475000 MHz (base5=380000000Hz spac125=12500Hz denom=1 step=838)",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      "  P25 FREQ: iden=4 type=1 ch=0x4344 -> 390.450000 MHz (base5=380000000Hz spac125=12500Hz denom=1 step=836)",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "  P25 FREQ: map ch=0x4344 -> 390.450000 MHz",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      " MFID90 (Moto) Traffic Channel ID",
+      "  MSG: 4000C00000000800",
+      "",
+      " Identifier Update (8.3.1.23)",
+      "  Channel Identifier [0] BW [64] Transmit Offset [FFFFFF4C]",
+      "  Channel Spacing [032] Base Frequency [0A2510A2] [851006250]",
+      " Identifier Update (8.3.1.23)",
+      "  Channel Identifier [1] BW [64] Transmit Offset [0078]",
+      "  Channel Spacing [032] Base Frequency [09157562] [762006250]",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBKRate plan: backend 1, request 1536000, programmed 1536000, read back 0 Hz -> nominal 1536000 Hz, 5 passes, half-band out 48000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 48000 Hz, forced 0, status 0.",
+      "Rate plan: backend 1, request 1536000, programmed 1536000, read back 1536000 Hz -> nominal 1536000 Hz, 5 passes, half-band out 48000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 48000 Hz, forced 0, status 0.",
+      "Retune applied: 390500000 Hz.",
+      "rtl_tcp: the connection failed; attempting to reconnect to webusb:12340...",
+      "rtl_tcp: WebUSB transport is not ready"
+    ],
+    "decoded": [
+      "18:34:03 Sync: +P25p1 NAC/CC: C7F;  TSBK",
+      "18:34:03 Sync: +P25p1 NAC/CC: C7F;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "18:34:03 Sync: +P25p1 NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  LRA [00] RFSS[001] SITE [063] SYSID [000] CHAN-T [434C] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "  P25 TSBK NET_STS: ignoring invalid channel->freq (CHAN-T=4344)",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  RFSS[001] SITE ID [014] CHAN1 [4358] SSC [04] CHAN2 [4358] SSC [04]",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "  LRA [00] RFSS[001] SITE [034] SYSID [000] CHAN-T [4346] SSC [70]",
+      "   Up to Date (Correct) Valid RFSS Connection Active",
+      " RFSS Status Broadcast - Implicit ",
+      "  LRA [00] SYSID [C7B] RFSS ID [001] SITE ID [014] CHAN [4344] SSC [70] ",
+      " Network Status Broadcast TSBK - Abbreviated ",
+      "  LRA [00] WACN [BEE00] SYSID [C7B] NAC [C7F]",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBK",
+      "18:34:03 Sync: +P25p1 WACN: BEE00; SYS: C7B; NAC/CC: C7F; RFSS: 001; Site: 014;  TSBKRate plan: backend 1, request 1536000, programmed 1536000, read back 0 Hz -> nominal 1536000 Hz, 5 passes, half-band out 48000/2^0 Hz, step 0 (L/M 0/0, 0.000 ppm) -> 48000 Hz, forced 0, status 0."
+    ],
+    "ready": {
+      "ready": true,
+      "tuner": "R820T",
+      "synthetic": false
+    },
+    "stats": {
+      "rate": 1536000,
+      "actualHz": 390833909.5992584,
+      "manual": true,
+      "gain": 28,
+      "ppm": 46,
+      "bytesReceived": 3112960,
+      "bytesEnqueued": 3112960,
+      "overflowBytes": 0,
+      "bulkTransfers": 95,
+      "shortTransfers": 0,
+      "transferErrors": 0,
+      "bytesDequeued": 3080192,
+      "counterMissingModulo": 0,
+      "counterDiscontinuities": 0,
+      "counterGapsOmitted": 0,
+      "engineMissingModulo": 0,
+      "engineDiscontinuities": 0,
+      "seconds": 1.0126349999979138,
+      "expectedNominalBytes": 3110815
+    },
+    "recoveryFailures": [
+      {
+        "attempt": 2,
+        "error": "NetworkError: Failed to execute 'reset' on 'USBDevice': Unable to reset the device."
+      }
+    ],
+    "final": {
+      "rate": 1536000,
+      "actualHz": 390833909.5992584,
+      "manual": true,
+      "gain": 28,
+      "ppm": 46,
+      "bytesReceived": 3211264,
+      "bytesEnqueued": 3211264,
+      "overflowBytes": 0,
+      "bulkTransfers": 98,
+      "shortTransfers": 0,
+      "transferErrors": 0,
+      "bytesDequeued": 3211264,
+      "counterMissingModulo": 0,
+      "counterDiscontinuities": 0,
+      "counterGapsOmitted": 0,
+      "engineMissingModulo": 0,
+      "engineDiscontinuities": 0,
+      "seconds": 1.339359999999404,
+      "expectedNominalBytes": 4114514,
+      "counterGaps": []
+    },
+    "closed": true,
+    "closeWarning": "tuner power-down: RadioError.UsbTransferError: setRegBuffer failed block=0x1 reg=120 caused by InvalidStateError: Failed to execute 'controlTransferOut' on 'USBDevice': The device must be opened first.",
+    "error": "NetworkError: Failed to execute 'reset' on 'USBDevice': Unable to reset the device.",
+    "stack": "NetworkError: Failed to execute 'reset' on 'USBDevice': Unable to reset the device."
+  },
+  "error": "Error: NetworkError: Failed to execute 'reset' on 'USBDevice': Unable to reset the device."
+}
