@@ -12,6 +12,7 @@ this summary does not replace upstream per-file notices or resolve the caveats b
 | Codec2 | [1.2.0](https://github.com/drowe67/codec2/tree/06d4c11e699b0351765f10398abb4f663a984f36), [LGPL 2.1](LICENSES/codec2-LGPL-2.1.txt), with additional component notices for FFT, Mozilla and other material documented in [upstream release notices](LICENSES/codec2-NOTICES.txt) and the [varicode notice](LICENSES/LicenseRef-codec2-varicode.txt). DSDWeb links it statically for M17 voice. |
 | libsndfile | [1.2.2](https://github.com/libsndfile/libsndfile/tree/72f6af15e8f85157bd622ed45b979025828b7001), [LGPL-2.1-or-later](LICENSES/libsndfile-LGPL-2.1.txt). The build disables external codecs and MPEG. The pinned source also includes [GSM610](LICENSES/libsndfile-GSM610-COPYRIGHT.txt), [ALAC](LICENSES/libsndfile-ALAC-Apache-2.0.txt), [G.72x](LICENSES/LicenseRef-Sun-G72x.txt) and [other notices](LICENSES/libsndfile-NOTICES.txt). |
 | @jtarrio/webrtlsdr | [WebRTLSDR](https://github.com/jtarrio/webrtlsdr) 3.0.7, [Apache-2.0](LICENSES/Apache-2.0.txt). Used in the `@dsdweb/inputs` RTL-SDR worker and the feasibility spike. |
+| Gorilla WebSocket | [v1.5.3](https://github.com/gorilla/websocket/tree/v1.5.3), [BSD-2-Clause](LICENSES/gorilla-websocket-BSD-2-Clause.txt). WebSocket framing in `dsdweb-bridge`. |
 
 ## Open licensing questions
 
