@@ -115,5 +115,5 @@ export function useReplay() {
     }
   }
 
-  return { start, stop, audio: engine.audio, audioError, visuals, live };
+  return { start, stop, audio: engine.audio, audioError, visuals, live, command: engine.command };
 }

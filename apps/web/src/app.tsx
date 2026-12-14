@@ -6,12 +6,14 @@ import { useReceiver } from './receiver-store';
 import { useReplay } from './replay';
 import { SourcePanel } from './source-panel';
 import { SignalPlots } from './signal-plots';
+import { TrunkingPanel } from './trunking-panel';
 
 export function App() {
-  const { start, stop, audio, audioError, visuals, live } = useReplay();
+  const { start, stop, audio, audioError, visuals, live, command } = useReplay();
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
   const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
+  const radioRunning = live?.kind === 'rtl-sdr' && phase === 'Decoding';
   return (
     <div className="console">
       <header className="masthead">
@@ -34,10 +36,11 @@ export function App() {
         </div>
         <div className="grid min-w-0 content-start gap-4">
           <div className="signal-grid">
-            <ReceiverPanel />
+            <ReceiverPanel command={radioRunning ? command : undefined} />
             <SystemPanel />
           </div>
           {visuals && <SignalPlots reader={visuals} active={busy} />}
+          <TrunkingPanel command={command} radioRunning={radioRunning} />
           <ActivityPanel />
         </div>
       </main>

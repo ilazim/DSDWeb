@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { EngineAudio } from '@dsdweb/engine';
-import type { ApiEventRow } from '@dsdweb/shared';
+import type { ApiCommand, ApiEventRow } from '@dsdweb/shared';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -94,6 +94,27 @@ it('shows per-slot identity and retains the last call after idle telemetry', () 
     expect(slot.getByText(text, { exact: true })).toBeTruthy();
   }
   expect(within(screen.getByRole('article', { name: 'Slot 2 call' })).getByText('TG 100')).toBeTruthy();
+});
+
+it('uses the active talkgroup and slot for trunked call controls', async () => {
+  const command = vi.fn(async () => ({ id: 1, ok: true, status: 'queued' })) as unknown as ApiCommand;
+  render(<ReceiverPanel command={command} />);
+  act(() => {
+    useReceiver.setState({ phase: 'Decoding' });
+    receive({ type: 'status', seq: 1, available: true, protocol: 'P25p1', tunable: true, synctype: 0,
+      trunking: true, trunk_tuned: true, message: null });
+    receive({ type: 'call', seq: 2, slots: [{ slot: 1, state: 2, protocol_label: 'P25p2', kind: 2,
+      tg_id: 100, src_id: 1001 }] });
+  });
+  const card = within(screen.getByRole('article', { name: 'Slot 2 call' }));
+  await userEvent.click(card.getByRole('button', { name: 'Hold' }));
+  await userEvent.click(card.getByRole('button', { name: 'Skip' }));
+  await userEvent.click(card.getByRole('button', { name: 'Lock out' }));
+  expect(command).toHaveBeenNthCalledWith(1, 'tg_hold_set', { value: 100 });
+  expect(command).toHaveBeenNthCalledWith(2, 'skip_slot', { value: 1 });
+  expect(command).toHaveBeenNthCalledWith(3, 'lockout_slot', { value: 1 });
+  act(() => receive({ type: 'call', seq: 3, slots: [] }));
+  expect(card.queryByRole('button', { name: 'Skip' })).toBeNull();
 });
 
 it('uses the current control channel for site identity', () => {
