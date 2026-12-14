@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createEngine, createVisualReader, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
+import type { MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
 import { useEffect, useRef, useState } from 'react';
 import { receive, startReceiver, useReceiver } from './receiver-store';
 
@@ -9,30 +10,51 @@ export function useReplay() {
   const revision = useRef(0);
   const [audioError, setAudioError] = useState('');
   const [visuals, setVisuals] = useState<VisualReader>();
+  const [live, setLive] = useState<MicrophoneInput | RtlSdrInput>();
+  const liveInput = useRef<typeof live>(undefined);
+  const closing = useRef(Promise.resolve());
 
   useEffect(() => {
     const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status'], receive);
     const unstatus = engine.onStatus((status) => {
       if (status === 'running') useReceiver.setState({ phase: 'Decoding' });
     });
+    async function release() {
+      const source = liveInput.current;
+      liveInput.current = undefined;
+      if (source) await source.close();
+    }
     const unexit = engine.onExit(({ code, stopped, error }) => {
-      if (stopped) useReceiver.setState({ phase: 'Stopped' });
-      else if (code === 0) useReceiver.setState({ phase: 'Replay complete' });
-      else useReceiver.setState({ phase: 'Failed', error: error ?? `Decoder exited with code ${code}. Check the recording and decode mode.` });
+      const current = revision.current;
+      const source = liveInput.current;
+      const inputError = source?.kind === 'rtl-sdr' ? source.error : undefined;
+      if (source) useReceiver.setState({ phase: 'Stopping' });
+      closing.current = release().then(() => {
+        if (current !== revision.current) return;
+        setLive(undefined);
+        if (error || inputError || (!stopped && code !== 0)) {
+          useReceiver.setState({ phase: 'Failed', error: error ?? inputError ?? `Decoder exited with code ${code}.` });
+        } else useReceiver.setState({ phase: stopped || source ? 'Stopped' : 'Replay complete' });
+      }).catch((failure: unknown) => {
+        if (current === revision.current) {
+          setLive(undefined);
+          useReceiver.setState({ phase: 'Failed', error: String(failure) });
+        }
+      });
     });
     return () => {
       revision.current++;
       unsubscribe();
       unstatus();
       unexit();
-      void engine.stop();
+      void engine.stop().then(release).catch(() => {});
       engine.audio.detach();
       void context.current?.close();
       context.current = null;
     };
   }, [engine]);
 
-  async function start(read: () => Promise<EngineInput>, mode: VoiceMode) {
+  async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<MicrophoneInput | RtlSdrInput>) {
     const current = ++revision.current;
     startReceiver();
     setAudioError('');
@@ -42,24 +64,35 @@ export function useReplay() {
       return;
     }
     try {
-      // Resume before any file I/O so this runs within the Start button's user gesture.
-      try {
-        const audioContext = context.current ??= new AudioContext();
-        await audioContext.resume();
-        if (current !== revision.current) return;
-        await engine.audio.attach(audioContext);
-      } catch (error) {
-        if (current !== revision.current) return;
-        setAudioError(`Audio unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      async function prepareAudio() {
+        try {
+          const audioContext = context.current ??= new AudioContext();
+          await audioContext.resume();
+          if (current !== revision.current) return;
+          await engine.audio.attach(audioContext);
+        } catch (error) {
+          if (current === revision.current) setAudioError(`Audio unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
-      if (current !== revision.current) return;
-      const input = await read();
+      // Start both gesture-gated operations before awaiting either (USB consumes activation).
+      const audioReady = prepareAudio();
+      const source = connect ? await connect() : undefined;
+      if (current !== revision.current) { await source?.close(); return; }
+      liveInput.current = source;
+      setLive(source);
+      const input = source ?? await read();
+      await audioReady;
       if (current !== revision.current) return;
       const reader = input.kind === 'iq' ? createVisualReader() : undefined;
       setVisuals(reader);
       await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer });
     } catch (error) {
       if (current === revision.current && useReceiver.getState().phase === 'Starting') {
+        const source = liveInput.current;
+        liveInput.current = undefined;
+        setLive(undefined);
+        await source?.close().catch(() => {});
+        if (current !== revision.current) return;
         useReceiver.setState({ phase: 'Failed', error: error instanceof Error ? error.message : String(error) });
       }
     }
@@ -69,8 +102,18 @@ export function useReplay() {
     const current = ++revision.current;
     useReceiver.setState({ phase: 'Stopping' });
     await engine.stop();
-    if (current === revision.current) useReceiver.setState({ phase: 'Stopped' });
+    await closing.current;
+    if (current !== revision.current || useReceiver.getState().phase === 'Failed') return;
+    const source = liveInput.current;
+    liveInput.current = undefined;
+    setLive(undefined);
+    try {
+      await source?.close();
+      if (current === revision.current) useReceiver.setState({ phase: 'Stopped' });
+    } catch (error) {
+      if (current === revision.current) useReceiver.setState({ phase: 'Failed', error: String(error) });
+    }
   }
 
-  return { start, stop, audio: engine.audio, audioError, visuals };
+  return { start, stop, audio: engine.audio, audioError, visuals, live };
 }

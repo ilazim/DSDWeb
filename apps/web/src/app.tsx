@@ -8,7 +8,7 @@ import { SourcePanel } from './source-panel';
 import { SignalPlots } from './signal-plots';
 
 export function App() {
-  const { start, stop, audio, audioError, visuals } = useReplay();
+  const { start, stop, audio, audioError, visuals, live } = useReplay();
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
   const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
@@ -29,7 +29,7 @@ export function App() {
       {error && <p className="notice mt-4" role="alert">{error}</p>}
       <main className="workspace">
         <div className="grid content-start gap-4">
-          <SourcePanel busy={busy} stopping={phase === 'Stopping'} onStart={start} onStop={stop} />
+          <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} live={live} onStart={start} onStop={stop} />
           <AudioPanel audio={audio} error={audioError} />
         </div>
         <div className="grid min-w-0 content-start gap-4">

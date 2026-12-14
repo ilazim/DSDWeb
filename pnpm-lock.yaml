@@ -32,6 +32,9 @@ importers:
       '@dsdweb/engine':
         specifier: workspace:*
         version: link:../../packages/engine
+      '@dsdweb/inputs':
+        specifier: workspace:*
+        version: link:../../packages/inputs
       '@dsdweb/shared':
         specifier: workspace:*
         version: link:../../packages/shared
