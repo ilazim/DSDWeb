@@ -12,6 +12,7 @@ self.onmessage = ({ data }: MessageEvent<RtlWorkerStart | RtlSetting>) => {
   let gain: number | null = null;
   let bias = false;
   let rate = 0;
+  let retuning = false;
   const block = new Uint8Array(32768).fill(128);
   const device = {
     get opened() { return opened; },
@@ -34,7 +35,8 @@ self.onmessage = ({ data }: MessageEvent<RtlWorkerStart | RtlSetting>) => {
     return { tuner: 'R820T', setDigitalAgc: async () => {}, radio: {
       async setCenterFrequency(hz: number) {
         if (pending) throw new Error('Retune before draining bulk reads');
-        if (hz === 390_788_000) { // 390.500 MHz channel plus the decoder's Fs/4 offset.
+        if (hz === 390_738_000) retuning = true;
+        if (retuning && hz === 390_788_000) { // 390.500 MHz channel plus the decoder's Fs/4 offset.
           if (opens === 1) throw Object.assign(new Error('control write failed: error -9'), { code: -9 });
           if (ppm !== 45 || gain !== 27 || rate !== 1_152_000 || !bias) {
             throw new Error(`Reopen did not restore settings: ${JSON.stringify({ ppm, gain, rate, bias })}`);
