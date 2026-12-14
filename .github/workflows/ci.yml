@@ -105,8 +105,8 @@ jobs:
                 const log = await github.rest.actions.downloadJobLogsForWorkflowRun({ owner, repo, job_id });
                 const text = typeof log.data === 'string' ? log.data : Buffer.from(log.data).toString('utf8');
                 const failures = text.split('\n').map(line => line.replace(/^\d{4}-\d\d-\d\dT\S+ /, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''))
-                  .filter(line => /^(?:\s*\d+\) \[|not ok \d+|\s*[x✘]\s+\d+ \[|\s*Error: |\s*> .*tests\/|FAILED:|CMake Error)/.test(line));
-                output.push(...failures.slice(-14));
+                  .filter(line => /^(?:\s*\d+\) \[|\s*Error: |\s*(?:Locator:|Expected:|Received:|Expected number:|Received number:|Timeout:)|\s*>\s+\d+ \||\s+at .*tests\/)/.test(line));
+                output.push(...failures.slice(-65));
               } catch (error) { output.push(`PR #${pr} diagnostics unavailable: HTTP ${error.status ?? 'unknown'}`); }
             }
             const body = output.join('\n').replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch]);
