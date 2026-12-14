@@ -29,8 +29,8 @@ export function TrunkingPanel({ command, radioRunning }: { command: ApiCommand; 
   const statusAvailable = radioRunning && status?.available;
   const enabled = statusAvailable && status.trunking === true;
   const canTune = statusAvailable && status.tunable;
-  const cc = statusAvailable ? status.cc_freq_hz || system?.cc_freq_hz : undefined;
-  const vc = statusAvailable && status.trunk_tuned ? status.vc_freq_hz || system?.vc_freq_hz : undefined;
+  const cc = enabled ? status.cc_freq_hz ?? system?.cc_freq_hz : undefined;
+  const vc = enabled && status.trunk_tuned ? status.vc_freq_hz ?? system?.vc_freq_hz : undefined;
 
   useEffect(() => {
     let cancelled = false;

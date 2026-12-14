@@ -86,6 +86,9 @@ test('app connects RTL-SDR, updates live controls and recovers on retune', async
   await expect(page.getByText(/Applied: Group list imported/)).toBeVisible();
   await trunking.getByRole('button', { name: 'Enable trunking' }).click();
   await expect(trunking.getByRole('button', { name: 'Disable trunking' })).toBeEnabled();
+  const trunkingPath = info.outputPath('trunking.png');
+  await page.screenshot({ path: trunkingPath, fullPage: true });
+  await info.attach('Trunking controls', { path: trunkingPath, contentType: 'image/png' });
   const group = trunking.getByRole('listitem').filter({ hasText: '100 Dispatch' });
   await group.getByRole('button', { name: 'Hold' }).click();
   await expect(trunking.getByText('Hold queued for TG 100.')).toBeVisible();
