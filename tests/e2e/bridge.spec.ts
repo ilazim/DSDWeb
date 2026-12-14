@@ -114,11 +114,17 @@ test('browser decodes bridge PCM and sends a native rigctl retune', async ({ pag
         socket.write(pcm.subarray(offset, offset + 1920));
         await sleep(20);
       }
+      const silence = Buffer.alloc(1920);
+      while (!socket.destroyed) {
+        if (!socket.writableNeedDrain) socket.write(silence);
+        await sleep(20);
+      }
     })();
   });
   let frequency = 390_450_000;
   const rig = await fakeTCP(socket => {
     const lines = createInterface({ input: socket });
+    lines.on('error', () => {});
     lines.on('line', line => {
       if (line.startsWith('F ')) {
         frequency = Number(line.slice(2));
@@ -140,6 +146,8 @@ test('browser decodes bridge PCM and sends a native rigctl retune', async ({ pag
       await page.getByRole('button', { name: 'Tune bridge' }).click();
       await expect.poll(() => frequency).toBe(390_500_000);
       await expect(page.getByRole('button', { name: 'Enable trunking' })).toBeEnabled();
+      await page.getByRole('button', { name: 'Enable trunking' }).click();
+      await expect(page.getByRole('button', { name: 'Disable trunking' })).toBeVisible();
       await page.getByRole('button', { name: 'Stop', exact: true }).click();
       await expect(page.getByRole('status')).toHaveText('Stopped');
     } finally { await bridge.close(); }
