@@ -14,8 +14,10 @@ test('decoder app replays P25 and DMR through the file picker', async ({ page },
     await page.getByLabel('WAV file', { exact: true }).setInputFiles(resolve('build/test-results/wav', `${fixture}.wav`));
     await page.getByLabel('Decode mode').selectOption(mode);
     await page.getByRole('button', { name: 'Start decode' }).click();
-    // Includes starting a fresh wasm worker and processing the whole fixture on CI.
-    await expect(page.getByRole('status')).toHaveText('Replay complete', { timeout: 15_000 });
+    // Startup plus a full WASM decode can exceed the default 5 s assertion budget in CI.
+    const status = page.getByRole('status');
+    await expect(status).toHaveText(/^(Replay complete|Failed)$/, { timeout: 15_000 });
+    await expect(status).toHaveText('Replay complete');
     const call = page.getByRole('article', { name: /Slot \d+ call/ }).filter({ hasText: `TG ${talkgroup}` });
     await expect(call.getByText(`TG ${talkgroup}`, { exact: true })).toBeVisible();
     await expect(call.getByText(String(source), { exact: true })).toBeVisible();

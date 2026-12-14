@@ -18,7 +18,9 @@ test('app connects the fake microphone, decodes and releases the track on Stop',
   await page.getByLabel('Decode mode').selectOption('p25-phase1');
   await page.getByRole('button', { name: 'Connect' }).click();
   await expect(page.getByRole('status')).toHaveText('Decoding');
-  await expect.poll(() => page.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value)).toBeGreaterThan(0);
+  // The browser starts pumping the fake capture independently of the decoder handshake.
+  await expect.poll(() => page.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value),
+    { timeout: 15_000, message: 'fake microphone delivers non-silent audio after startup' }).toBeGreaterThan(0);
   await expect(page.getByRole('article', { name: 'Slot 1 call' }).getByText('TG 1', { exact: true })).toBeVisible();
   await page.getByLabel('Invert polarity').check();
   await page.getByRole('button', { name: 'Stop' }).click();
