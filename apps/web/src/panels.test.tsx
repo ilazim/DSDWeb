@@ -9,6 +9,9 @@ import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
 import { ReceiverPanel, SystemPanel } from './receiver-panel';
 import { receive, startReceiver, useReceiver } from './receiver-store';
+import { QualityPanel } from './quality-panel';
+import { PositionMap } from './position-map';
+import { wavHeader } from './recordings';
 import { SourcePanel } from './source-panel';
 
 afterEach(() => {
@@ -16,6 +19,44 @@ afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
   startReceiver();
+});
+
+it('shows measured quality and distinguishes missing RF readings from zero', () => {
+  render(<QualityPanel />);
+  act(() => {
+    receive({ type: 'metrics', seq: 1, snr_db: 0, auto_ppm_enabled: true, auto_ppm_locked: true, auto_ppm_locked_ppm: 46 });
+    receive({ type: 'quality', seq: 2, valid: true, voice_fec: { valid: true, ok: 7, err: 2, ok_pct: 77.8 } });
+  });
+  expect(screen.getByText('0.0 dB')).toBeTruthy();
+  expect(screen.getByText('Locked · 46 ppm')).toBeTruthy();
+  expect(screen.getByText('7 / 2')).toBeTruthy();
+  act(() => receive({ type: 'metrics', seq: 3, snr_db: null, auto_ppm_enabled: false }));
+  expect(screen.queryByText('0.0 dB')).toBeNull();
+  expect(screen.getByText('Off')).toBeTruthy();
+});
+
+it('moves a known radio marker and leaves the basemap offline by default', () => {
+  render(<PositionMap />);
+  const position = { type: 'position' as const, seq: 1, pos_stream: '1', pos_seq: 1, protocol: 0, flags: 0,
+    lat: 0, lon: 0, source_id: 100, source_text: '', label: 'Test radio', rx_time: 1760000000 };
+  act(() => {
+    receive(position);
+    receive({ ...position, seq: 2, pos_seq: 2, lat: 45, lon: 90 });
+  });
+  const map = screen.getByRole('img', { name: 'Radio position map' });
+  expect(map.querySelectorAll('circle')).toHaveLength(1);
+  expect(map.querySelector('circle')?.getAttribute('cx')).toBe('448.5');
+  expect(map.querySelector('image')).toBeNull();
+  expect(screen.getByText('Test radio · 45.00000, 90.00000')).toBeTruthy();
+});
+
+it('writes a mono signed-16-bit WAV header with the exact PCM frame length', () => {
+  const view = new DataView(wavHeader(8000, 320));
+  expect(view.getUint32(4, true)).toBe(356);
+  expect(view.getUint16(22, true)).toBe(1);
+  expect(view.getUint32(24, true)).toBe(8000);
+  expect(view.getUint16(34, true)).toBe(16);
+  expect(view.getUint32(40, true)).toBe(320);
 });
 
 it('starts from a dropped WAV and offers pinned modes', async () => {

@@ -193,7 +193,7 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
         </label>
         <div className="mt-1 grid grid-cols-[1fr_auto] gap-2">
           <button className="button primary" type="submit" disabled={busy || !ready}>{isLive ? 'Connect' : 'Start decode'}</button>
-          <button className="button" type="button" disabled={!busy || stopping} onClick={onStop}>Stop</button>
+          <button className="button" type="button" data-stop disabled={!busy || stopping} onClick={onStop}>Stop</button>
         </div>
       </form>
     </section>

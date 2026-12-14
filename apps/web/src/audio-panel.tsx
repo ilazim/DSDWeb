@@ -8,7 +8,11 @@ export function AudioPanel({ audio, error }: { audio: EngineAudio; error: string
   const [muted, setMuted] = useState(audio.muted);
   const [stats, setStats] = useState(() => audio.stats);
   useEffect(() => {
-    const timer = window.setInterval(() => setStats(audio.stats), 250);
+    const timer = window.setInterval(() => {
+      setStats(audio.stats);
+      setVolume(audio.volume);
+      setMuted(audio.muted);
+    }, 250);
     return () => window.clearInterval(timer);
   }, [audio]);
 

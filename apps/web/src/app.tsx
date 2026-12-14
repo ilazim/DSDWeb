@@ -7,9 +7,13 @@ import { useReplay } from './replay';
 import { SourcePanel } from './source-panel';
 import { SignalPlots } from './signal-plots';
 import { TrunkingPanel } from './trunking-panel';
+import { QualityPanel } from './quality-panel';
+import { RecordingsPanel } from './recording-panel';
+import { PositionMap } from './position-map';
+import { Shortcuts } from './shortcuts';
 
 export function App() {
-  const { start, stop, audio, audioError, visuals, live, command } = useReplay();
+  const { start, stop, audio, audioError, visuals, live, command, recording, setRecording, recordingsRevision, captureError } = useReplay();
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
   const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
@@ -26,6 +30,7 @@ export function App() {
         <div className="text-right">
           <div className="micro muted">DECODER STATUS</div>
           <p role="status" className="status" data-live={busy} data-warning={phase === 'Failed'}>{phase}</p>
+          <Shortcuts audio={audio} />
         </div>
       </header>
       {error && <p className="notice mt-4" role="alert">{error}</p>}
@@ -33,6 +38,7 @@ export function App() {
         <div className="grid content-start gap-4">
           <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} live={live} onStart={start} onStop={stop} />
           <AudioPanel audio={audio} error={audioError} />
+          <QualityPanel />
         </div>
         <div className="grid min-w-0 content-start gap-4">
           <div className="signal-grid">
@@ -43,6 +49,8 @@ export function App() {
           <TrunkingPanel command={command} radioRunning={radioRunning || (phase === 'Decoding' && live?.kind === 'bridge' && live.tunable)}
             rigctl={live?.kind === 'bridge' && live.options.mode === 'pcm' && live.options.rigctl} />
           <ActivityPanel />
+          <PositionMap />
+          <RecordingsPanel revision={recordingsRevision} recording={recording} setRecording={setRecording} captureError={captureError} />
         </div>
       </main>
       <footer className="flex flex-wrap justify-between gap-2 pb-4 micro muted">
