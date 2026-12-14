@@ -13,15 +13,17 @@ import { SourcePanel } from './source-panel';
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  localStorage.clear();
   startReceiver();
 });
 
 it('starts from a dropped WAV and offers pinned modes', async () => {
+  vi.stubGlobal('crossOriginIsolated', true);
   const start = vi.fn();
   render(<SourcePanel busy={false} stopping={false} onStart={start} onStop={vi.fn()} />);
   const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Start decode' });
   expect(button.disabled).toBe(true);
-  expect(screen.getByRole<HTMLOptionElement>('option', { name: 'RTL-SDR (coming later)' }).disabled).toBe(true);
   expect(screen.getByRole<HTMLOptionElement>('option', { name: 'TETRA (I/Q only)' }).disabled).toBe(true);
   const file = new File([new Uint8Array([1, 2])], 'demo.wav');
   fireEvent.drop(screen.getByText('Choose WAV file'), { dataTransfer: { files: [file] } });
@@ -33,6 +35,7 @@ it('starts from a dropped WAV and offers pinned modes', async () => {
 });
 
 it('requires both I/Q files and allows TETRA for I/Q', async () => {
+  vi.stubGlobal('crossOriginIsolated', true);
   const start = vi.fn();
   render(<SourcePanel busy={false} stopping={false} onStart={start} onStop={vi.fn()} />);
   const user = userEvent.setup();
@@ -47,6 +50,34 @@ it('requires both I/Q files and allows TETRA for I/Q', async () => {
   const [read, mode] = start.mock.calls[0];
   expect(mode).toBe('tetra');
   expect(await read()).toEqual({ kind: 'iq', data: new Uint8Array([4]), sidecar });
+});
+
+it('reports missing input capabilities and disables connecting without WebUSB', async () => {
+  vi.stubGlobal('crossOriginIsolated', false);
+  render(<SourcePanel busy={false} stopping={false} onStart={vi.fn()} onStop={vi.fn()} />);
+  expect(screen.getByText(/Unsupported browser/)).toBeTruthy();
+  expect(screen.getByText(/WebUSB unavailable/)).toBeTruthy();
+  expect(screen.getByText(/Cross-origin isolation is required/)).toBeTruthy();
+  await userEvent.selectOptions(screen.getByLabelText('Input source'), 'rtl-sdr');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Connect' }).disabled).toBe(true);
+});
+
+it('restores radio settings, including Auto gain, across mounts', async () => {
+  vi.stubGlobal('crossOriginIsolated', true);
+  const props = { busy: false, stopping: false, onStart: vi.fn(), onStop: vi.fn() };
+  const first = render(<SourcePanel {...props} />);
+  await userEvent.selectOptions(screen.getByLabelText('Input source'), 'rtl-sdr');
+  expect(screen.getByLabelText<HTMLInputElement>('PPM').value).toBe('46');
+  expect(screen.getByLabelText<HTMLSelectElement>('Gain').value).toBe('28');
+  await userEvent.selectOptions(screen.getByLabelText('Gain'), 'auto');
+  const frequency = screen.getByLabelText('Frequency (MHz)');
+  fireEvent.change(frequency, { target: { value: '391.125' } });
+  fireEvent.blur(frequency);
+  first.unmount();
+  render(<SourcePanel {...props} />);
+  await userEvent.selectOptions(screen.getByLabelText('Input source'), 'rtl-sdr');
+  expect(screen.getByLabelText<HTMLInputElement>('Frequency (MHz)').value).toBe('391.125');
+  expect(screen.getByLabelText<HTMLSelectElement>('Gain').value).toBe('auto');
 });
 
 it('shows per-slot identity and retains the last call after idle telemetry', () => {
