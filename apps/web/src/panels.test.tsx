@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
 import { ReceiverPanel, SystemPanel } from './receiver-panel';
-import { receive, startReceiver } from './receiver-store';
+import { receive, startReceiver, useReceiver } from './receiver-store';
 import { SourcePanel } from './source-panel';
 
 afterEach(() => {
@@ -72,6 +72,28 @@ it('uses the current control channel for site identity', () => {
   expect(screen.getByText('RFSS 1 · Site 7')).toBeTruthy();
   expect(screen.getByText('0x293')).toBeTruthy();
   expect(screen.getByText('851.03750 MHz')).toBeTruthy();
+});
+
+it('hides clipping during replay and retains validated P25 state at EOF', () => {
+  render(<SystemPanel />);
+  act(() => {
+    useReceiver.setState({ phase: 'Decoding' });
+    receive({ type: 'call', seq: 1, slots: [{ slot: 0, state: 2, protocol_label: 'P25p1', tg_id: 1, src_id: 1,
+      receive_kind: 3, receive_known: true, receive_value: 659 }] });
+    receive({ type: 'system', seq: 2, protocol: 'P25p1', synctype: 0 });
+    receive({ type: 'status', seq: 3, synctype: 0, available: true, protocol: 'P25p1', tunable: false,
+      message: { text: 'Input Level CLIP 14.3%: lower source/input volume', expires: 1760000000 } });
+  });
+  expect(screen.queryByText(/Input Level CLIP/)).toBeNull();
+  act(() => {
+    receive({ type: 'system', seq: 4, synctype: -1 });
+    receive({ type: 'status', seq: 5, synctype: -1, available: false, message: null });
+    useReceiver.setState({ phase: 'Replay complete' });
+  });
+  for (const text of ['P25p1', '0x293', '+P25p1', 'Last known · Ended']) expect(screen.getByText(text)).toBeTruthy();
+  expect(screen.queryByText('Searching')).toBeNull();
+  act(startReceiver);
+  expect(screen.queryByText('0x293')).toBeNull();
 });
 
 it('updates the same event row and filters by category', async () => {

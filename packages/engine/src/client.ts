@@ -11,6 +11,8 @@ export interface StartOptions {
   input: EngineInput;
   mode: VoiceMode;
   replayRate?: 'fast' | 'realtime';
+  /** I/Q visual snapshot buffer from createVisualReader(). */
+  visualBuffer?: SharedArrayBuffer;
   /** Run API queries after welcome/initial subscribe, before the first sample is decoded. */
   beforeDecode?: (command: ApiCommand) => void | Promise<void>;
   /** Optional unmodified stdout PCM tap, independent of playback gain and ring drops. */

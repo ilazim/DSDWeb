@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { CallSlot } from '@dsdweb/shared';
 import { useReceiver } from './receiver-store';
+import { syncLabel } from './sync-label';
 
 function CallCard({ call, decoding }: { call: CallSlot; decoding: boolean }) {
   const active = decoding && call.state === 2;
@@ -43,25 +44,37 @@ export function ReceiverPanel() {
 export function SystemPanel() {
   const system = useReceiver((state) => state.system);
   const status = useReceiver((state) => state.status);
-  const protocol = system?.protocol || (status?.available && status.protocol) || '—';
+  const phase = useReceiver((state) => state.phase);
+  const lastSync = useReceiver((state) => state.lastSync);
+  const nac = useReceiver((state) => state.nac);
+  const callProtocol = useReceiver((state) => state.calls.find((call) => call.protocol_label)?.protocol_label);
+  const protocol = system?.protocol || callProtocol || (status?.available && status.protocol) || '—';
   const current = system?.p25_neighbors?.find((neighbor) => neighbor.current_cc);
   const lastSite = useReceiver((state) => state.events.find((row) => row.site_text)?.site_text);
   const frequency = system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz;
-  const sync = status?.synctype ?? system?.synctype;
+  const ended = phase === 'Replay complete' || phase === 'Stopped' || phase === 'Failed';
+  const sync = ended ? lastSync : status?.synctype ?? system?.synctype;
+  // The decoder's PCM/RF level advisories describe input gain. This console runs file replays.
+  const notice = status?.message?.text;
+  const showNotice = !ended && notice && !/^(?:Input|RF) Level CLIP\b/i.test(notice);
   return (
     <section className="panel" aria-labelledby="system-title">
       <div className="section-index">03 / SIGNAL</div>
-      <h2 id="system-title">System &amp; site</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="system-title">System &amp; site</h2>
+        {ended && (lastSync !== undefined || protocol !== '—') && <span className="pill">Last known · Ended</span>}
+      </div>
       <dl className="readout mt-4">
         <div><dt>Protocol</dt><dd>{protocol}</dd></div>
+        {protocol.startsWith('P25') && nac !== undefined && <div><dt>NAC</dt><dd>0x{nac.toString(16).toUpperCase().padStart(3, '0')}</dd></div>}
         <div><dt>Site</dt><dd>{current ? `RFSS ${current.rfss} · Site ${current.site}` : '—'}</dd></div>
         <div><dt>System ID</dt><dd>{current ? `0x${current.sysid.toString(16).toUpperCase()}` : '—'}</dd></div>
         {current?.wacn != null && <div><dt>WACN</dt><dd>{current.wacn.toString(16).toUpperCase()}</dd></div>}
         <div><dt>Frequency</dt><dd>{frequency ? `${(frequency / 1e6).toFixed(5)} MHz` : '—'}</dd></div>
-        <div><dt>Sync</dt><dd>{sync === undefined ? '—' : sync < 0 ? 'Searching' : `Type ${sync}`}</dd></div>
+        <div><dt>Sync</dt><dd>{syncLabel(sync)}</dd></div>
       </dl>
       {!current && lastSite && <p className="muted mt-3 text-xs wrap-anywhere">Last event: {lastSite}</p>}
-      {status?.message?.text && <p className="muted mt-3 text-sm wrap-anywhere">{status.message.text}</p>}
+      {showNotice && <p className="muted mt-3 text-sm wrap-anywhere">{notice}</p>}
     </section>
   );
 }

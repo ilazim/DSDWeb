@@ -18,7 +18,13 @@ test('decoder app replays P25 and DMR through the file picker', async ({ page },
     const call = page.getByRole('article', { name: /Slot \d+ call/ }).filter({ hasText: `TG ${talkgroup}` });
     await expect(call.getByText(`TG ${talkgroup}`, { exact: true })).toBeVisible();
     await expect(call.getByText(String(source), { exact: true })).toBeVisible();
+    const system = page.getByRole('region', { name: 'System & site' });
+    await expect(system.getByText('Last known · Ended')).toBeVisible();
+    await expect(system.getByText('Searching', { exact: true })).toHaveCount(0);
+    await expect(system.getByText(/(?:Input|RF) Level CLIP/i)).toHaveCount(0);
     if (mode === 'p25-phase1') {
+      await expect(system.getByText('0x293', { exact: true })).toBeVisible();
+      await expect(system.getByText('+P25p1', { exact: true })).toBeVisible();
       const path = testInfo.outputPath('p25-receiver.png');
       await page.screenshot({ path });
       await testInfo.attach('P25 receiver', { path, contentType: 'image/png' });
@@ -26,4 +32,35 @@ test('decoder app replays P25 and DMR through the file picker', async ({ page },
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
     }
   }
+});
+
+test('I/Q replay draws DSP frames on all four canvases', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  await page.goto(String(testInfo.config.metadata.previewURL));
+  const plots = page.getByRole('region', { name: 'Signal plots' });
+  await expect(plots).toHaveCount(0);
+  await page.getByLabel('Input source').selectOption('iq');
+  const fixture = resolve('third_party/dsd-neo/tests/fixtures/iq/p25p1_c4fm_vc');
+  await page.getByLabel('I/Q sidecar').setInputFiles(`${fixture}.iq.json`);
+  await page.getByLabel('I/Q data').setInputFiles(`${fixture}.iq`);
+  await page.getByLabel('Decode mode').selectOption('p25-phase1');
+  await page.getByRole('button', { name: 'Start decode' }).click();
+  await expect(page.getByRole('status')).toHaveText('Decoding');
+  for (const name of ['Spectrum', 'Waterfall', 'Constellation', 'Eye diagram']) {
+    const canvas = plots.getByRole('img', { name, exact: true });
+    // Ignore axes/grid: real traces contain green well above the grid's intensity.
+    // For the waterfall, skip the newest row to check that history accumulated.
+    await expect.poll(() => canvas.evaluate((node, plotName) => {
+      const canvas = node as HTMLCanvasElement;
+      const top = plotName === 'Waterfall' ? 1 : 0;
+      const height = plotName === 'Constellation' || plotName === 'Eye diagram' ? canvas.height / 2 - 3 : canvas.height - top;
+      const pixels = canvas.getContext('2d')!.getImageData(0, top, canvas.width, height).data;
+      return pixels.some((value, i) => i % 4 === 1 && value > 82);
+    }, name)).toBe(true);
+  }
+  await expect(page.getByRole('status')).toHaveText('Replay complete');
+  await expect(plots.getByText('Last frame')).toBeVisible();
+  const path = testInfo.outputPath('iq-signal-plots.png');
+  await page.screenshot({ path, fullPage: true });
+  await testInfo.attach('I/Q signal plots', { path, contentType: 'image/png' });
 });

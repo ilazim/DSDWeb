@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createEngine, type EngineInput, type VoiceMode } from '@dsdweb/engine';
+import { createEngine, createVisualReader, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
 import { useEffect, useRef, useState } from 'react';
 import { receive, startReceiver, useReceiver } from './receiver-store';
 
@@ -8,6 +8,7 @@ export function useReplay() {
   const context = useRef<AudioContext>(null);
   const revision = useRef(0);
   const [audioError, setAudioError] = useState('');
+  const [visuals, setVisuals] = useState<VisualReader>();
 
   useEffect(() => {
     const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status'], receive);
@@ -35,6 +36,7 @@ export function useReplay() {
     const current = ++revision.current;
     startReceiver();
     setAudioError('');
+    setVisuals(undefined);
     if (!globalThis.crossOriginIsolated) {
       useReceiver.setState({ phase: 'Failed', error: 'The decoder needs cross-origin isolation (COOP and COEP headers).' });
       return;
@@ -53,7 +55,9 @@ export function useReplay() {
       if (current !== revision.current) return;
       const input = await read();
       if (current !== revision.current) return;
-      await engine.start({ input, mode, replayRate: 'realtime' });
+      const reader = input.kind === 'iq' ? createVisualReader() : undefined;
+      setVisuals(reader);
+      await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer });
     } catch (error) {
       if (current === revision.current && useReceiver.getState().phase === 'Starting') {
         useReceiver.setState({ phase: 'Failed', error: error instanceof Error ? error.message : String(error) });
@@ -68,5 +72,5 @@ export function useReplay() {
     if (current === revision.current) useReceiver.setState({ phase: 'Stopped' });
   }
 
-  return { start, stop, audio: engine.audio, audioError };
+  return { start, stop, audio: engine.audio, audioError, visuals };
 }

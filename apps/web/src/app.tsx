@@ -5,9 +5,10 @@ import { ReceiverPanel, SystemPanel } from './receiver-panel';
 import { useReceiver } from './receiver-store';
 import { useReplay } from './replay';
 import { SourcePanel } from './source-panel';
+import { SignalPlots } from './signal-plots';
 
 export function App() {
-  const { start, stop, audio, audioError } = useReplay();
+  const { start, stop, audio, audioError, visuals } = useReplay();
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
   const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
@@ -36,6 +37,7 @@ export function App() {
             <ReceiverPanel />
             <SystemPanel />
           </div>
+          {visuals && <SignalPlots reader={visuals} active={busy} />}
           <ActivityPanel />
         </div>
       </main>

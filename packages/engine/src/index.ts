@@ -5,6 +5,7 @@ export { voiceModes, type VoiceMode } from './voice-modes';
 export { createEngine } from './client';
 export type { EngineClient, EngineClientOptions, EngineExit, StartOptions, EngineInput } from './client';
 export type { EngineAudio, EngineAudioStats } from './audio';
+export { createVisualReader, type VisualReader, type VisualFrame } from './visuals';
 
 export function wavDecodeArgs(mode: VoiceMode, input: string): string[] {
   return ['--frontend', 'none', voiceModes[mode].flag, '-o', '-', '-i', input];
@@ -21,6 +22,7 @@ export interface EngineOptions {
   apiRead?: (target: Uint8Array) => number;
   apiWrite?: (source: Uint8Array) => void;
   apiReady?: () => boolean;
+  visualWrite?: (spectrum: Float32Array, rate: number, constellation: Float32Array, eye: Float32Array, sps: number) => void;
 }
 
 export interface Engine {
@@ -28,6 +30,7 @@ export interface Engine {
   HEAPU8: Uint8Array;
   _dsd_web_pcm_ring(): number;
   _dsd_rtl_web_ring(): number;
+  _dsdweb_capture_visuals?: () => void;
   FS: {
     mkdir(path: string): void;
     chdir(path: string): void;

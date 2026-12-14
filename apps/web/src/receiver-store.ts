@@ -11,13 +11,16 @@ interface Receiver {
   calls: CallSlot[];
   system?: ApiTelemetry<'system'>;
   status?: ApiTelemetry<'status'>;
+  lastSync?: number;
+  nac?: number;
   events: ApiEventRow[];
 }
 
 export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [] }));
 
 export function startReceiver() {
-  useReceiver.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined });
+  useReceiver.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
+    lastSync: undefined, nac: undefined });
 }
 
 export function receive(message: ReceiverMessage) {
@@ -32,22 +35,28 @@ export function receive(message: ReceiverMessage) {
           if (previous && call.state === 3 && !call.tg_id && !call.src_id && !call.tg_text && !call.src_text) continue;
           slots.set(call.slot, call);
         }
-        return { calls: [...slots.values()].sort((left, right) => left.slot - right.slot) };
+        const nac = message.slots.find((call) => call.receive_kind === 3 && call.receive_known)?.receive_value;
+        return { calls: [...slots.values()].sort((left, right) => left.slot - right.slot),
+          ...(nac !== undefined && { nac }) };
       });
       break;
     case 'system':
-      useReceiver.setState(({ system }) => ({ system: {
-        ...message,
-        protocol: message.protocol || system?.protocol,
-      } }));
+      useReceiver.setState(({ system, lastSync }) => ({
+        // EOF emits a no-carrier snapshot; keep the last reception's system information.
+        system: message.synctype < 0 && system?.synctype !== undefined && system.synctype >= 0 ? system : message,
+        lastSync: message.synctype >= 0 ? message.synctype : lastSync,
+      }));
       break;
     case 'status':
-      useReceiver.setState({ status: message });
+      useReceiver.setState(({ lastSync }) => ({ status: message, lastSync: message.synctype >= 0 ? message.synctype : lastSync }));
       break;
     case 'event':
       useReceiver.setState(({ events }) => {
         const index = events.findIndex((row) => eventKey(row) === eventKey(message.row));
-        if (index === -1) return { events: [message.row, ...events].slice(0, 500) };
+        if (index === -1) {
+          const nac = message.row.access_code_kind === 2 ? message.row.access_code : undefined;
+          return { events: [message.row, ...events].slice(0, 500), ...(nac !== undefined && { nac }) };
+        }
         const updated = [...events];
         updated[index] = message.row;
         return { events: updated };

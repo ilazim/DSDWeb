@@ -2,6 +2,7 @@
 import { loadEngine, wavDecodeArgs } from './index';
 import type { FromWorker, ToWorker } from './worker-messages';
 import { channelsFor, pcmHeader, writePcm } from './pcm-ring';
+import { createVisualWriter } from './visuals';
 
 const worker = self as unknown as {
   postMessage(message: FromWorker, transfer?: Transferable[]): void;
@@ -14,10 +15,12 @@ let inboundBytes = 0;
 let canDecode = false;
 let finished = false;
 let inputReady: (() => void) | undefined;
+let visualTimer: ReturnType<typeof setInterval> | undefined;
 
 function finish(message: Extract<FromWorker, { type: 'exit' | 'error' }>) {
   if (finished) return;
   finished = true;
+  clearInterval(visualTimer);
   worker.postMessage(message);
 }
 
@@ -32,7 +35,7 @@ function read(target: Uint8Array): number {
   return count;
 }
 
-async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm }: Extract<ToWorker, { type: 'start' }>) {
+async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, visualBuffer }: Extract<ToWorker, { type: 'start' }>) {
   const frameBytes = channelsFor(mode) * 2;
   const buffer = new Uint8Array(160 * frameBytes); // Batch the MEMFS stdout callback into 20 ms blocks.
   let used = 0;
@@ -49,6 +52,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm }
     used -= wholeBytes;
   }
 
+  const visualWrite = input.kind === 'iq' && visualBuffer ? createVisualWriter(visualBuffer) : undefined;
   const engine = await loadEngine(moduleUrl, {
     noExitRuntime: false,
     print: (text) => worker.postMessage({ type: 'log', text }),
@@ -70,6 +74,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm }
       if (text) worker.postMessage({ type: 'ndjson', text });
     },
     apiReady: () => canDecode,
+    visualWrite,
   });
   engine.FS.mkdir('/work');
   engine.FS.chdir('/work');
@@ -100,6 +105,11 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm }
     }
   }
   try {
+    if (visualWrite && engine._dsdweb_capture_visuals) {
+      visualTimer = setInterval(() => {
+        if (canDecode) engine._dsdweb_capture_visuals?.();
+      }, 1000 / 30);
+    }
     engine.callMain([...args, '--api', '1']); // Enables the private worker session; no port is bound.
   } catch (error) {
     if (!(error instanceof Object && 'name' in error && error.name === 'ExitStatus')) throw error;

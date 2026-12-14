@@ -1,0 +1,57 @@
+From 4f7333666c8fe84664df46a13da244b75dd66cb7 Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:29:42 +0600
+Subject: [PATCH 5/5] wasm: expose the DSP visual snapshots to the browser
+ worker
+
+---
+ apps/dsd-cli/frontend.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/apps/dsd-cli/frontend.c b/apps/dsd-cli/frontend.c
+index ccc1da3d..8a6a435e 100644
+--- a/apps/dsd-cli/frontend.c
++++ b/apps/dsd-cli/frontend.c
+@@ -25,6 +25,7 @@
+ #include <dsd-neo/runtime/telemetry.h>
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten.h>
++#include <dsd-neo/app_control/frontend.h>
+ #include <dsd-neo/platform/timing.h>
+ #include <dsd-neo/runtime/decode_clock.h>
+ #endif
+@@ -73,6 +74,34 @@ api_take_config(dsd_opts* opts, dsd_api_config* cfg) {
+ }
+ 
+ #ifdef __EMSCRIPTEN__
++/* Called by the browser's module worker, not the decoder pthread. The getters copy published DSP
++ * snapshots, using the same synchronization as the terminal frontend. JS consumes the views synchronously. */
++EMSCRIPTEN_KEEPALIVE void
++dsdweb_capture_visuals(void) {
++    /* The view rings copy oldest-first, even when max is smaller than the ring. Read the full
++     * terminal windows and forward only the newest tail to the browser. */
++    float spectrum[1024];
++    float constellation[2 * 8192];
++    float eye[16384];
++    int rate = 0;
++    int sps = 0;
++    const int bins = dsd_app_frontend_spectrum_get(spectrum, 1024, &rate);
++    if (bins == 0) {
++        return;
++    }
++    const int points = dsd_app_frontend_constellation_get(constellation, 8192);
++    const int samples = dsd_app_frontend_eye_get(eye, 16384, &sps);
++    const int kept_points = points < 512 ? points : 512;
++    const int kept_samples = samples < 2048 ? samples : 2048;
++    EM_ASM({
++        Module['visualWrite'](
++            HEAPF32.subarray($0 >> 2, ($0 >> 2) + $1), $2,
++            HEAPF32.subarray($3 >> 2, ($3 >> 2) + $4),
++            HEAPF32.subarray($5 >> 2, ($5 >> 2) + $6), $7);
++    }, spectrum, bins, rate, constellation + 2 * (points - kept_points), kept_points * 2,
++       eye + (samples - kept_samples), kept_samples, sps);
++}
++
+ static int
+ api_wait_for_worker(void) {
+     const uint64_t deadline = dsd_realtime_mono_ms() + 30000U;
