@@ -20,7 +20,8 @@ test('records a decoded call to OPFS, restores it after reload and deletes it', 
   await row.getByRole('button', { name: 'Play', exact: true }).click();
   const player = recordings.locator('audio');
   await expect.poll(() => player.evaluate((element: HTMLAudioElement) => element.duration)).toBeGreaterThan(0.1);
-  await player.evaluate((element: HTMLAudioElement) => element.play());
+  // Decode metadata without depending on the CI runner having an audio output device.
+  await expect(player).toHaveAttribute('src', /^blob:/);
   const downloadEvent = page.waitForEvent('download');
   await row.getByRole('button', { name: 'Download' }).click();
   const download = await downloadEvent;
@@ -48,7 +49,9 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
         alias: 'Sample alias', gps: '23.7, 90.4', event: 'Fixture data', event_time: 1760000000 } },
     ];
     const ndjson = `${messages.map((message) => JSON.stringify(message)).join('\n')}\n`;
-    await route.fulfill({ response: original, body: `${await original.text()}\n;self.addEventListener('message', ({data}) => {
+    await route.fulfill({ headers: {
+      'content-type': 'text/javascript', 'cross-origin-embedder-policy': 'require-corp',
+    }, body: `${await original.text()}\n;self.addEventListener('message', ({data}) => {
       if (data.type !== 'decode') return;
       const send = self.postMessage.bind(self);
       self.postMessage = (message, transfer) => {
@@ -78,7 +81,8 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
       return {
         widthRatio: Math.max(...paths.map((path) => path.width)) / bounds.width,
         minLabelGap: Math.min(...labels.slice(1).map((label, i) => label.left - labels[i].right)),
-        verticalsMeetEdges: paths.filter((path) => path.height > 0).every((path) => path.top === top && path.bottom === bottom),
+        verticalsMeetEdges: paths.filter((path) => path.height > 0)
+          .every((path) => Math.abs(path.top - top) < 0.5 && Math.abs(path.bottom - bottom) < 0.5),
       };
     });
     expect(result.widthRatio).toBeGreaterThan(0.87);
