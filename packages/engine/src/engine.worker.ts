@@ -13,6 +13,7 @@ const inbound: Uint8Array[] = [];
 let inboundBytes = 0;
 let canDecode = false;
 let finished = false;
+let inputReady: (() => void) | undefined;
 
 function finish(message: Extract<FromWorker, { type: 'exit' | 'error' }>) {
   if (finished) return;
@@ -72,11 +73,10 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm }
   });
   engine.FS.mkdir('/work');
   engine.FS.chdir('/work');
-  const wav = input.kind === 'wav';
   const args = wavDecodeArgs(mode, '/work/input.wav');
-  if (wav) {
+  if (input.kind === 'wav') {
     engine.FS.writeFile('/work/input.wav', input.data);
-  } else {
+  } else if (input.kind === 'iq') {
     const sidecar = JSON.parse(input.sidecar);
     // Use a fixed MEMFS filename; a host path in the original sidecar is not accessible here.
     const dataFile = typeof sidecar.data_file === 'string' && /\.wav$/i.test(sidecar.data_file) ? 'input.wav' : 'input.iq';
@@ -84,6 +84,20 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm }
     engine.FS.writeFile(`/work/${dataFile}`, input.data);
     engine.FS.writeFile('/work/input.iq.json', encoder.encode(JSON.stringify(sidecar)));
     args.splice(-2, 2, '--iq-replay', '/work/input.iq.json', '--iq-replay-rate', replayRate ?? 'fast');
+  } else {
+    const memory = engine.HEAPU8.buffer;
+    if (!(memory instanceof SharedArrayBuffer)) throw new Error('Live inputs need shared wasm memory');
+    const pointer = input.kind === 'microphone' ? engine._dsd_web_pcm_ring() : engine._dsd_rtl_web_ring();
+    await new Promise<void>(resolve => {
+      inputReady = resolve;
+      worker.postMessage({ type: 'input-ring', memory, pointer });
+    });
+    if (input.kind === 'microphone') {
+      args.splice(-2, 2, '-i', '-', '-s', '48000');
+    } else {
+      const { frequencyHz, gainDb, ppm, biasTee } = input.settings;
+      args.splice(-2, 2, '-i', `rtltcp:webusb:12340:${frequencyHz}:${gainDb ?? 0}:${ppm}:48:0:2:bias=${biasTee ? 'on' : 'off'}`);
+    }
   }
   try {
     engine.callMain([...args, '--api', '1']); // Enables the private worker session; no port is bound.
@@ -100,6 +114,10 @@ worker.onmessage = ({ data }) => {
       break;
     case 'decode':
       canDecode = true;
+      break;
+    case 'input-ready':
+      inputReady?.();
+      inputReady = undefined;
       break;
     case 'ndjson': {
       const bytes = encoder.encode(data.text);

@@ -11,7 +11,7 @@ this summary does not replace upstream per-file notices or resolve the caveats b
 | TETRA_crypto | Copyright 2023 Midnight Blue. dsd-neo downloads the [pinned TEA1/2/3 sources](https://github.com/MidnightBlueLabs/TETRA_crypto/tree/defed030f6155ac70ff5d8bea97b348cb92ee1f6), [Apache-2.0](LICENSES/TETRA_crypto-LICENSE.txt). The TA61/HURDLE port is in dsd-neo and retains the upstream notice. |
 | Codec2 | [1.2.0](https://github.com/drowe67/codec2/tree/06d4c11e699b0351765f10398abb4f663a984f36), [LGPL 2.1](LICENSES/codec2-LGPL-2.1.txt), with additional component notices for FFT, Mozilla and other material documented in [upstream release notices](LICENSES/codec2-NOTICES.txt) and the [varicode notice](LICENSES/LicenseRef-codec2-varicode.txt). DSDWeb links it statically for M17 voice. |
 | libsndfile | [1.2.2](https://github.com/libsndfile/libsndfile/tree/72f6af15e8f85157bd622ed45b979025828b7001), [LGPL-2.1-or-later](LICENSES/libsndfile-LGPL-2.1.txt). The build disables external codecs and MPEG. The pinned source also includes [GSM610](LICENSES/libsndfile-GSM610-COPYRIGHT.txt), [ALAC](LICENSES/libsndfile-ALAC-Apache-2.0.txt), [G.72x](LICENSES/LicenseRef-Sun-G72x.txt) and [other notices](LICENSES/libsndfile-NOTICES.txt). |
-| @jtarrio/webrtlsdr | [WebRTLSDR](https://github.com/jtarrio/webrtlsdr) by Jorge Tarrío, [Apache-2.0](LICENSES/Apache-2.0.txt). Used by the RTL-SDR feasibility work; not linked into the engine or loaded by the React skeleton. |
+| @jtarrio/webrtlsdr | [WebRTLSDR](https://github.com/jtarrio/webrtlsdr) 3.0.7, [Apache-2.0](LICENSES/Apache-2.0.txt). Used in the `@dsdweb/inputs` RTL-SDR worker and the feasibility spike. |
 
 ## Open licensing questions
 

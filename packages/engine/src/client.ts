@@ -119,6 +119,10 @@ export function createEngine(options: EngineClientOptions): EngineClient {
     let moduleUrl: string;
     let audioRing: PcmRing | undefined;
     const pcmFormat = { sampleRate: pcmRate, channels: channelsFor(startOptions.mode) };
+    const input = startOptions.input;
+    const liveInput = input.kind === 'microphone' || input.kind === 'rtl-sdr' ? input : undefined;
+    const workerInput = input.kind === 'microphone' ? { kind: input.kind }
+      : input.kind === 'rtl-sdr' ? { kind: input.kind, settings: { ...input.settings } } : input;
     try {
       moduleUrl = new URL(options.moduleUrl, globalThis.location?.href).href;
       worker = options.workerFactory?.() ?? new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
@@ -146,6 +150,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
           active = undefined;
           clearTimeout(startupTimer);
           worker.terminate();
+          if (inputAttached) liveInput?.detach();
           if (audioRing) Atomics.store(audioRing.header, pcmHeader.ended, 1);
           const error = new Error(exit.error ?? (exit.stopped ? 'Engine stopped' : `Engine exited (${exit.code})`));
           for (const request of requests.values()) {
@@ -181,7 +186,20 @@ export function createEngine(options: EngineClientOptions): EngineClient {
       };
       const fail = (error: unknown) => session.finish({ code: null, stopped: session.stopping, error: String(error) });
       const startupTimer = setTimeout(() => fail('Engine startup timed out'), startupTimeout);
+      let inputAttached = false;
       active = session;
+
+      async function attachInput(ring: Extract<FromWorker, { type: 'input-ring' }>) {
+        if (!liveInput || inputAttached) throw new Error('Unexpected live input ring');
+        inputAttached = true;
+        const { memory, pointer } = ring;
+        if (liveInput.kind === 'microphone') await liveInput.attach({ memory, pointer });
+        else await liveInput.attach({ memory, pointer }, async (name, value) => {
+          const response = await session.request(name, { value });
+          if (!response.ok) throw new Error(response.error.message);
+        });
+        if (active === session) worker.postMessage({ type: 'input-ready' });
+      }
 
       async function begin(welcome: ApiWelcome) {
         session.welcome = welcome;
@@ -240,6 +258,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
         if (active !== session) return;
         try {
           switch (data.type) {
+            case 'input-ring': void attachInput(data).catch(fail); break;
             case 'ndjson': receive(data.text); break;
             case 'log': log.emit(data.text); break;
             case 'pcm':
@@ -257,7 +276,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
       status.emit('starting');
       if (active === session) {
         try {
-          worker.postMessage({ type: 'start', moduleUrl, ...startOptions, audioRing, capturePcm: Boolean(onPcm) });
+          worker.postMessage({ type: 'start', moduleUrl, ...startOptions, input: workerInput, audioRing, capturePcm: Boolean(onPcm) });
         } catch (error) { fail(error); }
       }
     });

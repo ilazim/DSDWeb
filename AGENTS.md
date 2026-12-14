@@ -24,6 +24,21 @@ before starting. Set `engine.audio.volume` or `.muted`, and read `.stats` for un
 overruns and drain state. Use I/Q `replayRate: 'realtime'` for paced playback, or pass
 `onPcm` to capture raw decoder PCM. See [audio format and buffering](packages/engine/AUDIO.md).
 
+## Live inputs
+
+Use `detectInputCapabilities()` from `@dsdweb/inputs` to show browser, microphone,
+WebUSB and isolation support. From a user gesture, open `await openMicrophone(deviceId)`
+or `await RtlSdrInput.connect(settings)`; pass the source directly as `engine.start({ input, mode })`.
+Stop the engine and `await input.close()` when done. Close the microphone to release its
+media track. The microphone exposes `.level` (peak, clipping, dropped samples) and `.inverted`.
+
+`RtlSdrInput.getDevices()` lists already-granted devices. Use `setFrequency`, `setGain`
+(`null` for automatic), `setPpm`, and `setBiasTee` on a running receiver. Frequency
+uses the decoder's retune command; gain, PPM and bias tee are applied by the USB worker.
+`.status` reports the requested and tuner-reported center frequencies (including the decoder's
+offset), sample rate, bytes read/dropped, and reopen count. Set sample rate before start. The USB worker drains bulk reads before
+retunes and reopens the same dongle on a retryable control-write failure.
+
 The worker uses the native API's NDJSON protocol over `postMessage` and a private,
 socket-free session; see [the transport notes](packages/engine/API-TRANSPORT.md).
 Use `command('list_commands')` for discovery. To type another command, add its params

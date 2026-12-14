@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import type { InputRing } from '@dsdweb/shared';
+import { createBulkReader, describeUsbError, openRadio, retryableControlError, sleep } from './rtl-device';
+import { rtlTransport } from './rtl-transport';
+
+export interface RtlStatus {
+  requestedFrequencyHz: number;
+  frequencyHz: number;
+  sampleRate: number;
+  bytesRead: number;
+  droppedBytes: number;
+  recoveries: number;
+}
+
+export type RtlMessage = { type: 'ready' } | { type: 'closed' }
+  | { type: 'applied'; id: number; error?: string }
+  | { type: 'status'; status: RtlStatus } | { type: 'error'; message: string };
+
+export interface RtlSetting { id: number; key: 'gainDb' | 'ppm' | 'biasTee'; value: number | null | boolean }
+
+export interface RtlWorkerStart extends InputRing {
+  serialNumber: string | null;
+  sampleRate: number;
+}
+
+export async function runRadio(
+  start: RtlWorkerStart, device: USBDevice, post: (message: RtlMessage) => void, open = openRadio,
+  settings: RtlSetting[] = [],
+) {
+  const transport = rtlTransport(start);
+  const bulk = createBulkReader(device);
+  let handle: Awaited<ReturnType<typeof openRadio>> | undefined;
+  const status: RtlStatus = { requestedFrequencyHz: 0, frequencyHz: 0, sampleRate: 0, bytesRead: 0, droppedBytes: 0, recoveries: 0 };
+  let requestedRate = 0;
+  let gain = 0;
+  let manual = false;
+  let ppm = 0;
+  let bias = false;
+  let agc = false;
+  let direct = 0;
+  let nextStatus = 0;
+
+  async function reopen() {
+    if (device.opened) await device.close(); // The failed control pipe is not safe for tuner power-down writes.
+    handle = await open(device);
+    if (requestedRate) status.sampleRate = await handle.radio.setSampleRate(requestedRate);
+    await handle.radio.setFrequencyCorrection(ppm);
+    await handle.radio.setGain(manual ? gain : null);
+    await handle.radio.setDirectSamplingMethod(direct);
+    await handle.setDigitalAgc(agc);
+    if (bias) await handle.radio.enableBiasTee(true);
+    status.recoveries++;
+  }
+
+  async function withRecovery(apply: (radio: NonNullable<typeof handle>) => Promise<void>, retune = false) {
+    for (let attempt = 0; transport.running; attempt++) {
+      try {
+        if (attempt) {
+          await reopen();
+          if (!retune && status.requestedFrequencyHz) {
+            status.frequencyHz = await handle!.radio.setCenterFrequency(status.requestedFrequencyHz);
+            await handle!.radio.resetBuffer();
+          }
+        }
+        await apply(handle!);
+        return;
+      } catch (error) {
+        if (!retryableControlError(error) || attempt >= 3) throw error;
+        await sleep(150);
+      }
+    }
+  }
+
+  try {
+    handle = await open(device);
+    transport.write(new Uint8Array([82, 84, 76, 48, 0, 0, 0, handle.tuner === 'R828D' ? 6 : 5, 0, 0, 0, 29]));
+    if (!transport.ready(start.sampleRate)) return;
+    post({ type: 'ready' });
+    while (transport.running) {
+      let command;
+      while (transport.running && (command = transport.command())) {
+        // Drain all submitted transfers before writes to tuner/demodulator registers.
+        await bulk.drain();
+        if (!transport.running) break;
+        const { code, value } = command;
+        await withRecovery(async ({ radio, setDigitalAgc }) => {
+          switch (code) {
+            case 1:
+              status.frequencyHz = await radio.setCenterFrequency(value);
+              await radio.resetBuffer();
+              status.requestedFrequencyHz = value;
+              break;
+            case 2:
+              if (value !== requestedRate) {
+                status.sampleRate = await radio.setSampleRate(value);
+                await radio.resetBuffer();
+                requestedRate = value;
+              }
+              break;
+            case 3:
+              await radio.setGain(value !== 0 ? gain : null);
+              manual = value !== 0;
+              break;
+            case 4:
+              if (manual) await radio.setGain(value / 10);
+              gain = value / 10;
+              break;
+            case 5:
+              await radio.setFrequencyCorrection(value);
+              await radio.resetBuffer();
+              ppm = value;
+              break;
+            case 8:
+              await setDigitalAgc(value !== 0);
+              agc = value !== 0;
+              break;
+            case 9:
+              await radio.setDirectSamplingMethod(value);
+              await radio.resetBuffer();
+              direct = value;
+              break;
+            case 14:
+              if (bias !== (value !== 0)) await radio.enableBiasTee(value !== 0);
+              bias = value !== 0;
+              break;
+          }
+        }, code === 1);
+        if (code === 1 || code === 2) post({ type: 'status', status: { ...status } });
+      }
+      for (const setting of settings.splice(0)) {
+        await bulk.drain();
+        if (!transport.running) break;
+        try {
+          await withRecovery(async ({ radio }) => {
+            if (setting.key === 'gainDb') {
+              const value = setting.value as number | null;
+              await radio.setGain(value);
+              manual = value !== null;
+              gain = value ?? 0;
+            } else if (setting.key === 'ppm') {
+              await radio.setFrequencyCorrection(Number(setting.value));
+              await radio.resetBuffer();
+              ppm = Number(setting.value);
+            } else {
+              await radio.enableBiasTee(Boolean(setting.value));
+              bias = Boolean(setting.value);
+            }
+          });
+          post({ type: 'applied', id: setting.id });
+        } catch (error) {
+          post({ type: 'applied', id: setting.id, error: describeUsbError(error) });
+        }
+      }
+      if (!transport.running) break;
+      if (!requestedRate || !status.frequencyHz) { await sleep(4); continue; }
+      const bytes = await bulk.read();
+      status.bytesRead += bytes.length;
+      if (!transport.write(bytes)) status.droppedBytes += bytes.length;
+      if (performance.now() >= nextStatus) {
+        post({ type: 'status', status: { ...status } });
+        nextStatus = performance.now() + 250;
+      }
+    }
+  } catch (error) {
+    post({ type: 'error', message: describeUsbError(error) });
+  } finally {
+    transport.close();
+    await bulk.drain();
+    try { if (device.opened) await handle?.radio.close(); }
+    finally { if (device.opened) await device.close(); }
+  }
+}

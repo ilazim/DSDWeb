@@ -4,7 +4,9 @@
   "type": "module",
   "license": "GPL-3.0-or-later",
   "packageManager": "pnpm@10.32.1",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build:engine": "node packages/engine/build.mjs",
     "build": "corepack pnpm --filter @dsdweb/web build",
@@ -16,6 +18,7 @@
   },
   "devDependencies": {
     "@dsdweb/engine": "workspace:*",
+    "@dsdweb/inputs": "workspace:*",
     "@playwright/test": "1.58.2",
     "@types/node": "24.10.15",
     "typescript": "5.9.3",
