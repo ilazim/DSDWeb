@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { VoiceMode } from './index';
+import { voiceModes, type VoiceMode } from './voice-modes';
 
 export const pcmRate = 8000;
 const capacity = 65536; // Power of two; just over eight seconds at 8 kHz.
@@ -7,7 +7,7 @@ const capacity = 65536; // Power of two; just over eight seconds at 8 kHz.
 // Kept in sync with audio.worklet.js. Cursors and counters wrap modulo 2^32.
 export const pcmHeader = { read: 0, write: 1, ended: 2, overrun: 3, underrun: 4, played: 5, drained: 6 } as const;
 export type PcmChannels = 1 | 2;
-export const channelsFor = (mode: VoiceMode): PcmChannels => mode === 'dmr' ? 2 : 1;
+export const channelsFor = (mode: VoiceMode): PcmChannels => voiceModes[mode].channels;
 
 export interface PcmRing {
   header: Int32Array<SharedArrayBuffer>;

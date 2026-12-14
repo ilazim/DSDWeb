@@ -9,8 +9,8 @@
     "build:engine": "node packages/engine/build.mjs",
     "build": "corepack pnpm --filter @dsdweb/web build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run packages && node --test tests/engine.test.mjs",
-    "test:unit": "vitest run packages",
+    "test": "vitest run packages apps && node --test tests/engine.test.mjs",
+    "test:unit": "vitest run packages apps",
     "test:engine": "node --test --test-reporter=tap tests/engine.test.mjs",
     "test:e2e": "playwright test"
   },

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-export type VoiceMode = 'p25-phase1' | 'dmr';
+import { voiceModes, type VoiceMode } from './voice-modes';
+
+export { voiceModes, type VoiceMode } from './voice-modes';
 export { createEngine } from './client';
 export type { EngineClient, EngineClientOptions, EngineExit, StartOptions, EngineInput } from './client';
 export type { EngineAudio, EngineAudioStats } from './audio';
 
-const modeFlags: Record<VoiceMode, string> = { 'p25-phase1': '-f1', dmr: '-fs' };
-
 export function wavDecodeArgs(mode: VoiceMode, input: string): string[] {
-  return ['--frontend', 'none', modeFlags[mode], '-o', '-', '-i', input];
+  return ['--frontend', 'none', voiceModes[mode].flag, '-o', '-', '-i', input];
 }
 
 export interface EngineOptions {
