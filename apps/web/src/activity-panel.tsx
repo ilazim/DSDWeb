@@ -7,7 +7,12 @@ const categories = ['Other', 'Status', 'Voice', 'Data', 'Control', 'System'];
 export function ActivityPanel() {
   const events = useReceiver((state) => state.events);
   const [filter, setFilter] = useState('all');
-  const visible = events.filter((row) => filter === 'all' || Number(filter) === row.category);
+  const visible = events.filter((row) => {
+    if (filter === 'text') return Boolean(row.text?.trim());
+    if (filter === 'alias') return Boolean(row.alias?.trim());
+    if (filter === 'gps') return Boolean(row.gps?.trim() || row.pos);
+    return filter === 'all' || Number(filter) === row.category;
+  });
   return (
     <section className="panel" aria-labelledby="activity-title">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -18,6 +23,9 @@ export function ActivityPanel() {
         <label className="field">Event filter
           <select value={filter} onChange={(event) => setFilter(event.target.value)}>
             <option value="all">All events</option>
+            <option value="text">Text messages</option>
+            <option value="alias">Talker aliases</option>
+            <option value="gps">GPS events</option>
             {categories.map((label, index) => <option key={label} value={index}>{label}</option>)}
           </select>
         </label>

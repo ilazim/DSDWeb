@@ -29,7 +29,7 @@ function CallCard({ call, decoding, command }: { call: CallSlot; decoding: boole
       {command && active && call.kind === 2 && call.tg_id > 0 && call.tg_id <= 0xffffff && (slot === 0 || slot === 1) && <>
         <div className="mt-3 flex flex-wrap gap-2">
           {(['Hold', 'Skip', 'Lock out'] as const).map((action) => <button key={action} className="button" type="button"
-            disabled={pending} onClick={() => void act(action)}>{action}</button>)}
+            data-call-action={action} disabled={pending} onClick={() => void act(action)}>{action}</button>)}
         </div>
         {message && <p className="muted mt-2 text-xs" aria-live="polite">{message}</p>}
       </>}

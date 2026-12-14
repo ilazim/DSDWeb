@@ -3,6 +3,7 @@ import { createEngine, createVisualReader, type EngineInput, type VisualReader, 
 import type { MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
 import { useEffect, useRef, useState } from 'react';
 import { receive, startReceiver, useReceiver } from './receiver-store';
+import { createCallRecorder } from './recordings';
 
 export function useReplay() {
   const [engine] = useState(() => createEngine({ moduleUrl: `${import.meta.env.BASE_URL}engine/dsd-neo.mjs` }));
@@ -13,9 +14,16 @@ export function useReplay() {
   const [live, setLive] = useState<MicrophoneInput | RtlSdrInput>();
   const liveInput = useRef<typeof live>(undefined);
   const closing = useRef(Promise.resolve());
+  const [recording, setRecording] = useState(false);
+  const [recordingsRevision, setRecordingsRevision] = useState(0);
+  const [captureError, setCaptureError] = useState('');
+  const [recorder] = useState(() => createCallRecorder(() => setRecordingsRevision((n) => n + 1), (error) => setCaptureError(String(error))));
 
   useEffect(() => {
-    const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status'], receive);
+    const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status', 'metrics', 'quality', 'positions'], (message) => {
+      if (message.type === 'call') recorder.calls(message.slots);
+      receive(message);
+    });
     const unstatus = engine.onStatus((status) => {
       if (status === 'running') useReceiver.setState({ phase: 'Decoding' });
     });
@@ -25,6 +33,7 @@ export function useReplay() {
       if (source) await source.close();
     }
     const unexit = engine.onExit(({ code, stopped, error }) => {
+      recorder.end();
       const current = revision.current;
       const source = liveInput.current;
       const inputError = source?.kind === 'rtl-sdr' ? source.error : undefined;
@@ -47,12 +56,13 @@ export function useReplay() {
       unsubscribe();
       unstatus();
       unexit();
+      recorder.end();
       void engine.stop().then(release).catch(() => {});
       engine.audio.detach();
       void context.current?.close();
       context.current = null;
     };
-  }, [engine]);
+  }, [engine, recorder]);
 
   async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<MicrophoneInput | RtlSdrInput>) {
     const current = ++revision.current;
@@ -85,7 +95,7 @@ export function useReplay() {
       if (current !== revision.current) return;
       const reader = input.kind === 'iq' ? createVisualReader() : undefined;
       setVisuals(reader);
-      await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer });
+      await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, onPcm: recorder.pcm });
     } catch (error) {
       if (current === revision.current && useReceiver.getState().phase === 'Starting') {
         const source = liveInput.current;
@@ -115,5 +125,11 @@ export function useReplay() {
     }
   }
 
-  return { start, stop, audio: engine.audio, audioError, visuals, live, command: engine.command };
+  return { start, stop, audio: engine.audio, audioError, visuals, live, command: engine.command,
+    recording, recordingsRevision, captureError, setRecording(value: boolean) {
+      setCaptureError('');
+      recorder.setEnabled(value);
+      setRecording(value);
+    },
+  };
 }

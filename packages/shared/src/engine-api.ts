@@ -45,8 +45,19 @@ export interface ApiEventRow {
   alias: string;
   text: string;
   gps: string;
+  pos?: { lat: number; lon: number };
   event: string;
   internal: string;
+}
+
+type Fec = { valid: boolean; ok: number; err: number; ok_pct: number };
+type VoiceErrors = { valid: boolean; errs_per_frame: number; samples: number };
+
+export interface RadioPosition {
+  type: 'position'; seq: number; pos_stream: string; pos_seq: number;
+  protocol: number; flags: number; lat: number; lon: number;
+  source_id: number; source_text: string; label: string; rx_time: number;
+  sender_scope?: { kind: number; a?: number; b?: number };
 }
 
 export interface ApiTelemetryByTopic {
@@ -60,11 +71,15 @@ export interface ApiTelemetryByTopic {
     & ({ available: false } | { available: true; protocol: string; tunable: boolean;
         trunking?: boolean; trunk_tuned?: boolean; cc_freq_hz?: number; vc_freq_hz?: number });
   event: { type: 'event'; seq: number; update: boolean; row: ApiEventRow };
-  metrics: { type: 'metrics'; seq: number };
-  quality: { type: 'quality'; seq: number };
+  metrics: { type: 'metrics'; seq: number; available?: boolean; snr_db?: number | null;
+    auto_ppm_enabled?: boolean; auto_ppm_locked?: boolean; auto_ppm_locked_ppm?: number | null;
+    decode_health?: { p25p1_fec_ok: number; p25p1_fec_err: number; p25p2_facch_ok: number; p25p2_facch_err: number;
+      p25p2_sacch_ok: number; p25p2_sacch_err: number; p25p2_voice_err: number } };
+  quality: { type: 'quality'; seq: number; valid?: boolean; cc_fec?: Fec; voice_fec?: Fec; rs?: Fec;
+    p1_voice?: VoiceErrors; p2_voice?: VoiceErrors[] };
   result: { type: 'result'; command: string; sequence: number; ok: boolean }
     | { type: 'result_gap'; command: string; missed: number };
-  positions: { type: 'position'; seq: number };
+  positions: RadioPosition;
 }
 
 export type ApiTelemetry<T extends ApiTopic = ApiTopic> = ApiTelemetryByTopic[T];

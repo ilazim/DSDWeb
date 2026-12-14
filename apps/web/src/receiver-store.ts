@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { ApiEventRow, ApiTelemetry, CallSlot } from '@dsdweb/shared';
+import type { ApiEventRow, ApiTelemetry, CallSlot, RadioPosition } from '@dsdweb/shared';
 import { create } from 'zustand';
 
-type ReceiverMessage = ApiTelemetry<'call' | 'event' | 'status' | 'system'>;
+type ReceiverMessage = ApiTelemetry<'call' | 'event' | 'status' | 'system' | 'metrics' | 'quality' | 'positions'>;
 export type ReplayState = 'Ready' | 'Starting' | 'Decoding' | 'Stopping' | 'Stopped' | 'Replay complete' | 'Failed';
 
 interface Receiver {
@@ -14,17 +14,33 @@ interface Receiver {
   lastSync?: number;
   nac?: number;
   events: ApiEventRow[];
+  metrics?: ApiTelemetry<'metrics'>;
+  quality?: ApiTelemetry<'quality'>;
+  positions: RadioPosition[];
 }
 
-export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [] }));
+export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [] }));
 
 export function startReceiver() {
   useReceiver.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
-    lastSync: undefined, nac: undefined });
+    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [] });
 }
 
 export function receive(message: ReceiverMessage) {
   switch (message.type) {
+    case 'metrics':
+      useReceiver.setState({ metrics: message });
+      break;
+    case 'quality':
+      useReceiver.setState({ quality: message });
+      break;
+    case 'position':
+      if (!Number.isFinite(message.lat) || !Number.isFinite(message.lon)
+        || Math.abs(message.lat) > 90 || Math.abs(message.lon) > 180) break;
+      useReceiver.setState(({ positions }) => ({
+        positions: [message, ...positions.filter((entry) => positionKey(entry) !== positionKey(message))].slice(0, 200),
+      }));
+      break;
     case 'call':
       useReceiver.setState(({ calls }) => {
         // Keep the last identified call in each slot after idle/EOF telemetry clears it.
@@ -63,6 +79,13 @@ export function receive(message: ReceiverMessage) {
       });
       break;
   }
+}
+
+export function positionKey(report: RadioPosition) {
+  const sender = !(report.flags & 3) && (report.source_id || report.source_text);
+  const scope = report.sender_scope;
+  return sender ? JSON.stringify([report.protocol, scope?.kind, scope?.a, scope?.b, sender])
+    : `${report.pos_stream}:${report.pos_seq}`;
 }
 
 export function eventKey(row: ApiEventRow) {
