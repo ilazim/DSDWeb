@@ -7,6 +7,15 @@ through a small local bridge. Accounts sync settings, radio profiles, talkgroup 
 
 The first target is Windows 10/11 with desktop Chrome and Edge. macOS, Linux, Android, Firefox and Safari come later.
 
+![The Monitor view after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-dark.png)
+
+| Light | Amber | Red |
+| --- | --- | --- |
+| ![Light theme](docs/screenshots/monitor-light.png) | ![Amber theme](docs/screenshots/monitor-amber.png) | ![Red theme](docs/screenshots/monitor-red.png) |
+
+The screenshots show a replay of a test recording from the dsd-neo fixtures. Pick a color theme in the top bar,
+or choose System to follow the operating system's light or dark setting.
+
 ## Status
 
 **Phase 1: repository and toolchain.** The React app shows browser isolation status. The separate
