@@ -44,6 +44,9 @@ async function pipe(data: Uint8Array<ArrayBuffer>, stream: CompressionStream | D
   return out;
 }
 
+export const deflateBytes = (data: Uint8Array<ArrayBuffer>, limit: number) => pipe(data, new CompressionStream('deflate-raw'), limit);
+export const inflateBytes = (data: Uint8Array<ArrayBuffer>, limit: number) => pipe(data, new DecompressionStream('deflate-raw'), limit);
+
 /** Compact text for a QR code or copy-paste: `dsdweb1.` plus deflated JSON, base64url. */
 export async function encodeSignal(description: SignalDescription): Promise<string> {
   const parsed = descriptionSchema.parse(description);

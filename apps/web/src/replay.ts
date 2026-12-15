@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createEngine, createVisualReader, voiceModes, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
+import { createEngine, createVisualReader, createVisualTap, voiceModes, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
 import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
 import { useEffect, useRef, useState } from 'react';
 import { sessionPolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
+import { forwardTelemetry, liveHostService, setHostCommand } from './remote-host';
 import { appendLog, LOG_LIMIT, receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
 
@@ -33,7 +34,9 @@ export function useReplay(plots: boolean) {
     const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status', 'metrics', 'quality', 'positions'], (message) => {
       if (message.type === 'call') recorder.calls(message.slots);
       receive(message);
+      forwardTelemetry(message);
     });
+    setHostCommand(engine.command);
     let pending: string[] = [];
     let flush: ReturnType<typeof setTimeout> | undefined;
     const unlog = engine.onLog((line) => {
@@ -70,6 +73,7 @@ export function useReplay(plots: boolean) {
     });
     return () => {
       revision.current++;
+      setHostCommand(undefined);
       unsubscribe();
       unlog();
       clearTimeout(flush);
@@ -82,6 +86,19 @@ export function useReplay(plots: boolean) {
       context.current = null;
     };
   }, [engine, recorder]);
+
+  useEffect(() => {
+    if (!visuals) return;
+    const tap = createVisualTap(visuals.buffer);
+    // The host service limits this to 10 frames a second and sends it only to roles with `live.spectrum`.
+    const timer = setInterval(() => {
+      const service = liveHostService();
+      if (!service?.enabled) return;
+      const frame = tap.read();
+      if (frame && frame.spectrum.length > 1) service.publishSpectrum(frame.spectrum, frame.rate, useReceiver.getState().system?.center_freq_hz);
+    }, 50);
+    return () => clearInterval(timer);
+  }, [visuals]);
 
   async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>) {
     const current = ++revision.current;
