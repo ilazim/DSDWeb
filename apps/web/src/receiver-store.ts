@@ -17,13 +17,23 @@ interface Receiver {
   metrics?: ApiTelemetry<'metrics'>;
   quality?: ApiTelemetry<'quality'>;
   positions: RadioPosition[];
+  log: string[];
 }
 
-export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [] }));
+export const LOG_LIMIT = 500;
+
+export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [], log: [] }));
 
 export function startReceiver() {
   useReceiver.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
-    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [] });
+    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [] });
+}
+
+/** Append decoder text lines, newest last, keeping the most recent LOG_LIMIT. Blank lines are dropped. */
+export function appendLog(lines: string[]) {
+  const text = lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd()).filter(Boolean);
+  if (!text.length) return;
+  useReceiver.setState(({ log }) => ({ log: [...log, ...text].slice(-LOG_LIMIT) }));
 }
 
 export function receive(message: ReceiverMessage) {

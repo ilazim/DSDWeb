@@ -3,7 +3,7 @@ import { createEngine, createVisualReader, voiceModes, type EngineInput, type Vi
 import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
 import { useEffect, useRef, useState } from 'react';
 import { selectedSessionKeys } from './keys-store';
-import { receive, startReceiver, useReceiver } from './receiver-store';
+import { appendLog, LOG_LIMIT, receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
 
 const carriesIq = (input: EngineInput) => input.kind === 'iq' || input.kind === 'rtl-sdr'
@@ -32,6 +32,13 @@ export function useReplay(plots: boolean) {
     const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status', 'metrics', 'quality', 'positions'], (message) => {
       if (message.type === 'call') recorder.calls(message.slots);
       receive(message);
+    });
+    let pending: string[] = [];
+    let flush: ReturnType<typeof setTimeout> | undefined;
+    const unlog = engine.onLog((line) => {
+      pending.push(line);
+      if (pending.length > LOG_LIMIT) pending = pending.slice(-LOG_LIMIT);
+      flush ??= setTimeout(() => { flush = undefined; const lines = pending; pending = []; appendLog(lines); }, 250);
     });
     const unstatus = engine.onStatus((status) => {
       if (status === 'running') useReceiver.setState({ phase: 'Decoding' });
@@ -63,6 +70,8 @@ export function useReplay(plots: boolean) {
     return () => {
       revision.current++;
       unsubscribe();
+      unlog();
+      clearTimeout(flush);
       unstatus();
       unexit();
       recorder.end();

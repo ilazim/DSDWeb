@@ -1,0 +1,136 @@
+From 67a6971a80f8cd687e9802c581195f3a7ba94b05 Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:25:50 +0600
+Subject: [PATCH] api: publish the received site identity on the system topic
+
+The system topic carried only the P25 neighbor table, so a client could not read the NAC, WACN, system ID, RFSS and site of the carrier being decoded, nor the DMR or NXDN equivalents. Add an identity object read from the received identity record. A part no checked message has carried is null, never 0, and system_type names the trunking system when the record has one.
+---
+ docs/api.md        | 14 +++++++++-
+ src/api/api_feed.c | 68 ++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 81 insertions(+), 1 deletion(-)
+
+diff --git a/docs/api.md b/docs/api.md
+index be9be2a..0ad31f8 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -310,11 +310,23 @@ not the history from before.
+ ```json
+ {"type":"system","seq":13,"protocol":"P25p1","vc_freq_hz":851375000,
+  "cc_freq_hz":851037500,"center_freq_hz":851375000,"trunking":true,
+- "synctype":0,"p25_neighbors":[
++ "synctype":0,"identity":{"family":2,"system_type":"p25_trunked","nac":659,
++  "wacn":781824,"sysid":293,"rfss":1,"site":1},"p25_neighbors":[
+    {"freq_hz":851037500,"wacn":781824,"sysid":293,"rfss":1,"site":1,"lra":0,
+     "current_cc":true,"candidate":false,"cfva":"...","last_seen":1767225600}]}
+ ```
+ 
++`identity` is the site identity received on the carrier being decoded (the
++decoder's received identity record), and is always present. `family` is `0`
++none, `1` DMR, `2` P25, `3` NXDN, other values as in an event row's `site`.
++`system_type` is `p25_trunked` (a network, system or site announcement was
++received), `dmr_tier3`, `dmr_capacity_plus`, `dmr_connect_plus`, `dmr_xpt`,
++`nxdn_trunked`, or `null` when the record names none. Further keys depend on
++the family, and each is `null` until a checked message carried it, never `0`:
++P25 `nac`, `wacn`, `sysid`, `rfss`, `site`; DMR `color_code`, `dmr_net`,
++`dmr_site` and `dmr_t3_syscode` (raw values, as in an event row's `site`), and
++`site_text` when the decoder built one; NXDN `ran`, `nxdn_sys`, `nxdn_site`.
++
+ `p25_neighbors` lists the decoder's P25 neighbor table, most recently heard
+ first. `wacn` and `lra` are `null` when no announcement of that site carried
+ them (abbreviated and frequency-only announcements do not); `cfva` is `?`
+diff --git a/src/api/api_feed.c b/src/api/api_feed.c
+index 6df9ebc..5e185f8 100644
+--- a/src/api/api_feed.c
++++ b/src/api/api_feed.c
+@@ -42,6 +42,7 @@
+ #endif
+ #include <dsd-neo/core/position.h>
+ #include <dsd-neo/core/receive_types.h>
++#include <dsd-neo/core/access_code.h>
+ #include <dsd-neo/core/received_identity.h>
+ #include <dsd-neo/core/safe_api.h>
+ #include <dsd-neo/core/state.h>
+@@ -1333,6 +1334,72 @@ build_status(const dsd_state* state, dsd_json_buf* b) {
+     return end_line(b, &w);
+ }
+ 
++/* A part of the received identity, or null while no checked message has carried it (never a 0 placeholder). */
++static void
++kv_rxid_part(dsd_json_writer* w, const char* key, int valid, uint64_t value) {
++    (void)(valid ? dsd_json_kv_u64(w, key, value) : dsd_json_kv_null(w, key));
++}
++
++/* The trunking system the record names, or null when it names none (a P25 NAC alone does not say trunked). */
++static const char*
++rxid_system_type(const dsd_received_identity* id) {
++    switch (id->family) {
++        case DSD_RXID_FAMILY_DMR:
++            switch (id->dmr_trunk) {
++                case DSD_RXID_DMR_TRUNK_TIER3: return "dmr_tier3";
++                case DSD_RXID_DMR_TRUNK_CAPACITY_PLUS: return "dmr_capacity_plus";
++                case DSD_RXID_DMR_TRUNK_CONNECT_PLUS: return "dmr_connect_plus";
++                case DSD_RXID_DMR_TRUNK_XPT: return "dmr_xpt";
++                default: return NULL;
++            }
++        case DSD_RXID_FAMILY_P25:
++            return (id->valid & (DSD_RXID_P25_WACN | DSD_RXID_P25_SYSID | DSD_RXID_P25_SITE)) != 0U ? "p25_trunked"
++                                                                                                    : NULL;
++        case DSD_RXID_FAMILY_NXDN:
++            return (id->valid & (DSD_RXID_NXDN_LOCATION | DSD_RXID_NXDN_TYPED_SYSTEM)) != 0U ? "nxdn_trunked" : NULL;
++        default: return NULL;
++    }
++}
++
++/* The site identity the decoder has received on the carrier it is on (dsd_state::rx_id): the access code and the
++   system parts of its protocol. A part not yet received is null. */
++static void
++encode_system_identity(dsd_json_writer* w, const dsd_state* state) {
++    const dsd_received_identity* id = &state->rx_id;
++    const uint32_t v = id->valid;
++    const int has_access = (v & DSD_RXID_ACCESS) != 0U;
++    (void)dsd_json_key(w, "identity");
++    (void)dsd_json_obj_begin(w);
++    (void)dsd_json_kv_u64(w, "family", id->family);
++    const char* type = rxid_system_type(id);
++    (void)(type != NULL ? dsd_json_kv_str(w, "system_type", type) : dsd_json_kv_null(w, "system_type"));
++    switch (id->family) {
++        case DSD_RXID_FAMILY_P25:
++            kv_rxid_part(w, "nac", has_access && id->access_kind == DSD_ACCESS_CODE_NAC, id->access);
++            kv_rxid_part(w, "wacn", (v & DSD_RXID_P25_WACN) != 0U, id->p25_wacn);
++            kv_rxid_part(w, "sysid", (v & DSD_RXID_P25_SYSID) != 0U, id->p25_sysid);
++            kv_rxid_part(w, "rfss", (v & DSD_RXID_P25_SITE) != 0U, id->p25_rfss);
++            kv_rxid_part(w, "site", (v & DSD_RXID_P25_SITE) != 0U, id->p25_site);
++            break;
++        case DSD_RXID_FAMILY_DMR:
++            kv_rxid_part(w, "color_code", has_access && id->access_kind == DSD_ACCESS_CODE_COLOR_CODE, id->access);
++            kv_rxid_part(w, "dmr_net", (v & DSD_RXID_DMR_NET) != 0U, id->dmr_net);
++            kv_rxid_part(w, "dmr_site", (v & DSD_RXID_DMR_SITE) != 0U, id->dmr_site);
++            kv_rxid_part(w, "dmr_t3_syscode", (v & DSD_RXID_DMR_T3_SYSCODE) != 0U, id->dmr_t3_syscode);
++            if ((v & DSD_RXID_DMR_SITE_TEXT) != 0U) {
++                (void)dsd_json_kv_strn(w, "site_text", id->dmr_site_text, sizeof id->dmr_site_text);
++            }
++            break;
++        case DSD_RXID_FAMILY_NXDN:
++            kv_rxid_part(w, "ran", has_access && id->access_kind == DSD_ACCESS_CODE_RAN, id->access);
++            kv_rxid_part(w, "nxdn_sys", (v & DSD_RXID_NXDN_LOCATION) != 0U, id->nxdn_sys);
++            kv_rxid_part(w, "nxdn_site", (v & DSD_RXID_NXDN_LOCATION) != 0U, id->nxdn_site);
++            break;
++        default: break;
++    }
++    (void)dsd_json_obj_end(w);
++}
++
+ static int
+ build_system(const dsd_state* state, dsd_json_buf* b) {
+     dsd_json_writer w;
+@@ -1346,6 +1413,7 @@ build_system(const dsd_state* state, dsd_json_buf* b) {
+         (void)dsd_json_kv_bool(&w, "trunking", st.trunking);
+     }
+     (void)dsd_json_kv_i64(&w, "synctype", state->synctype);
++    encode_system_identity(&w, state);
+ 
+     /* The whole table; a WACN or LRA no announcement carried (an abbreviated or frequency-only one) is null, not 0. */
+     dsd_app_p25_neighbor neighbors[P25_NB_MAX];
+-- 
+2.56.1.windows.2
+

@@ -198,6 +198,7 @@ table.grid td.num { text-align: right; }
 .filters button { padding: 0 4px; color: var(--dim); font: 600 9.5px var(--sans); letter-spacing: .14em; text-transform: uppercase; }
 .filters button[aria-pressed='true'] { color: var(--text); box-shadow: inset 0 -1px 0 var(--accent); }
 .filters button:hover { color: var(--text); }
+.decoder-log { max-height: 320px; overflow: auto; margin: 0; padding: 6px; font: 11px/1.4 var(--mono); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .empty-row { padding: 10px 6px; color: var(--dim); font: 11px var(--mono); }
 
 /* Lists on secondary pages */
@@ -221,6 +222,12 @@ audio { width: 100%; height: 30px; }
   .ids div { padding: 2px 9px; }
   .ids dd { font-size: 13px; }
   .freq { font-size: 27px; }
+  .cell { padding: 0 8px; }
+  .clocks .zone { display: none; }
+  .tabs button { padding: 0 9px; }
+  .wordmark { padding: 0 10px; }
+  .cell[aria-label='Device'] { min-width: 0; max-width: 120px; }
+  .cell[aria-label='Device'] b { overflow: hidden; text-overflow: ellipsis; }
 }
 
 /* Tabs, status lamps and page panes */

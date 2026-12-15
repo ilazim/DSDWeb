@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
 import { ReceiverPanel, SystemPanel } from './receiver-panel';
-import { receive, startReceiver, useReceiver } from './receiver-store';
+import { appendLog, receive, startReceiver, useReceiver } from './receiver-store';
 import { QualityPanel } from './quality-panel';
 import { PositionMap } from './position-map';
 import { wavHeader } from './recordings';
@@ -179,9 +179,42 @@ it('uses the current control channel for site identity', () => {
   render(<SystemPanel />);
   act(() => receive({ type: 'system', seq: 1, protocol: 'P25p1', synctype: 0, cc_freq_hz: 851037500,
     p25_neighbors: [{ freq_hz: 851037500, wacn: null, sysid: 659, rfss: 1, site: 7, current_cc: true }] }));
-  expect(screen.getByText('RFSS 1 · Site 7')).toBeTruthy();
-  expect(screen.getByText('0x293')).toBeTruthy();
+  const field = (name: string) => screen.getByText(name).nextElementSibling?.textContent;
+  expect(field('RFSS')).toBe('1');
+  expect(field('Site')).toBe('7');
+  expect(field('System ID')).toBe('0x293');
   expect(screen.getByText('851.03750 MHz')).toBeTruthy();
+});
+
+it('shows the decoder identity for P25 and falls back to the neighbor table', () => {
+  render(<SystemPanel />);
+  const field = (name: string) => screen.getByText(name).nextElementSibling?.textContent;
+  act(() => receive({ type: 'system', seq: 1, protocol: 'P25p1', synctype: 0,
+    identity: { family: 2, system_type: 'p25_trunked', nac: 0xc7f, wacn: 0xbee00, sysid: 0xc7b, rfss: 1, site: 14 } }));
+  expect(field('Type')).toBe('P25 trunked');
+  expect(field('NAC')).toBe('0xC7F');
+  expect(field('WACN')).toBe('BEE00');
+  expect(field('System ID')).toBe('0xC7B');
+  expect(field('RFSS')).toBe('1');
+  expect(field('Site')).toBe('14');
+  act(() => receive({ type: 'system', seq: 2, protocol: 'P25p1', synctype: 0,
+    identity: { family: 2, system_type: null, nac: 0xc7f, wacn: null, sysid: null, rfss: null, site: null } }));
+  expect(screen.queryByText('WACN')).toBeNull();
+  expect(field('System ID')).toBe('—');
+  expect(field('Site')).toBe('—');
+});
+
+it('shows DMR Tier III identity without P25 fields', () => {
+  render(<SystemPanel />);
+  const field = (name: string) => screen.getByText(name).nextElementSibling?.textContent;
+  act(() => receive({ type: 'system', seq: 1, protocol: 'DMR', synctype: 10,
+    identity: { family: 1, system_type: 'dmr_tier3', color_code: 1, dmr_net: 4, dmr_site: 2, dmr_t3_syscode: null,
+      site_text: 'TIII Small · Net 5 · Site 3' } }));
+  expect(field('Type')).toBe('DMR Tier III');
+  expect(field('Colour code')).toBe('1');
+  expect(field('Site')).toBe('TIII Small · Net 5 · Site 3');
+  expect(screen.queryByText('NAC')).toBeNull();
+  expect(screen.queryByText('RFSS')).toBeNull();
 });
 
 it('hides clipping during replay and retains validated P25 state at EOF', () => {
@@ -221,6 +254,22 @@ it('updates the same event row and filters by category', async () => {
   expect(rows()).toHaveLength(1);
   expect(screen.getByText(/Dispatch/)).toBeTruthy();
   expect(screen.queryByText('Data packet')).toBeNull();
+});
+
+it('keeps the newest 500 decoder log lines and shows them in the decoder view', async () => {
+  render(<ActivityPanel />);
+  act(() => {
+    appendLog(Array.from({ length: 600 }, (_, index) => `\x1b[32mline ${index}\x1b[0m`));
+    appendLog(['', ' RFSS Status Broadcast SITE ID [00E]']);
+  });
+  expect(useReceiver.getState().log).toHaveLength(500);
+  expect(useReceiver.getState().log[0]).toBe('line 101');
+  await userEvent.selectOptions(screen.getByLabelText('Event filter'), 'decoder');
+  const view = screen.getByLabelText('Decoder log');
+  expect(view.textContent?.startsWith(' RFSS Status Broadcast SITE ID [00E]')).toBe(true);
+  expect(view.textContent).not.toContain('\x1b');
+  act(startReceiver);
+  expect(useReceiver.getState().log).toHaveLength(0);
 });
 
 it('keeps the plots setting on by default and remembers turning it off', async () => {
