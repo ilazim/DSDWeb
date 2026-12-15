@@ -80,7 +80,15 @@ export function Account({ adapter, ops = accountOps, env, intervalMs, theme, app
         : !session ? <SignIn adapter={adapter} />
         : !mode ? <FirstSignIn email={session.email} onChoose={choose} />
         : <Signed session={session} mode={mode} state={sync} onSync={() => void sync_?.syncNow()} onMode={choose}
-            onSignOut={async () => { await adapter.signOut(); setSession(undefined); setMode(undefined); setSync({ status: 'idle' }); }} />}
+            onSignOut={async () => { await adapter.signOut(); setSession(undefined); setMode(undefined); setSync({ status: 'idle' }); }}
+            onDelete={async (clearLocal) => {
+              const id = session.userId;
+              await adapter.deleteAccount();
+              ops.forget(id);
+              if (clearLocal) await ops.clearLocal(id);
+              setSession(undefined); setMode(undefined); setSync({ status: 'idle' });
+              await refreshLists().catch(() => {});
+            }} />}
       <form method="dialog" className="btns single"><button className="btn" autoFocus>Close</button></form>
     </dialog>
   </>;
@@ -133,9 +141,39 @@ function FirstSignIn({ email, onChoose }: { email: string; onChoose: (mode: Sync
   </>;
 }
 
-function Signed({ session, mode, state, onSync, onMode, onSignOut }: {
+const confirmWord = 'DELETE';
+
+function DeleteAccount({ email, onDelete }: { email: string; onDelete: (clearLocal: boolean) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [clearLocal, setClearLocal] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!open) return <div className="btns single"><button type="button" className="btn" onClick={() => setOpen(true)}>Delete account and synced data</button></div>;
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true); setError('');
+    try { await onDelete(clearLocal); } catch (failure) { setError(errorText(failure)); setBusy(false); }
+  }
+  return (
+    <form onSubmit={submit}>
+      <p className="alert" role="alert">This permanently deletes {email} and everything synced to it. It cannot be undone. Data on this device stays unless you also clear it.</p>
+      <label className="kv"><span>Type {confirmWord} to confirm</span>
+        <input type="text" autoComplete="off" value={typed} onChange={(event) => setTyped(event.target.value)} /></label>
+      <label className="kv"><span>Also clear data on this device</span>
+        <input type="checkbox" checked={clearLocal} onChange={(event) => setClearLocal(event.target.checked)} /></label>
+      {error && <p className="alert" role="alert">{error}</p>}
+      <div className="btns">
+        <button className="btn go" type="submit" disabled={busy || typed.trim() !== confirmWord}>Delete account</button>
+        <button className="btn" type="button" disabled={busy} onClick={() => { setOpen(false); setTyped(''); setError(''); }}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+function Signed({ session, mode, state, onSync, onMode, onSignOut, onDelete }: {
   session: AccountSession; mode: SyncMode; state: SyncState; onSync: () => void;
-  onMode: (mode: SyncMode) => Promise<void>; onSignOut: () => Promise<void>;
+  onMode: (mode: SyncMode) => Promise<void>; onSignOut: () => Promise<void>; onDelete: (clearLocal: boolean) => Promise<void>;
 }) {
   const [error, setError] = useState('');
   const act = (job: Promise<void>) => job.catch((failure) => setError(errorText(failure)));
@@ -152,5 +190,6 @@ function Signed({ session, mode, state, onSync, onMode, onSignOut }: {
         : <button type="button" className="btn go" onClick={() => void act(onMode('sync'))}>Merge and sync</button>}
       <button type="button" className="btn" onClick={() => void act(onSignOut())}>Sign out</button>
     </div>
+    <DeleteAccount email={session.email} onDelete={onDelete} />
   </>;
 }
