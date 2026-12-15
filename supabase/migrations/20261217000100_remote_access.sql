@@ -61,7 +61,7 @@ create function public.remote_seed_roles() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
   insert into public.remote_roles (server_id, id, name, permissions, talkgroups) values
-    (new.id, 'owner', 'Owner', array['live.view', 'live.spectrum', 'audio.listen', 'audio.talkgroups', 'audio.record',
+    (new.id, 'owner', 'Owner', array['live.view', 'live.spectrum', 'audio.listen', 'audio.record',
       'history.events', 'history.recordings', 'control.tune', 'control.trunking', 'control.lists', 'control.session',
       'members.manage'], null),
     (new.id, 'operator', 'Operator', array['live.view', 'live.spectrum', 'audio.listen', 'history.events',
