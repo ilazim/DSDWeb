@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export const themes = ['system', 'dark', 'light', 'amber', 'red'] as const;
 export type Theme = (typeof themes)[number];
 export type ResolvedTheme = Exclude<Theme, 'system'>;
 
 const key = 'dsdweb.theme';
+const stampKey = 'dsdweb.theme.at';
 const labels: Record<Theme, string> = { system: 'System', dark: 'Dark', light: 'Light', amber: 'Amber', red: 'Red' };
 
 export function loadTheme(): Theme {
@@ -15,12 +16,17 @@ export function loadTheme(): Theme {
   } catch { return 'system'; }
 }
 
+/** When the theme was last chosen (ms since epoch), or 0 if never chosen on this device. */
+export function themeChangedAt(): number {
+  try { return Number(localStorage.getItem(stampKey)) || 0; } catch { return 0; }
+}
+
 function systemTheme(): ResolvedTheme {
   return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 }
 
 export function useTheme() {
-  const [theme, setTheme] = useState<Theme>(loadTheme);
+  const [theme, setThemeState] = useState<Theme>(loadTheme);
   const [resolved, setResolved] = useState<ResolvedTheme>(() => theme === 'system' ? systemTheme() : theme);
   useEffect(() => {
     const query = matchMedia('(prefers-color-scheme: light)');
@@ -34,7 +40,16 @@ export function useTheme() {
     query.addEventListener('change', apply);
     return () => query.removeEventListener('change', apply);
   }, [theme]);
-  return { theme, setTheme, resolved };
+  const setTheme = useCallback((next: Theme) => {
+    try { localStorage.setItem(stampKey, String(Date.now())); } catch { /* Storage may be disabled. */ }
+    setThemeState(next);
+  }, []);
+  /** Adopt a theme from the account; `at` is the remote row's time so it does not count as a local edit. */
+  const applyRemote = useCallback((next: Theme, at: number) => {
+    try { localStorage.setItem(stampKey, String(at)); } catch { /* Storage may be disabled. */ }
+    setThemeState(next);
+  }, []);
+  return { theme, setTheme, applyRemote, resolved };
 }
 
 export function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (theme: Theme) => void }) {

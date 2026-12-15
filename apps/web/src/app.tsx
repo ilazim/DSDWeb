@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { Account } from './account-panel';
+import { defaultAdapter } from './account-sync';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
 import { KeysPage } from './keys-page';
@@ -41,7 +43,7 @@ export const ppmLabel = (ppm?: number, auto?: boolean) => {
 };
 
 export function App() {
-  const { theme, setTheme, resolved } = useTheme();
+  const { theme, setTheme, applyRemote, resolved } = useTheme();
   const [plots, setPlots] = usePlotsSetting();
   const { start, stop, audio, audioError, visuals, live, command, recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
   const phase = useReceiver((state) => state.phase);
@@ -139,7 +141,7 @@ export function App() {
         <span>Drop <b>{link.status ? link.status.droppedBytes.toLocaleString() : '—'}</b></span>
         <span>Engine <b>wasm</b></span>
         <span><button type="button" className="tag" aria-pressed={plots} onClick={() => setPlots(!plots)}>Plots</button></span>
-        <span className="end">Local storage · Not signed in</span>
+        <span className="end"><Account adapter={defaultAdapter} theme={theme} applyTheme={applyRemote} /></span>
       </footer>
     </div>
   );

@@ -107,6 +107,9 @@ button:disabled, select:disabled, input:disabled { cursor: default; opacity: .45
 .statusbar > span { display: flex; align-items: center; gap: 6px; padding: 0 10px; border-right: 1px solid var(--rule); white-space: nowrap; }
 .statusbar b { font-weight: 400; color: var(--text); }
 .statusbar .end { margin-left: auto; border-right: 0; border-left: 1px solid var(--rule); }
+.account { display: inline-flex; gap: 6px; align-items: center; color: inherit; font: inherit; background: none; }
+.account:hover { color: var(--text); }
+.account[data-tone='fail'] { color: var(--warning); }
 
 /* Monitor layout */
 .monitor { display: grid; grid-template-columns: 256px minmax(0, 1fr) 236px; min-height: 0; }

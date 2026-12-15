@@ -39,4 +39,8 @@ The UI owns account controls and the sync schedule. Call `sync` while signed in 
 
 The sync schema is an explicit field allowlist, including nested channel entries. Encryption keys and key-store records belong outside this database and are never sent. CSV helpers cover the dsd-neo `-C` and `-G` columns represented in the sync schema; raw CLI options, key columns and other unmodeled metadata are dropped. Keep the original when you need a full-fidelity copy.
 
+`createSupabaseAccount` wraps Auth behind the `AccountAdapter` interface, and `createSyncScheduler` runs sync under a `navigator.locks` lock. The web app shows the account dialog in the status bar.
+
+Live RLS check (`packages/sync/src/rls.live.test.ts`) is skipped unless `SUPABASE_TEST_URL`, `SUPABASE_TEST_KEY`, `SUPABASE_TEST_EMAIL_A`, `SUPABASE_TEST_PASSWORD_A`, `SUPABASE_TEST_EMAIL_B` and `SUPABASE_TEST_PASSWORD_B` are set. Use a non-production project (or two dedicated confirmed users) with password sign-in enabled; the test writes and soft-deletes one `talkgroup_lists` row per user.
+
 The unit suite applies the migration to embedded PostgreSQL (PGlite) with a stub for Supabase Auth's `auth.uid()`. Hosted Auth, redirects and PostgREST are not exercised by that test.
