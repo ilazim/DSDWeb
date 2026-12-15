@@ -124,7 +124,7 @@ export function TalkgroupsPage({ command, radioRunning, rigctl = false }: TrunkP
               const call = id ? calls.find((item) => item.kind === 2 && item.state === 2 && item.tg_id === id) : undefined;
               const slot = skip(call);
               return <li key={row.id}>
-                <span>{row.selector} {row.name}{blocked(row) ? ' Ã‚Â· Locked out' : ''}</span>
+                <span>{row.selector} {row.name}{blocked(row) ? ' · Locked out' : ''}</span>
                 <span className="row-actions">
                   <button type="button" className="btn small" disabled={!enabled || !id || busy}
                     onClick={() => void run(() => queued(command('tg_hold_set', { value: id })), `Hold queued for TG ${id}.`)}>Hold</button>

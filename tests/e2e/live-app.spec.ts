@@ -84,7 +84,9 @@ test('app connects RTL-SDR, updates live controls and recovers on retune', async
   await maps.getByLabel('Import channel map CSV').setInputFiles({ name: 'channels.csv', mimeType: 'text/csv',
     buffer: Buffer.from('channel_number,frequency_hz,name,mode\n1,390500000,Voice,p25\n') });
   await expect(maps.getByText('Saved channels.csv in this browser.')).toBeVisible();
-  await expect(maps.getByText('1 channel map rows')).toBeVisible();
+  const rows = maps.getByRole('region', { name: 'Rows' });
+  await expect(rows.getByText('1 rows', { exact: true })).toBeVisible();
+  await expect(rows.getByText('In span', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Talkgroups' }).click();
   await groups.getByLabel('Import group list CSV').setInputFiles({ name: 'groups.csv', mimeType: 'text/csv',
     buffer: Buffer.from('id,mode,name\n100,A,Dispatch\n') });
