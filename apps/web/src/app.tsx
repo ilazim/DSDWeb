@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
+import { KeysPage } from './keys-page';
 import { ChannelMapsPage, TalkgroupsPage } from './list-pages';
 import { RadioLink, useRadioStatus } from './live-source-controls';
 import { refreshLists } from './lists-store';
@@ -26,12 +27,18 @@ const tabs = [
   { id: 'talkgroups', label: 'Talkgroups' },
   { id: 'map', label: 'Map' },
   { id: 'recordings', label: 'Recordings' },
+  { id: 'keys', label: 'Keys' },
 ] as const;
 
 type TabId = (typeof tabs)[number]['id'];
 
 const rateLabel = (rate?: number) => !rate ? '—' : rate >= 1e6 ? `${(rate / 1e6).toFixed(3)} MS/s` : `${(rate / 1e3).toFixed(1)} kS/s`;
 const gainLabel = (gain?: number | null) => gain === undefined ? '—' : gain === null ? 'Auto' : `${gain.toFixed(1)} dB`;
+
+export const ppmLabel = (ppm?: number, auto?: boolean) => {
+  const value = ppm === undefined ? '—' : `${ppm > 0 ? '+' : ''}${ppm}`;
+  return auto ? `AUTO ${value}` : value;
+};
 
 export function App() {
   const { theme, setTheme, resolved } = useTheme();
@@ -121,13 +128,14 @@ export function App() {
       </div>
       <div role="tabpanel" id="panel-map" aria-labelledby="tab-map" hidden={tab !== 'map'} className="pane"><PositionMap /></div>
       <div role="tabpanel" id="panel-recordings" aria-labelledby="tab-recordings" hidden={tab !== 'recordings'} className="pane"><RecordingsPage files={files} /></div>
+      <div role="tabpanel" id="panel-keys" aria-labelledby="tab-keys" hidden={tab !== 'keys'} className="pane"><KeysPage /></div>
 
       <footer className="statusbar">
         <span><span className="lamp" data-tone={sync ? 'live' : 'idle'} aria-hidden="true" /><b>{sync ? 'Sync' : 'No sync'}</b></span>
         <span>Freq <b>{mhz(frequency)}</b></span>
         <span>Rate <b>{rateLabel(link.status?.sampleRate || signal.rate || info.sampleRate)}</b></span>
         <span>Gain <b>{gainLabel(radio ? link.settings?.gainDb : info.gainDb)}</b></span>
-        <span>PPM <b>{info.ppm === undefined ? '—' : `${info.ppm > 0 ? '+' : ''}${info.ppm}`}</b></span>
+        <span>PPM <b>{ppmLabel(radio && link.status && info.autoPpm ? link.status.ppm : info.ppm, info.autoPpm)}</b></span>
         <span>Drop <b>{link.status ? link.status.droppedBytes.toLocaleString() : '—'}</b></span>
         <span>Engine <b>wasm</b></span>
         <span><button type="button" className="tag" aria-pressed={plots} onClick={() => setPlots(!plots)}>Plots</button></span>

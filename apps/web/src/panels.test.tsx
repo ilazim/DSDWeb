@@ -122,6 +122,22 @@ it('restores radio settings, including Auto gain, across mounts', async () => {
   expect(screen.getByLabelText<HTMLSelectElement>('Gain').value).toBe('auto');
 });
 
+it('toggles AUTO PPM before connecting and clears it on a manual PPM entry', async () => {
+  vi.stubGlobal('crossOriginIsolated', true);
+  render(<SourcePanel busy={false} stopping={false} onStart={vi.fn()} onStop={vi.fn()} />);
+  await userEvent.selectOptions(screen.getByLabelText('Input source'), 'rtl-sdr');
+  const auto = screen.getByRole('button', { name: 'Automatic correction' });
+  expect(auto.getAttribute('aria-pressed')).toBe('false');
+  await userEvent.click(auto);
+  expect(auto.getAttribute('aria-pressed')).toBe('true');
+  expect(JSON.parse(localStorage.getItem('dsdweb.rtl-settings')!).autoPpm).toBe(true);
+  const ppm = screen.getByLabelText('PPM');
+  fireEvent.change(ppm, { target: { value: '12' } });
+  fireEvent.blur(ppm);
+  expect(auto.getAttribute('aria-pressed')).toBe('false');
+  expect(screen.getByLabelText<HTMLInputElement>('PPM').value).toBe('12');
+});
+
 it('shows per-slot identity and retains the last call after idle telemetry', () => {
   render(<ReceiverPanel />);
   act(() => {

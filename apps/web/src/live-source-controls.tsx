@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { type MicrophoneInput, type RtlSdrInput, type RtlSdrSettings } from '@dsdweb/inputs';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { validSetting } from './radio-settings';
 import { Head, Readout, Row, mhz } from './ui';
 
@@ -21,8 +21,9 @@ export function MicrophoneControls({ input, inverted, setInverted }: {
   </>;
 }
 
-function NumberSetting({ label, value, min, max, step, disabled, commit }: {
+function NumberSetting({ label, value, min, max, step, disabled, commit, extra }: {
   label: string; value: number; min: number; max: number; step: number; disabled: boolean; commit(value: number): void;
+  extra?: ReactNode;
 }) {
   return <Row label={label}>
     <input type="number" aria-label={label} min={min} max={max} step={step} key={value} defaultValue={value} disabled={disabled}
@@ -33,6 +34,7 @@ function NumberSetting({ label, value, min, max, step, disabled, commit }: {
         field.value = String(value);
         if (next !== value) commit(next);
       }} />
+    {extra}
   </Row>;
 }
 
@@ -42,12 +44,13 @@ export function RadioControls({ settings, input, busy, running, onChange }: {
   const [error, setError] = useState('');
   const [applying, setApplying] = useState(false);
   const pending = useRef(false);
+  const link = useRadioStatus(input);
   const locked = applying || (busy && !running);
 
   async function apply<K extends keyof RtlSdrSettings>(name: K, value: RtlSdrSettings[K], update: () => Promise<void> | undefined) {
     if (!validSetting(name, value) || locked || pending.current) return;
     if (!input) {
-      onChange({ ...settings, [name]: value });
+      onChange({ ...settings, [name]: value, ...(name === 'ppm' ? { autoPpm: false } : {}) });
       return;
     }
     pending.current = true;
@@ -75,8 +78,11 @@ export function RadioControls({ settings, input, busy, running, onChange }: {
         {Array.from({ length: 49 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} dB</option>)}
       </select>
     </Row>
-    <NumberSetting label="PPM" min={-300} max={300} step={1} value={settings.ppm} disabled={locked}
-      commit={(ppm) => void apply('ppm', ppm, () => input?.setPpm(ppm))} />
+    <NumberSetting label="PPM" min={-300} max={300} step={1} disabled={locked}
+      value={settings.autoPpm && input && link.status ? link.status.ppm : settings.ppm}
+      commit={(ppm) => void apply('ppm', ppm, () => input?.setPpm(ppm))}
+      extra={<button type="button" className="tag" aria-label="Automatic correction" aria-pressed={settings.autoPpm} disabled={locked}
+        onClick={() => void apply('autoPpm', !settings.autoPpm, () => input?.setAutoPpm(!settings.autoPpm))}>AUTO</button>} />
     <NumberSetting label="Sample rate (MS/s)" min={1.024} max={2.4} step={0.000001} value={settings.sampleRate / 1e6}
       disabled={busy || applying} commit={(rate) => void apply('sampleRate', Math.round(rate * 1e6), () => undefined)} />
     <Row label="Bias tee"><span><input type="checkbox" aria-label="Bias tee" checked={settings.biasTee} disabled={locked}

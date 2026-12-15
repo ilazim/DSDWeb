@@ -11,6 +11,7 @@
   "dependencies": {
     "@dsdweb/engine": "workspace:*",
     "@dsdweb/inputs": "workspace:*",
+    "@dsdweb/keys": "workspace:*",
     "@dsdweb/shared": "workspace:*",
     "@dsdweb/sync": "workspace:*",
     "@radix-ui/react-switch": "^1.4.4",
@@ -25,6 +26,7 @@
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "5.1.4",
+    "fake-indexeddb": "6.2.9",
     "jsdom": "^31.3.0",
     "tailwindcss": "^4.3.5",
     "vite": "7.3.1",
