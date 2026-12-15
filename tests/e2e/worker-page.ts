@@ -65,6 +65,28 @@ async function stopWorkerReplay(fixture: string) {
   }
 }
 
+async function policyPcm(fixture: string, followListedCsv?: string) {
+  const base = `/third_party/dsd-neo/tests/fixtures/iq/${fixture}`;
+  const [data, sidecar] = await Promise.all([
+    fetchBytes(`${base}.iq`), fetchBytes(`${base}.iq.json`).then((bytes) => new TextDecoder().decode(bytes)),
+  ]);
+  let unexit = () => {};
+  try {
+    const ended = new Promise<EngineExit>((resolve) => { unexit = engine.onExit(resolve); });
+    let nonzero = 0;
+    await engine.start({
+      input: { kind: 'iq', data, sidecar }, mode: 'p25-phase1',
+      policy: { followListedCsv, skipEncrypted: true, muteEncrypted: true },
+      onPcm(block) { for (const byte of block) if (byte) nonzero++; },
+    });
+    await ended;
+    return nonzero;
+  } finally {
+    unexit();
+    await engine.stop();
+  }
+}
+
 async function playWorkerAudio(fixture: string, mode: VoiceMode, sampleRate: number) {
   const base = `/third_party/dsd-neo/tests/fixtures/iq/${fixture}`;
   const [data, sidecar] = await Promise.all([
@@ -125,9 +147,11 @@ declare global {
     decodeWorkerWav: typeof decodeWorkerWav;
     stopWorkerReplay: typeof stopWorkerReplay;
     playWorkerAudio: typeof playWorkerAudio;
+    policyPcm: typeof policyPcm;
   }
 }
 
 window.decodeWorkerWav = decodeWorkerWav;
 window.stopWorkerReplay = stopWorkerReplay;
 window.playWorkerAudio = playWorkerAudio;
+window.policyPcm = policyPcm;

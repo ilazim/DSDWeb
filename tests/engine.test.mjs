@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -69,6 +69,7 @@ test('M17 AES reference ciphertext decodes to the clear replay with a session ke
   const codecFrames = ({ log }) => log.match(/CODEC2: [^\r\n]+/g) ?? [];
   assert.match(locked.log, /\*Encrypted\*/);
   assert.equal(codecFrames(locked).length, 0);
+  assert.ok(locked.stdout.every((byte) => byte === 0), 'encrypted audio without a key must be silent');
   assert.ok(plaintext.stdout.some(byte => byte !== 0), 'clear replay must produce nonzero PCM');
   const frames = codecFrames(unlocked);
   assert.equal(frames.length, 24);
@@ -78,4 +79,17 @@ test('M17 AES reference ciphertext decodes to the clear replay with a session ke
     const native = decode('native-unlocked', encrypted, key, process.env.DSDWEB_NATIVE_CLI);
     assert.deepEqual(codecFrames(native), frames);
   }
+});
+
+test('allow-list mode follows only listed talkgroups', () => {
+  mkdirSync(results, { recursive: true });
+  const pcm = (label, csv) => {
+    const cwd = mkdtempSync(join(results, `${label}-`));
+    writeFileSync(join(cwd, 'groups.csv'), csv);
+    const { log, stdout } = replay(label, 'p25p1_c4fm_vc', ['-f1', '-o', '-', '-G', join(cwd, 'groups.csv'), '-W']);
+    return { log, nonzero: stdout.filter((byte) => byte !== 0).length };
+  };
+  const header = 'DEC,Mode,Name,Tag\n';
+  assert.equal(pcm('allow-excluded', `${header}999,A,Other,X\n`).nonzero, 0);
+  assert.ok(pcm('allow-listed', `${header}1,A,One,X\n`).nonzero > 1000);
 });

@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiCommand, CallSlot } from '@dsdweb/shared';
 import { useState } from 'react';
+import { usePolicy } from './follow-policy';
+import { loadSelectedProfile } from './keys-store';
 import { useReceiver } from './receiver-store';
 import { syncLabel } from './sync-label';
 import { Head } from './ui';
 
 function CallRow({ call, decoding, command }: { call: CallSlot; decoding: boolean; command?: ApiCommand }) {
   const active = decoding && call.state === 2;
+  const muteEncrypted = usePolicy((policy) => policy.muteEncrypted);
+  const muted = muteEncrypted && !loadSelectedProfile();
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(false);
   const slot = call.slot;
@@ -32,6 +36,7 @@ function CallRow({ call, decoding, command }: { call: CallSlot; decoding: boolea
       <td className="wrap">{call.src_label || '—'}</td>
       <td><span className="flex flex-wrap gap-x-2">
         <span className={call.enc ? 'warn' : 'muted'}>{call.enc === undefined ? 'Encryption unknown' : call.enc ? 'Encrypted' : 'Clear voice'}</span>
+        {call.enc && active && <span className="tag" data-warn="true">{muted ? 'Muted (no key)' : 'ENC'}</span>}
         {call.emergency && <span className="warn">Emergency</span>}
       </span></td>
       <td className={active ? 'ok' : 'muted'}>

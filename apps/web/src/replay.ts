@@ -2,6 +2,7 @@
 import { createEngine, createVisualReader, voiceModes, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
 import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
 import { useEffect, useRef, useState } from 'react';
+import { sessionPolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
 import { receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
@@ -110,7 +111,7 @@ export function useReplay(plots: boolean) {
       const keys = await selectedSessionKeys().catch(() => undefined);
       if (current !== revision.current) return;
       await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, visuals: plotsNow.current,
-        onPcm: recorder.pcm, ...(keys ? { keys } : {}) });
+        onPcm: recorder.pcm, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
     } catch (error) {
       if (current === revision.current && useReceiver.getState().phase === 'Starting') {
         const source = liveInput.current;
