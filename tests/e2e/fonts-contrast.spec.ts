@@ -15,7 +15,7 @@ test('fonts are self-hosted and disabled controls keep 4.5:1 contrast in every t
   if (shots) mkdirSync(shots, { recursive: true });
   const ratios: Record<string, number> = {};
 
-  for (const theme of ['dark', 'light', 'amber', 'red']) {
+  for (const theme of ['dark', 'light', 'amber', 'red', 'oled', 'oled-red']) {
     await page.addInitScript((value) => localStorage.setItem('dsdweb.theme', value), theme);
     await page.goto(origin);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
@@ -41,8 +41,8 @@ test('fonts are self-hosted and disabled controls keep 4.5:1 contrast in every t
       const [a, b] = [lum(fg), lum(bg)];
       return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     });
+    if (shots) await page.screenshot({ path: join(shots, `monitor-${theme}.png`) });
     if (shots && (theme === 'dark' || theme === 'light')) {
-      await page.screenshot({ path: join(shots, `monitor-${theme}.png`) });
       await page.getByRole('tab', { name: 'Keys' }).click();
       await page.screenshot({ path: join(shots, `keys-${theme}.png`) });
     }

@@ -76,6 +76,42 @@
   --backdrop: #050202cc;
 }
 
+[data-theme='oled'] {
+  color-scheme: dark;
+  --bg: #000000;
+  --pane: #050505;
+  --field: #0a0a0a;
+  --rule: #26323b;
+  --rule-strong: #3a4954;
+  --text: #c9d3da;
+  --muted: #7a8994;
+  --dim: #55636d;
+  --accent: #4ee6a6;
+  --on-accent: #04241a;
+  --selected: #0d1f18;
+  --warning: #f2b544;
+  --error: #ff6b5d;
+  --disabled: #7b8288;
+  --backdrop: #000000cc;
+}
+[data-theme='oled-red'] {
+  color-scheme: dark;
+  --bg: #000000;
+  --pane: #060202;
+  --field: #0b0404;
+  --rule: #3a1818;
+  --rule-strong: #5a2424;
+  --text: #f08070;
+  --muted: #b96256;
+  --dim: #7a4540;
+  --accent: #ff3b2f;
+  --on-accent: #1a0302;
+  --selected: #240a08;
+  --warning: #ffb199;
+  --error: #ff5c8a;
+  --disabled: #bd6a5e;
+  --backdrop: #000000cc;
+}
 :root {
   --sans: 'Bahnschrift SemiCondensed', 'Bahnschrift', 'Arial Narrow', 'Segoe UI', sans-serif;
   --mono: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
