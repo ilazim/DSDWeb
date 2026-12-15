@@ -7,6 +7,9 @@ through a small local bridge. Accounts sync settings, radio profiles, talkgroup 
 
 The first target is Windows 10/11 with desktop Chrome and Edge. macOS, Linux, Android, Firefox and Safari come later.
 
+Planned: an instance with a radio can share it with other users, who connect directly to it from a browser or the
+Android app, over the internet or on a LAN without an account. See the [Roadmap](#roadmap).
+
 ![The Monitor view after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-dark.png)
 
 | Light | Amber | Red |
@@ -34,6 +37,21 @@ Feasibility and implementation results:
 | 3. Live inputs | Microphone or virtual cable input with level and polarity; RTL-SDR over WebUSB with live retune, gain, PPM and recovery from dongle control faults. The controls are not in the app yet | [AGENTS.md](AGENTS.md#live-inputs) |
 | 4. Decoder console | Source, call cards, system and site, activity history, audio, spectrum, waterfall, constellation and eye diagram | `apps/web/` |
 | 5. Accounts and sync | Local IndexedDB store with an offline queue, last-write-wins sync and dsd-neo CSV import/export; Supabase migration with owner-only access. Not connected to a hosted project yet | [supabase/README.md](supabase/README.md) |
+
+## Roadmap
+
+| Phase | Scope |
+| --- | --- |
+| 7. Hardening | Long live runs in Chrome and Edge, voice following on real systems, in-band trunking, performance |
+| 8. Host and protocol | Share a receiver: direct WebRTC streams of live data and audio, with permissions enforced by the host |
+| 9. Membership, roles and relay | Invites, built-in and custom roles, control lock, audit log; a TURN relay for connections that can't go direct |
+| 10. Web client mode | Connect to a shared receiver from any modern browser, including Firefox and Safari |
+| 11. Android app | Client-only app (sideloaded APK, Android 8+) with background audio and an optional activity notification |
+| 12. Host extras | Several receivers per host, listener delay, host dashboard, host health |
+| 13. Headless host | A Linux service (x86-64 and Raspberry Pi) that runs the decoder and only feeds clients |
+| 14. Native Android | A native Kotlin client with the same protocol |
+
+The design, permissions and milestones are in [docs/remote-access.md](docs/remote-access.md).
 
 ## Layout
 
