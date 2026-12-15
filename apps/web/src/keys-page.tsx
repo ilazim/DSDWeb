@@ -70,12 +70,13 @@ export function KeysPage() {
             await refresh();
           }, 'Saved key profile.');
         }}>
-          <Row label="Name"><input aria-label="Profile name" value={name} maxLength={200} onChange={(event) => setName(event.target.value)} /></Row>
+          <Row label="Name"><input type="text" aria-label="Profile name" value={name} maxLength={200} onChange={(event) => setName(event.target.value)} /></Row>
           <Row label="Kind"><select aria-label="Key kind" value={kind} onChange={(event) => changeKind(event.target.value as Kind)}>
             {[...simpleKinds, ...structuredKinds].map((id) => <option key={id} value={id}>{id}</option>)}
           </select></Row>
           {structured ? <>
-            <table className="grid" aria-label="Key rows">
+            <table className="key-rows" aria-label="Key rows">
+              <colgroup>{structuredColumns[structured].map(({ label }) => <col key={label} />)}<col className="key-rows-end" /></colgroup>
               <thead><tr>{structuredColumns[structured].map(({ label }) => <th key={label}>{label}</th>)}<th /></tr></thead>
               <tbody>{rows.map((cells, index) => <tr key={index}>
                 {structuredColumns[structured].map(({ label, masked }, column) => <td key={label}>

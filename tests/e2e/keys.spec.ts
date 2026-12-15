@@ -62,7 +62,14 @@ test('keyring and DMR talkgroup map stay on the device, round-trip through the k
   await page.getByLabel('Use Site map').check();
   expect(await page.evaluate(() => document.body.textContent)).not.toMatch(new RegExp(secrets.join('|'), 'i'));
 
-  if (process.env.DSDWEB_KEYS_SHOT) await page.screenshot({ path: process.env.DSDWEB_KEYS_SHOT });
+  const shots = process.env.DSDWEB_KEYS_SHOT;
+  if (shots) {
+    await page.screenshot({ path: `${shots}\\keys-tab.png` });
+    for (const kind of ['vertex-keystreams', 'dmr-talkgroup-map']) {
+      await page.getByLabel('Key kind').selectOption(kind);
+      await page.screenshot({ path: `${shots}\\keys-${kind}.png` });
+    }
+  }
 
   await page.getByLabel('File passphrase').fill('correct horse');
   const download = page.waitForEvent('download');
