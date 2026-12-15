@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { keyFingerprint } from '@dsdweb/remote';
 import { useEffect, useRef, useState } from 'react';
+import { InternetConnect } from './internet-connect';
 import { QrCode } from './qr-code';
+import { internetAvailable } from './remote-internet';
 import {
   checkInvite, completeWithAnswer, createOffer, disconnect, forgetSavedReceiver, loadSavedReceiver, sendCommand, useRemote,
   type SavedReceiver,
@@ -49,6 +51,8 @@ function Connect() {
         </form>}
         <Outcome message="" error={check.error || (phase === 'idle' ? error : '')} />
       </section>
+
+      {internetAvailable && <InternetConnect />}
 
       <section aria-labelledby="offer-title">
         <Head title="Offer and answer" id="offer-title" />

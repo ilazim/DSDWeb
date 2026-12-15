@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { builtinRoles, createInvite, inviteRoleIds, keyFingerprint, type AuditRecord, type BuiltinRoleId, type MemberRecord, type PairReview } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
+import { InternetShare } from './internet-share';
 import { QrCode } from './qr-code';
 import { useHostService } from './remote-host';
+import { internetAvailable } from './remote-internet';
 import { Head, Outcome, Readout, Row, useRunner } from './ui';
 
 const roleLabel = (id: string) => builtinRoles[id as BuiltinRoleId]?.name ?? id;
@@ -27,6 +29,7 @@ export function SharePanel() {
   const [review, setReview] = useState<PairReview>();
   const [approveRole, setApproveRole] = useState<BuiltinRoleId>('listener');
   const [answer, setAnswer] = useState('');
+  const [mode, setMode] = useState<'lan' | 'internet'>('lan');
   const invites = useRunner();
   const pairing = useRunner();
   const actions = useRunner();
@@ -55,6 +58,13 @@ export function SharePanel() {
         <p className="note">Pairing works with no network service: codes are copied or shown as QR codes. The receiver's key fingerprint is
           pinned from the invite, so check that it matches.</p>
 
+        {internetAvailable && <div className="btns" role="group" aria-label="Sharing mode">
+          <button type="button" className="btn" aria-pressed={mode === 'lan'} onClick={() => setMode('lan')}>LAN</button>
+          <button type="button" className="btn" aria-pressed={mode === 'internet'} onClick={() => setMode('internet')}>Internet</button>
+        </div>}
+        {internetAvailable && mode === 'internet' && <InternetShare service={service} revision={revision} />}
+
+        {mode === 'lan' && <>
         <Head title="New invite" />
         <form onSubmit={(event) => {
           event.preventDefault();
@@ -113,6 +123,7 @@ export function SharePanel() {
           </div>}
         </div>}
         <Outcome message={pairing.message} error={pairing.error} />
+        </>}
       </section>
 
       <section aria-labelledby="members-title">
