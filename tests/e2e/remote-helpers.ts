@@ -13,8 +13,20 @@ export async function openApp(browser: Browser, url: string, remoteDebug = false
     // Keep every peer connection so a failed wait can say what state it was in.
     const peers: RTCPeerConnection[] = [];
     const Native = window.RTCPeerConnection;
-    window.RTCPeerConnection = class extends Native { constructor(config?: RTCConfiguration) { super(config); peers.push(this); } };
-    (window as unknown as { __peers: RTCPeerConnection[] }).__peers = peers;
+    const history: string[] = [];
+    const started = Date.now();
+    window.RTCPeerConnection = class extends Native {
+      constructor(config?: RTCConfiguration) {
+        super(config);
+        peers.push(this);
+        const note = (what: string) => history.push(`+${Date.now() - started}ms ${what} connection=${this.connectionState} ice=${this.iceConnectionState}`);
+        this.addEventListener('connectionstatechange', () => note('connectionstatechange'));
+        this.addEventListener('iceconnectionstatechange', () => note('iceconnectionstatechange'));
+        this.addEventListener('datachannel', (event) => { const channel = (event as RTCDataChannelEvent).channel; note(`datachannel ${channel.label}`); channel.addEventListener('close', () => note(`close ${channel.label}`)); });
+      }
+    };
+    (window as unknown as { __peers: RTCPeerConnection[]; __peerHistory: string[] }).__peers = peers;
+    (window as unknown as { __peerHistory: string[] }).__peerHistory = history;
   }, { debug: remoteDebug, idle: lockIdleMs });
   const page = await context.newPage();
   await page.goto(url);
@@ -33,8 +45,10 @@ export async function expectConnected(client: Page, host?: Page) {
     await expect.poll(async () => (await peerStates(client)).some((state) => state.startsWith('connection=connected')), { timeout: 60_000, intervals: [250, 500, 1000] }).toBe(true);
     await expect(client.getByLabel('Connection')).toBeVisible({ timeout: 20_000 });
   } catch (error) {
-    console.log('client peers:', JSON.stringify(await peerStates(client).catch(() => [])));
-    if (host) console.log('host peers:', JSON.stringify(await peerStates(host).catch(() => [])));
+    const history = (page: Page) => page.evaluate(() => (window as unknown as { __peerHistory?: string[] }).__peerHistory ?? []).catch(() => []);
+    console.log('client peers:', JSON.stringify(await peerStates(client).catch(() => [])), JSON.stringify(await history(client)));
+    console.log('client says:', JSON.stringify(await client.getByRole('alert').allTextContents().catch(() => [])));
+    if (host) console.log('host peers:', JSON.stringify(await peerStates(host).catch(() => [])), JSON.stringify(await history(host)));
     throw error;
   }
 }
