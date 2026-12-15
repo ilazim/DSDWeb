@@ -3,9 +3,12 @@ import type { Link } from './channel';
 import { AuditLog } from './audit';
 import { HostConnection, type AuditEntry } from './host';
 import type { HostDatabase, MemberRecord } from './host-db';
+import type { DirectoryEntry } from './directory';
 import { safetyNumber, type Identity } from './identity';
+import { ControlLock, hasControl, lockStateFor, type LockEvent } from './lock';
 import { InviteStore, MembersStore } from './members';
-import { builtinRoles, hasPermission, type BuiltinRoleId, type Role } from './permissions';
+import { builtinRoles, hasPermission, type Role } from './permissions';
+import { isBuiltinRoleId, resolveMemberRole, RolesStore } from './roles';
 import { decodePairOffer, type PairOffer } from './pairing';
 import { acceptOffer, type PeerOptions } from './peer';
 import type { Topic } from './protocol';
@@ -24,6 +27,10 @@ export interface HostServiceOptions {
   /** The shortest time between spectrum frames, in ms (default 100, i.e. 10 fps). */
   spectrumIntervalMs?: number;
   now?: () => number;
+  /** How often open connections are checked against the member store and the account directory, in ms (default 30 s, at most 60 s). */
+  recheckMs?: number;
+  /** The control lock expires after this many ms without a control command (default 60 s). */
+  lockIdleMs?: number;
 }
 
 /** A pairing request that the host has checked and not yet answered. */
@@ -33,7 +40,9 @@ export interface PairReview {
   inviteId?: string;
   /** True for a device that is already a member. */
   known: boolean;
-  suggestedRole: BuiltinRoleId;
+  suggestedRole: string;
+  /** Set when the invite is a guest invite: the membership lasts this many seconds from approval. */
+  guestSeconds?: number;
   safetyNumber: string;
   offer: PairOffer;
 }
@@ -45,8 +54,10 @@ export interface ConnectedClient {
   since: number;
 }
 
-const roleIdOf = (name: string): BuiltinRoleId | undefined =>
-  (Object.keys(builtinRoles) as BuiltinRoleId[]).find((id) => builtinRoles[id].name === name);
+const roleIdOf = (name: string): string | undefined =>
+  Object.keys(builtinRoles).find((id) => builtinRoles[id as keyof typeof builtinRoles].name === name);
+
+export type DirectorySource = () => Promise<DirectoryEntry[]>;
 
 /**
  * The host side of remote access: it owns the members, invites and audit log, pairs new devices, and sits between the
@@ -54,19 +65,28 @@ const roleIdOf = (name: string): BuiltinRoleId | undefined =>
  * `HostConnection`, and commands only reach the decoder after `decideCommand` allowed them.
  */
 export class HostService {
+  readonly roles: RolesStore;
+  readonly lock: ControlLock;
   readonly members: MembersStore;
   readonly invites: InviteStore;
   readonly audit: AuditLog;
   readonly #options: HostServiceOptions;
   readonly #connections = new Set<{ connection: HostConnection; info: ConnectedClient }>();
   readonly #listeners = new Set<() => void>();
+  #directory?: DirectorySource;
+  #timers: ReturnType<typeof setInterval>[] = [];
+  #rechecking?: Promise<void>;
   #enabled = false;
   #lastSpectrum = 0;
   #spectrumSeq = 0;
 
   constructor(options: HostServiceOptions) {
     this.#options = options;
-    this.members = new MembersStore(options.db, options.now);
+    this.roles = new RolesStore(options.db);
+    this.members = new MembersStore(options.db, options.now, this.roles);
+    this.lock = new ControlLock({ idleMs: options.lockIdleMs, now: options.now });
+    this.lock.onEvent((event) => this.#lockEvent(event));
+    this.lock.onChange(() => this.#pushLock());
     this.invites = new InviteStore(options.db, options.now);
     this.audit = new AuditLog(options.db, { now: options.now });
   }

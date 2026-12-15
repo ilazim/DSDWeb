@@ -3,9 +3,10 @@ import type { Channel, Link } from './channel';
 import { randomToken } from './encoding';
 import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum } from './filter';
 import { clientStatement, hostStatement, verifySignature, type Identity } from './identity';
+import { hasControl, mayTakeOver, type ControlLock } from './lock';
 import { hasPermission, type Role } from './permissions';
 import {
-  decodeClientMessage, encodeMessage, envelope, limits, type ClientMessage, type ErrorCode, type HostMessage, type Topic,
+  decodeClientMessage, encodeMessage, envelope, limits, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type Topic,
 } from './protocol';
 
 export type AuditEntry =
@@ -24,6 +25,8 @@ export interface HostOptions {
   history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }): Promise<{ items: unknown[]; next?: number }>;
   audit?(entry: AuditEntry): void;
   handshakeTimeoutMs?: number;
+  /** The control lock shared by the connections of one host. Without it control commands are not serialized. */
+  lock?: ControlLock;
 }
 
 const maxBuffered = 8 * 1024 * 1024;
@@ -142,6 +145,11 @@ export class HostConnection {
   }
 
   #name?: string;
+  #display?: string;
+
+  /** The name other clients see for this one: the host's stored member name, not what the client announced. */
+  setLabel(name: string) { this.#display = name; }
+  #label() { return this.#display || (this.#name ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim() || 'Client'; }
 
   async #auth(message: ClientMessage) {
     if (message.type !== 'auth') return this.#reject('expected auth');
@@ -169,6 +177,7 @@ export class HostConnection {
       case 'ping': this.#send({ ...envelope('pong'), t: message.t }); return;
       case 'request': return await this.#request(role, message);
       case 'history': return await this.#history(role, message);
+      case 'lock': return this.#lock(role, message);
       default: return this.#reject('unexpected message');
     }
   }
@@ -191,6 +200,12 @@ export class HostConnection {
       const text = { unknown_command: 'unknown command', denied: 'not permitted', invalid_params: 'invalid parameters' }[decision.reason];
       return this.#reply(id, false, { code: decision.reason, message: text });
     }
+    // The lock is checked right after the role: every command that needs a control permission is serialized through it.
+    const lock = this.#options.lock;
+    if (lock && decision.permission.startsWith('control.') && !lock.guard(clientKey, this.#label())) {
+      this.#options.audit?.({ type: 'denied', clientKey, command, reason: 'locked' });
+      return this.#reply(id, false, { code: 'locked', message: 'another client holds the control lock' });
+    }
     this.#options.audit?.({ type: 'request', clientKey, command });
     this.#pending++;
     try {
@@ -207,6 +222,29 @@ export class HostConnection {
     } catch {
       this.#reply(id, false, { code: 'failed', message: 'command failed' });
     } finally { this.#pending--; }
+  }
+
+  /** Sends the lock state this connection may see (nothing for roles without control permissions). */
+  sendLockState(state: LockStateMessage | undefined): boolean {
+    if (this.#state !== 'ready' || !state) return false;
+    return this.#send({ ...envelope('lock_state'), state });
+  }
+
+  #lock(role: Role, message: Extract<ClientMessage, { type: 'lock' }>) {
+    const { id, action } = message;
+    const lock = this.#options.lock;
+    const clientKey = this.#clientKey;
+    const deny = () => {
+      this.#options.audit?.({ type: 'denied', clientKey, command: `lock.${action}`, reason: 'denied' });
+      this.#reply(id, false, { code: 'denied', message: 'not permitted' });
+    };
+    if (!lock || !hasControl(role) || (action === 'takeover' && !mayTakeOver(role))) return deny();
+    const name = this.#label();
+    if (action === 'release') return this.#reply(id, true, { status: lock.release(clientKey) ? 'released' : 'not held' });
+    if (action === 'takeover') { lock.takeOver(clientKey, name); return this.#reply(id, true, { status: 'held' }); }
+    const result = lock.request(clientKey, name);
+    if (result === 'full') return this.#reply(id, false, { code: 'busy', message: 'too many requests' });
+    this.#reply(id, true, { status: result === 'granted' ? 'held' : 'requested' });
   }
 
   async #history(role: Role, message: Extract<ClientMessage, { type: 'history' }>) {

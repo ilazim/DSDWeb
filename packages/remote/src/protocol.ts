@@ -20,7 +20,7 @@ export const limits = {
 
 export const errorCodes = [
   'bad_message', 'unsupported_version', 'too_large', 'unauthorized', 'denied', 'unknown_command',
-  'invalid_params', 'busy', 'failed', 'timeout', 'closed',
+  'invalid_params', 'busy', 'failed', 'timeout', 'closed', 'locked',
 ] as const;
 export type ErrorCode = (typeof errorCodes)[number];
 
@@ -47,6 +47,14 @@ export type RoleSummary = z.infer<typeof roleSummarySchema>;
 
 const errorBody = z.strictObject({ code: z.enum(errorCodes), message: text(200) });
 export const historyKinds = ['events', 'recordings'] as const;
+export const lockActions = ['request', 'release', 'takeover'] as const;
+/** What a client with control permissions is told about the control lock. `requests` is filled only for the holder and for member managers. */
+export const lockStateSchema = z.strictObject({
+  holder: z.strictObject({ name: text(64), you: z.boolean() }).nullable(),
+  requests: z.array(text(64)).max(16),
+  idleLeftMs: z.number().int().min(0).max(3_600_000).optional(),
+});
+export type LockStateMessage = z.infer<typeof lockStateSchema>;
 export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const;
 
 /** Sent by a client to the host. */
@@ -58,6 +66,7 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
     id: requestId, kind: z.enum(historyKinds),
     before: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(limits.historyPage),
   }),
+  message('lock', { id: requestId, action: z.enum(lockActions) }),
   message('ping', { t: z.number() }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
@@ -80,6 +89,7 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     items: z.array(z.record(z.string(), z.unknown())).max(limits.historyPage), next: z.number().int().min(0).optional(),
   }),
   message('error', { id: requestId.optional(), error: errorBody }),
+  message('lock_state', { state: lockStateSchema }),
   message('pong', { t: z.number() }),
 ]);
 export type HostMessage = z.infer<typeof hostMessageSchema>;

@@ -3,6 +3,26 @@ import type { AuditRecord, HostDatabase } from './host-db';
 
 const cut = (text: string | undefined, max: number) => text === undefined ? undefined : text.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
 
+export interface AuditFilter {
+  /** Event types to keep; empty or absent keeps all. */
+  types?: readonly string[];
+  /** A member's device key. */
+  clientKey?: string;
+  from?: number;
+  to?: number;
+}
+
+const matches = (row: AuditRecord, filter: AuditFilter) =>
+  (!filter.types?.length || filter.types.includes(row.type)) && (!filter.clientKey || row.clientKey === filter.clientKey)
+  && (filter.from === undefined || row.at >= filter.from) && (filter.to === undefined || row.at <= filter.to);
+
+const csvColumns = ['time', 'type', 'name', 'clientKey', 'command', 'reason', 'detail'] as const;
+function csvCell(value: unknown): string {
+  let text = value === undefined || value === null ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
 /** The host's audit log: control actions, connections, denials and membership changes. It stays on the host and can be exported. */
 export class AuditLog {
   readonly #listeners: (() => void)[] = [];
@@ -43,8 +63,28 @@ export class AuditLog {
     return rows;
   }
 
-  async exportJson(): Promise<string> {
-    return JSON.stringify((await this.db.getAll('audit')).map(({ id: _id, ...row }) => row), null, 2);
+  /** Newest first, narrowed by event type, member (device key) and time. */
+  async query(filter: AuditFilter = {}, limit = 2000): Promise<AuditRecord[]> {
+    const rows: AuditRecord[] = [];
+    const tx = this.db.transaction('audit');
+    for (let cursor = await tx.store.openCursor(undefined, 'prev'); cursor && rows.length < limit; cursor = await cursor.continue()) {
+      if (matches(cursor.value, filter)) rows.push(cursor.value);
+    }
+    await tx.done;
+    return rows;
+  }
+
+  async exportJson(filter: AuditFilter = {}): Promise<string> {
+    return JSON.stringify((await this.query(filter)).reverse().map(({ id: _id, ...row }) => row), null, 2);
+  }
+
+  /** CSV with a header row. Cells that a spreadsheet could take for a formula are prefixed with an apostrophe. */
+  async exportCsv(filter: AuditFilter = {}): Promise<string> {
+    const lines = [csvColumns.join(',')];
+    for (const row of (await this.query(filter)).reverse()) {
+      lines.push([new Date(row.at).toISOString(), ...csvColumns.slice(1).map((column) => row[column as keyof AuditRecord])].map(csvCell).join(','));
+    }
+    return `${lines.join('\r\n')}\r\n`;
   }
 
   async clear(): Promise<void> {
