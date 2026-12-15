@@ -5,7 +5,7 @@ import { radioKeySchema, type RadioKey } from '@dsdweb/shared';
 export const selectedKeysKey = 'dsdweb.keys-selected';
 export const database = 'dsdweb-device-keys';
 
-/** Kinds the form can build from one value; structured kinds (keyrings, maps, keystreams, TETRA) are not offered. */
+/** Kinds the form can build from one value; structured kinds live in keys-structured.ts (TETRA is not offered). */
 export const simpleKinds = [
   'basic-privacy', 'hytera-bp', 'aes', 'rc4-des', 'nxdn-dpmr-scrambler', 'tyt-bp', 'tyt-pc4', 'retevis-rc2', 'tyt-aes',
   'baofeng-pc5', 'csi-ee72', 'kenwood-scrambler', 'anytone-bp', 'm17-scrambler', 'm17-aes',
