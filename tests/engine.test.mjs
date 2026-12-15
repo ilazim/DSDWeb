@@ -37,6 +37,17 @@ for (const [name, fixture, mode, expected, minMatches] of cases) {
   });
 }
 
+test('P25 Phase 1 control fixture logs its system identity', () => {
+  const { log } = replay('p25p1-identity', 'p25p1_c4fm_cc', ['-f1', '-o', 'null']);
+  assert.match(log, /WACN: BEE00; SYS: 14C; NAC\/CC: 140; RFSS: 005; Site: 009;/);
+});
+
+test('DMR Tier III control fixture logs its control data', () => {
+  const { log } = replay('dmr-t3-identity', 'dmr_t3_cc', ['-fs', '-o', 'null']);
+  assert.match(log, /Color Code=01 \| CSBK/);
+  assert.match(log, /Connect Plus Control Channel - Net ID: 171 Site ID: 6/);
+});
+
 test('M17 Codec2 produces nonzero PCM', () => {
   const { log, stdout } = replay('m17-codec2', 'm17', ['-fz', '-Z', '-o', '-']);
   assert.match(log, /SRC: N0CALL/);

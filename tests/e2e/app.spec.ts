@@ -67,6 +67,39 @@ test('I/Q replay draws DSP frames on all four canvases', async ({ page }, testIn
   await testInfo.attach('I/Q signal plots', { path, contentType: 'image/png' });
 });
 
+test('control channel replays show the decoded system identity and decoder log', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  await page.goto(String(testInfo.config.metadata.previewURL));
+  const system = page.getByRole('region', { name: 'System & site' });
+  const field = (name: string) => system.getByText(name, { exact: true }).locator('xpath=following-sibling::dd[1]');
+  for (const { fixture, mode } of [{ fixture: 'p25p1_c4fm_cc', mode: 'p25-phase1' }, { fixture: 'dmr_t3_cc', mode: 'dmr' }]) {
+    const base = resolve('third_party/dsd-neo/tests/fixtures/iq', fixture);
+    await page.getByLabel('Input source').selectOption('iq');
+    await page.getByLabel('I/Q sidecar').setInputFiles(`${base}.iq.json`);
+    await page.getByLabel('I/Q data').setInputFiles(`${base}.iq`);
+    await page.getByLabel('Decode mode').selectOption(mode);
+    await page.getByRole('button', { name: 'Start decode' }).click();
+    await expect(page.getByRole('status')).toHaveText('Replay complete', { timeout: 30_000 });
+    if (mode === 'p25-phase1') {
+      await expect(field('Type')).toHaveText('P25 trunked');
+      await expect(field('NAC')).toHaveText('0x140');
+      await expect(field('WACN')).toHaveText('BEE00');
+      await expect(field('System ID')).toHaveText('0x14C');
+      await expect(field('RFSS')).toHaveText('5');
+      await expect(field('Site')).toHaveText('9');
+    } else {
+      await expect(field('Colour code')).toHaveText('1');
+      await expect(system.getByText('NAC', { exact: true })).toHaveCount(0);
+    }
+    await page.getByLabel('Event filter').selectOption('decoder');
+    const log = page.getByLabel('Decoder log');
+    await expect(log).toContainText(mode === 'dmr' ? 'Color Code=01' : 'Network Status Broadcast');
+    const lines = (await log.textContent())!.split('\n').length;
+    expect(lines).toBeLessThanOrEqual(500);
+    await page.getByLabel('Event filter').selectOption('all');
+  }
+});
+
 test('plots toggle removes the canvases, is remembered and defaults to on', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(String(testInfo.config.metadata.previewURL));

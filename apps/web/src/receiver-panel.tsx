@@ -64,6 +64,12 @@ export function ReceiverPanel({ command }: { command?: ApiCommand }) {
   );
 }
 
+const systemTypes: Record<string, string> = {
+  p25_trunked: 'P25 trunked', dmr_tier3: 'DMR Tier III', dmr_capacity_plus: 'DMR Capacity Plus',
+  dmr_connect_plus: 'DMR Connect Plus', dmr_xpt: 'DMR XPT', nxdn_trunked: 'NXDN trunked',
+};
+const systemTypeLabel = (type?: string | null) => (type ? systemTypes[type] ?? type : undefined);
+
 /** The large frequency readout and system identity band across the top of the monitor. */
 export function SystemPanel({ tunedHz }: { tunedHz?: number }) {
   const system = useReceiver((state) => state.system);
@@ -83,12 +89,36 @@ export function SystemPanel({ tunedHz }: { tunedHz?: number }) {
   const showNotice = !ended && notice && !/^(?:Input|RF) Level CLIP\b/i.test(notice);
   const role = system?.vc_freq_hz ? 'Voice channel' : system?.cc_freq_hz ? 'Control channel' : '';
   const [whole, fraction] = frequency ? (frequency / 1e6).toFixed(6).split('.') : [];
+  const identity = system?.identity;
+  const hex = (value: number, width = 1) => `0x${value.toString(16).toUpperCase().padStart(width, '0')}`;
+  const p25 = protocol.startsWith('P25');
+  const nacValue = identity?.nac ?? (p25 ? nac : undefined);
+  const wacn = identity?.wacn ?? current?.wacn;
+  const sysid = identity?.sysid ?? current?.sysid;
+  const rfss = identity?.rfss ?? current?.rfss;
+  const site = identity?.site ?? current?.site;
+  const dmr = identity?.family === 1;
+  const nxdn = identity?.family === 3;
+  const part = (key: string, value: string | undefined): [string, string][] => (value ? [[key, value]] : []);
   const ids: [string, string][] = [
     ['Protocol', protocol],
-    ...(protocol.startsWith('P25') && nac !== undefined ? [['NAC', `0x${nac.toString(16).toUpperCase().padStart(3, '0')}`] as [string, string]] : []),
-    ...(current?.wacn != null ? [['WACN', current.wacn.toString(16).toUpperCase()] as [string, string]] : []),
-    ['System ID', current ? `0x${current.sysid.toString(16).toUpperCase()}` : '—'],
-    ['Site', current ? `RFSS ${current.rfss} · Site ${current.site}` : '—'],
+    ...part('Type', systemTypeLabel(identity?.system_type)),
+    ...part('NAC', nacValue != null ? hex(nacValue, 3) : undefined),
+    ...part('WACN', wacn != null ? wacn.toString(16).toUpperCase() : undefined),
+    ...(dmr ? [
+      ...part('Colour code', identity.color_code != null ? String(identity.color_code) : undefined),
+      ...part('Net', identity.dmr_net != null ? String(identity.dmr_net) : undefined),
+      ...part('Site', identity.site_text || (identity.dmr_site != null ? String(identity.dmr_site) : undefined)),
+      ...part('System code', identity.dmr_t3_syscode != null ? hex(identity.dmr_t3_syscode) : undefined),
+    ] : nxdn ? [
+      ...part('RAN', identity.ran != null ? String(identity.ran) : undefined),
+      ...part('System', identity.nxdn_sys != null ? String(identity.nxdn_sys) : undefined),
+      ...part('Site', identity.nxdn_site != null ? String(identity.nxdn_site) : undefined),
+    ] : [
+      ['System ID', sysid != null ? hex(sysid) : '—'],
+      ['RFSS', rfss != null ? String(rfss) : '—'],
+      ['Site', site != null ? String(site) : '—'],
+    ] as [string, string][]),
     ['Sync', syncLabel(sync)],
   ];
   return (

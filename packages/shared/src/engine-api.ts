@@ -60,11 +60,22 @@ export interface RadioPosition {
   sender_scope?: { kind: number; a?: number; b?: number };
 }
 
+/** Site identity received on the carrier; a part no checked message carried is null. */
+export interface SystemIdentity {
+  family: number;
+  system_type: 'p25_trunked' | 'dmr_tier3' | 'dmr_capacity_plus' | 'dmr_connect_plus' | 'dmr_xpt' | 'nxdn_trunked' | null;
+  nac?: number | null; wacn?: number | null; sysid?: number | null; rfss?: number | null; site?: number | null;
+  color_code?: number | null; dmr_net?: number | null; dmr_site?: number | null; dmr_t3_syscode?: number | null;
+  site_text?: string;
+  ran?: number | null; nxdn_sys?: number | null; nxdn_site?: number | null;
+}
+
 export interface ApiTelemetryByTopic {
   call: { type: 'call'; seq: number; slots: CallSlot[] };
   system: {
     type: 'system'; seq: number; protocol?: string; synctype: number; trunking?: boolean;
     vc_freq_hz?: number; cc_freq_hz?: number; center_freq_hz?: number;
+    identity?: SystemIdentity;
     p25_neighbors?: { freq_hz: number; wacn: number | null; sysid: number; rfss: number; site: number; current_cc: boolean }[];
   };
   status: { type: 'status'; seq: number; synctype: number; message: { text: string; expires: number } | null }

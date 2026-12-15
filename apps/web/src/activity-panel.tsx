@@ -7,7 +7,9 @@ const categories = ['Other', 'Status', 'Voice', 'Data', 'Control', 'System'];
 
 export function ActivityPanel() {
   const events = useReceiver((state) => state.events);
+  const log = useReceiver((state) => state.log);
   const [filter, setFilter] = useState('all');
+  const decoder = filter === 'decoder';
   const visible = events.filter((row) => {
     if (filter === 'text') return Boolean(row.text?.trim());
     if (filter === 'alias') return Boolean(row.alias?.trim());
@@ -17,16 +19,19 @@ export function ActivityPanel() {
   return (
     <section className="log" aria-labelledby="activity-title">
       <Head title="Event log" id="activity-title">
-        <span className="muted">{visible.length} / {events.length}</span>
+        <span className="muted">{decoder ? `${log.length} lines` : `${visible.length} / ${events.length}`}</span>
         <select aria-label="Event filter" className="filter-input w-auto" value={filter} onChange={(event) => setFilter(event.target.value)}>
           <option value="all">All events</option>
           <option value="text">Text messages</option>
           <option value="alias">Talker aliases</option>
           <option value="gps">GPS events</option>
           {categories.map((label, index) => <option key={label} value={index}>{label}</option>)}
+          <option value="decoder">Decoder log (control data)</option>
         </select>
       </Head>
-      {visible.length === 0 ? <p className="empty-row">{events.length ? 'No events match this filter.' : 'Decoded events will appear here.'}</p> : (
+      {decoder ? (log.length === 0 ? <p className="empty-row">Decoder output will appear here.</p>
+        : <pre className="decoder-log" aria-label="Decoder log" tabIndex={0}>{log.slice().reverse().join('\n')}</pre>
+      ) : visible.length === 0 ? <p className="empty-row">{events.length ? 'No events match this filter.' : 'Decoded events will appear here.'}</p> : (
         <table className="grid" aria-label="Event history">
           <thead><tr><th>Time</th><th>Type</th><th>System</th><th>Event</th><th>Detail</th></tr></thead>
           <tbody>
