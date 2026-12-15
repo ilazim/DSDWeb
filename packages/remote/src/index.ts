@@ -12,4 +12,5 @@ export {
   ManualSignaling, encodeSignal, decodeSignal, maxSignalText,
   type SignalDescription, type SignalingAdapter, type ManualClientIO,
 } from './signaling';
+export * from './audio';
 export { createClientOffer, acceptOffer, type ClientOffer, type HostAnswer, type PeerOptions } from './peer';

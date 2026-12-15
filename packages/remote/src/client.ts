@@ -15,6 +15,7 @@ export class RemoteError extends Error {
 
 type Live = Extract<HostMessage, { type: 'live' }>;
 type Spectrum = Extract<HostMessage, { type: 'spectrum' }>;
+type Audible = Extract<HostMessage, { type: 'audible' }>;
 
 export interface ClientOptions {
   link: Link;
@@ -40,6 +41,9 @@ export class ClientConnection {
   readonly #live: ((frame: Live) => void)[] = [];
   readonly #spectrum: ((frame: Spectrum) => void)[] = [];
   readonly #closed: ((reason: string) => void)[] = [];
+  readonly #audible: ((frame: Audible) => void)[] = [];
+  readonly #rtc: ((sdp: string) => void)[] = [];
+  readonly #pendingRtc: string[] = [];
   #handshake?: { resolve(message: HostMessage): void; reject(error: Error): void };
   #open = true;
   #next = 0;
@@ -56,6 +60,18 @@ export class ClientConnection {
   onLive(listener: (frame: Live) => void) { this.#live.push(listener); }
   onSpectrum(listener: (frame: Spectrum) => void) { this.#spectrum.push(listener); }
   onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
+  /** Calls audible now, with the delay the audio carries (see `HostAudio.publishAudible`). */
+  onAudible(listener: (frame: Audible) => void) { this.#audible.push(listener); }
+  /** The host's renegotiation offers, which carry the audio track. Answer with `sendRtcAnswer`. */
+  onRtcOffer(listener: (sdp: string) => void) {
+    this.#rtc.push(listener);
+    for (const sdp of this.#pendingRtc.splice(0)) listener(sdp);
+  }
+  sendRtcAnswer(sdp: string) {
+    if (!this.#open || !this.#role) throw new RemoteError('closed', 'not connected');
+    this.#options.link.reliable.send(encodeMessage({ ...envelope('rtc'), kind: 'answer', sdp }));
+  }
+  get peer(): RTCPeerConnection | undefined { return this.#options.link.peer; }
 
   close() { this.#end('closed'); this.#options.link.close(); }
 
@@ -149,6 +165,12 @@ export class ClientConnection {
     if (!this.#role) return;
     switch (message.type) {
       case 'live': this.#live.forEach((listener) => listener(message)); return;
+      case 'audible': this.#audible.forEach((listener) => listener(message)); return;
+      case 'rtc':
+        // The host offers right after `ready`, possibly before the app has attached its audio handler.
+        if (this.#rtc.length) this.#rtc.forEach((listener) => listener(message.sdp));
+        else this.#pendingRtc.push(message.sdp);
+        return;
       case 'reply': case 'history_page': this.#settle(message.id, message); return;
       case 'error':
         if (message.id) this.#settle(message.id, message);

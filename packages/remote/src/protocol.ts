@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
-import { permissions } from './permissions';
+import { maxDelaySeconds, permissions } from './permissions';
 import { utf8Length } from './encoding';
 
 export const PROTOCOL_VERSION = 1;
@@ -45,6 +45,17 @@ export const roleSummarySchema = z.strictObject({
 });
 export type RoleSummary = z.infer<typeof roleSummarySchema>;
 
+/** In-band renegotiation: the host adds the audio track after it knows the role, so no code exchange is needed. */
+const rtcBody = <K extends 'offer' | 'answer'>(kind: K) => ({ kind: z.literal(kind), sdp: z.string().min(1).max(32 * 1024) });
+/** What is audible right now, in step with the audio: only calls the role was allowed to hear. */
+const audibleCall = z.strictObject({
+  slot: z.number().int().min(0).max(7),
+  tg_id: z.number().int().min(0).max(0xffffff),
+  tg_text: text(64).optional(),
+  protocol_label: text(32).optional(),
+});
+export type AudibleCall = z.infer<typeof audibleCall>;
+
 const errorBody = z.strictObject({ code: z.enum(errorCodes), message: text(200) });
 export const historyKinds = ['events', 'recordings'] as const;
 export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const;
@@ -59,6 +70,7 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
     before: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(limits.historyPage),
   }),
   message('ping', { t: z.number() }),
+  message('rtc', rtcBody('answer')),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
@@ -81,6 +93,11 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   }),
   message('error', { id: requestId.optional(), error: errorBody }),
   message('pong', { t: z.number() }),
+  message('rtc', rtcBody('offer')),
+  message('audible', {
+    delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000),
+    calls: z.array(audibleCall).max(8),
+  }),
 ]);
 export type HostMessage = z.infer<typeof hostMessageSchema>;
 

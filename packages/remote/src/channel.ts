@@ -20,6 +20,8 @@ export interface Link {
   /** Normalized DTLS fingerprint of the peer's certificate, from the SDP it sent. */
   remoteFingerprint: string;
   close(): void;
+  /** The WebRTC connection under the channels, when there is one. Audio tracks are negotiated on it. */
+  peer?: RTCPeerConnection;
 }
 
 export function wrapDataChannel(channel: RTCDataChannel): Channel {
