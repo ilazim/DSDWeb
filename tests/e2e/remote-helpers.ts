@@ -55,8 +55,12 @@ export async function pair(host: Page, client: Page, role: string, name: string)
   await host.getByLabel('Share this receiver').check();
   await host.getByLabel('Invite role').selectOption({ label: role });
   await host.getByLabel('Receiver name').fill('Roof receiver');
+  // An earlier pairing leaves its invite on screen; wait for the new one so the old, used one is never handed to the client.
+  const invitebox = host.getByLabel('Invite text');
+  const before = (await invitebox.count()) ? await invitebox.inputValue() : '';
   await host.getByRole('button', { name: 'Create invite' }).click();
-  const invite = await host.getByLabel('Invite text').inputValue();
+  await expect(invitebox).not.toHaveValue(before);
+  const invite = await invitebox.inputValue();
   expect(invite).toMatch(/^dsdweb-invite1\./);
   await expect(host.getByRole('img', { name: 'Invite QR code' })).toBeVisible();
 
