@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { EngineAudio } from '@dsdweb/engine';
 import { useEffect, useRef } from 'react';
+import { Readout } from './ui';
 
-const shortcuts = [
+const shortcuts: [string, string][] = [
   ['Space', 'Start / stop (or connect the selected input)'], ['M', 'Toggle mute'],
   ['+ / −', 'Change volume by 5%'], ['H', 'Hold the first active group call'],
   ['S', 'Skip the first active group call'], ['?', 'Show keyboard shortcuts'],
@@ -36,11 +37,11 @@ export function Shortcuts({ audio }: { audio: EngineAudio }) {
     return () => window.removeEventListener('keydown', keydown);
   }, [audio]);
   return <>
-    <button type="button" className="button mt-2" onClick={show}>Keyboard shortcuts</button>
-    <dialog className="shortcut-dialog panel" ref={dialog} aria-labelledby="shortcut-title">
-      <h2 id="shortcut-title">Keyboard shortcuts</h2>
-      <dl className="readout my-4">{shortcuts.map(([key, action]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{action}</dd></div>)}</dl>
-      <form method="dialog"><button className="button" autoFocus>Close</button></form>
+    <button type="button" className="cell" onClick={show} aria-label="Keyboard shortcuts" title="Keyboard shortcuts">?</button>
+    <dialog className="dialog" ref={dialog} aria-labelledby="shortcut-title">
+      <div className="head"><h2 id="shortcut-title">Keyboard shortcuts</h2></div>
+      <Readout items={shortcuts} />
+      <form method="dialog" className="btns single"><button className="btn" autoFocus>Close</button></form>
     </dialog>
   </>;
 }

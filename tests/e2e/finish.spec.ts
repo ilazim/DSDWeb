@@ -14,10 +14,12 @@ test('records a decoded call to OPFS, restores it after reload and deletes it', 
   const status = page.getByRole('status');
   await expect(status).toHaveText(/^(Replay complete|Failed)$/, { timeout: 15_000 });
   await expect(status).toHaveText('Replay complete');
-  const recordings = page.getByRole('region', { name: 'Call recordings' });
+  await page.getByRole('tab', { name: 'Recordings' }).click();
+  const recordings = page.getByRole('tabpanel', { name: 'Recordings' });
   const row = recordings.getByRole('listitem').filter({ hasText: /P25p1_slot1_TG1_src1_.*\.wav/ });
   await expect(row).toBeVisible();
   await page.reload();
+  await page.getByRole('tab', { name: 'Recordings' }).click();
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Play', exact: true }).click();
   const player = recordings.locator('audio');
@@ -35,6 +37,7 @@ test('records a decoded call to OPFS, restores it after reload and deletes it', 
   await row.getByRole('button', { name: 'Delete' }).click();
   await expect(recordings.getByText('No saved calls.')).toBeVisible();
   await page.reload();
+  await page.getByRole('tab', { name: 'Recordings' }).click();
   await expect(row).toHaveCount(0);
 });
 
@@ -70,6 +73,7 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
   await expect(page.getByRole('status')).toHaveText(/^(Replay complete|Failed)$/, { timeout: 15_000 });
   await expect(page.getByText('18.5 dB')).toBeVisible();
   await expect(page.getByText('101 / 3')).toBeVisible();
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
   const map = page.getByRole('img', { name: 'Radio position map' });
   await expect(map.locator('circle')).toHaveCount(1);
   await expect(map.locator('image')).toHaveCount(0);
@@ -93,6 +97,7 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
     expect(result.verticalsMeetEdges).toBe(true);
   }
   await checkGrid();
+  await page.getByRole('tab', { name: 'Monitor' }).click();
   for (const option of ['Text messages', 'Talker aliases', 'GPS events']) {
     await page.getByLabel('Event filter').selectOption({ label: option });
     await expect(page.getByText('Fixture data', { exact: true })).toBeVisible();
@@ -103,10 +108,12 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
   await info.attach('Phase 4 console at 1280 px', { path: screenshot, contentType: 'image/png' });
   await page.setViewportSize({ width: 1024, height: 768 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
   await checkGrid();
   const mapScreenshot = info.outputPath('radio-positions-1024.png');
   await page.getByRole('region', { name: 'Radio positions' }).screenshot({ path: mapScreenshot });
   await info.attach('Radio positions at 1024 px', { path: mapScreenshot, contentType: 'image/png' });
+  await page.getByRole('tab', { name: 'Monitor' }).click();
   await page.locator('h1').click();
   await page.keyboard.press('?');
   await expect(page.getByRole('dialog')).toBeVisible();

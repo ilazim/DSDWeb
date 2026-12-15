@@ -9,5 +9,5 @@ export function UtcClock() {
     const timer = setInterval(() => setNow(format(new Date())), 1000);
     return () => clearInterval(timer);
   }, []);
-  return <time className="micro muted" aria-label="UTC time">UTC {now}</time>;
+  return <time className="cell" aria-label="UTC time">UTC <b>{now}</b></time>;
 }

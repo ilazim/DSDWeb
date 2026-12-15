@@ -141,7 +141,7 @@ test('browser decodes bridge PCM and sends a native rigctl retune', async ({ pag
       await page.getByLabel('Decode mode').selectOption('p25-phase1');
       await page.getByRole('button', { name: 'Connect', exact: true }).click();
       await expect(page.getByRole('status')).toHaveText('Decoding');
-      await expect(page.getByRole('article', { name: /Slot \d+ call/ }).getByText('TG 1', { exact: true })).toBeVisible();
+      await expect(page.getByRole('row', { name: /Slot \d+ call/ }).getByText('TG 1', { exact: true })).toBeVisible();
       await page.getByLabel('Bridge frequency (MHz)').fill('390.5');
       await page.getByRole('button', { name: 'Tune bridge' }).click();
       await expect.poll(() => frequency).toBe(390_500_000);

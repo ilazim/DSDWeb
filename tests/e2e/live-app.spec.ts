@@ -21,7 +21,7 @@ test('app connects the fake microphone, decodes and releases the track on Stop',
   // The browser starts pumping the fake capture independently of the decoder handshake.
   await expect.poll(() => page.locator('meter').evaluate((meter: HTMLMeterElement) => meter.value),
     { timeout: 15_000, message: 'fake microphone delivers non-silent audio after startup' }).toBeGreaterThan(0);
-  await expect(page.getByRole('article', { name: 'Slot 1 call' }).getByText('TG 1', { exact: true })).toBeVisible();
+  await expect(page.getByRole('row', { name: 'Slot 1 call' }).getByText('TG 1', { exact: true })).toBeVisible();
   await page.getByLabel('Invert polarity').check();
   await page.getByRole('button', { name: 'Stop' }).click();
   await expect(page.getByRole('status')).toHaveText('Stopped');
@@ -77,28 +77,36 @@ test('app connects RTL-SDR, updates live controls and recovers on retune', async
   await expect(tuned).toHaveText('390.788000 MHz');
   await expect(radio.locator('div').filter({ hasText: 'Reopens' }).locator('dd')).toHaveText('1');
   await expect(radio.locator('div').filter({ hasText: 'Bytes read' }).locator('dd')).toHaveText(/[1-9]/);
-  const trunking = page.getByRole('region', { name: 'Trunking', exact: true });
-  await trunking.getByLabel('Import channel map CSV').setInputFiles({ name: 'channels.csv', mimeType: 'text/csv',
+  const monitorTrunking = page.getByRole('region', { name: 'Trunking', exact: true });
+  const maps = page.getByRole('tabpanel', { name: 'Channel maps' });
+  const groups = page.getByRole('tabpanel', { name: 'Talkgroups' });
+  await page.getByRole('tab', { name: 'Channel maps' }).click();
+  await maps.getByLabel('Import channel map CSV').setInputFiles({ name: 'channels.csv', mimeType: 'text/csv',
     buffer: Buffer.from('channel_number,frequency_hz,name,mode\n1,390500000,Voice,p25\n') });
-  await expect(trunking.getByText('Saved channels.csv in this browser.')).toBeVisible();
-  await trunking.getByLabel('Import group list CSV').setInputFiles({ name: 'groups.csv', mimeType: 'text/csv',
+  await expect(maps.getByText('Saved channels.csv in this browser.')).toBeVisible();
+  await expect(maps.getByText('1 channel map rows')).toBeVisible();
+  await page.getByRole('tab', { name: 'Talkgroups' }).click();
+  await groups.getByLabel('Import group list CSV').setInputFiles({ name: 'groups.csv', mimeType: 'text/csv',
     buffer: Buffer.from('id,mode,name\n100,A,Dispatch\n') });
-  await expect(trunking.getByText('Saved groups.csv in this browser.')).toBeVisible();
-  await trunking.getByRole('button', { name: 'Apply lists' }).click();
+  await expect(groups.getByText('Saved groups.csv in this browser.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Monitor' }).click();
+  await monitorTrunking.getByRole('button', { name: 'Apply lists' }).click();
   await expect(page.getByText(/Applied: Group list imported/)).toBeVisible();
-  await trunking.getByRole('button', { name: 'Enable trunking' }).click();
-  await expect(trunking.getByRole('button', { name: 'Disable trunking' })).toBeEnabled();
+  await monitorTrunking.getByRole('button', { name: 'Enable trunking' }).click();
+  await expect(monitorTrunking.getByRole('button', { name: 'Disable trunking' })).toBeEnabled();
   const trunkingPath = info.outputPath('trunking.png');
   await page.screenshot({ path: trunkingPath, fullPage: true });
   await info.attach('Trunking controls', { path: trunkingPath, contentType: 'image/png' });
-  const group = trunking.getByRole('listitem').filter({ hasText: '100 Dispatch' });
+  await page.getByRole('tab', { name: 'Talkgroups' }).click();
+  const group = groups.getByRole('listitem').filter({ hasText: '100 Dispatch' });
   await group.getByRole('button', { name: 'Hold' }).click();
-  await expect(trunking.getByText('Hold queued for TG 100.')).toBeVisible();
+  await expect(groups.getByText('Hold queued for TG 100.')).toBeVisible();
   await group.getByRole('button', { name: 'Lock out' }).click();
   await expect(group.getByText(/Locked out/)).toBeVisible();
-  await expect(trunking.getByText('Saved list edit and queued it for the decoder.')).toBeVisible();
-  await trunking.getByRole('button', { name: 'Disable trunking' }).click();
-  await expect(trunking.getByRole('button', { name: 'Enable trunking' })).toBeEnabled();
+  await expect(groups.getByText('Saved list edit and queued it for the decoder.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Monitor' }).click();
+  await monitorTrunking.getByRole('button', { name: 'Disable trunking' }).click();
+  await expect(monitorTrunking.getByRole('button', { name: 'Enable trunking' })).toBeEnabled();
   const path = info.outputPath('fake-rtl-sdr.png');
   await page.screenshot({ path, fullPage: true });
   await info.attach('RTL-SDR controls', { path, contentType: 'image/png' });
@@ -118,6 +126,7 @@ test('app connects RTL-SDR, updates live controls and recovers on retune', async
   await expect(page.getByLabel('Gain', { exact: true })).toHaveValue('27');
   await expect(page.getByLabel('PPM')).toHaveValue('45');
   await expect(page.getByLabel('Bias tee')).toBeChecked();
-  await trunking.getByLabel('Group list', { exact: true }).selectOption({ label: 'groups.csv' });
-  await expect(trunking.getByText(/100 Dispatch · Locked out/)).toBeVisible();
+  await page.getByRole('tab', { name: 'Talkgroups' }).click();
+  await groups.getByLabel('Group list', { exact: true }).selectOption({ label: 'groups.csv' });
+  await expect(groups.getByText(/100 Dispatch · Locked out/)).toBeVisible();
 });

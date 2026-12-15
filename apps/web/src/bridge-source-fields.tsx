@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { BridgeInput } from '@dsdweb/inputs';
 import { useState } from 'react';
+import { Row } from './ui';
 
 export function BridgeSourceFields({ url, token, setUrl, setToken, busy, input, frequency, setFrequency }: {
   url: string; token: string; setUrl(value: string): void; setToken(value: string): void;
@@ -8,23 +9,23 @@ export function BridgeSourceFields({ url, token, setUrl, setToken, busy, input, 
 }) {
   const [error, setError] = useState('');
   return <>
-    <label className="field">Bridge URL
-      <input type="text" value={url} disabled={busy} onChange={event => setUrl(event.target.value)} />
-    </label>
-    <label className="field">Pairing token
-      <input type="password" value={token} disabled={busy} autoComplete="off" spellCheck={false}
+    <Row label="Bridge URL">
+      <input type="text" aria-label="Bridge URL" value={url} disabled={busy} onChange={event => setUrl(event.target.value)} />
+    </Row>
+    <Row label="Token">
+      <input type="password" aria-label="Pairing token" value={token} disabled={busy} autoComplete="off" spellCheck={false}
         onChange={event => setToken(event.target.value)} />
-    </label>
-    <label className="field">Bridge frequency (MHz)
-      <input type="number" inputMode="decimal" min="0.1" max="1766" step="any" value={frequency}
+    </Row>
+    <Row label="Freq (MHz)">
+      <input type="number" aria-label="Bridge frequency (MHz)" inputMode="decimal" min="0.1" max="1766" step="any" value={frequency}
         disabled={busy && !input?.tunable} onChange={event => setFrequency(event.target.value)} />
-    </label>
-    {input?.tunable && <button type="button" className="button" onClick={async () => {
+    </Row>
+    {input?.tunable && <div className="row-actions"><button type="button" className="btn small" onClick={async () => {
       setError('');
       try { await input.setFrequency(Math.round(Number(frequency) * 1e6)); }
       catch (failure) { setError(String(failure)); }
-    }}>Tune bridge</button>}
-    {error && <p role="alert">{error}</p>}
-    <p className="muted text-xs">Start the bridge and enter its console token. Allow Chrome’s local-network access prompt to connect to this computer. The starting frequency applies to rtl_tcp; for PCM, tune SDR++ first.</p>
+    }}>Tune bridge</button></div>}
+    {error && <p className="alert" role="alert">{error}</p>}
+    <p className="note">Token from the bridge console. Chrome asks once for local-network access. For PCM, tune SDR++ first.</p>
   </>;
 }

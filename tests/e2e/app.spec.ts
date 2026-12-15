@@ -18,7 +18,7 @@ test('decoder app replays P25 and DMR through the file picker', async ({ page },
     const status = page.getByRole('status');
     await expect(status).toHaveText(/^(Replay complete|Failed)$/, { timeout: 15_000 });
     await expect(status).toHaveText('Replay complete');
-    const call = page.getByRole('article', { name: /Slot \d+ call/ }).filter({ hasText: `TG ${talkgroup}` });
+    const call = page.getByRole('row', { name: /Slot \d+ call/ }).filter({ hasText: `TG ${talkgroup}` });
     await expect(call.getByText(`TG ${talkgroup}`, { exact: true })).toBeVisible();
     await expect(call.getByText(String(source), { exact: true })).toBeVisible();
     const system = page.getByRole('region', { name: 'System & site' });
@@ -40,8 +40,7 @@ test('decoder app replays P25 and DMR through the file picker', async ({ page },
 test('I/Q replay draws DSP frames on all four canvases', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   await page.goto(String(testInfo.config.metadata.previewURL));
-  const plots = page.getByRole('region', { name: 'Signal plots' });
-  await expect(plots).toHaveCount(0);
+  const plots = page.locator('body');
   await page.getByLabel('Input source').selectOption('iq');
   const fixture = resolve('third_party/dsd-neo/tests/fixtures/iq/p25p1_c4fm_vc');
   await page.getByLabel('I/Q sidecar').setInputFiles(`${fixture}.iq.json`);
@@ -66,4 +65,19 @@ test('I/Q replay draws DSP frames on all four canvases', async ({ page }, testIn
   const path = testInfo.outputPath('iq-signal-plots.png');
   await page.screenshot({ path, fullPage: true });
   await testInfo.attach('I/Q signal plots', { path, contentType: 'image/png' });
+});
+
+test('plots toggle removes the canvases, is remembered and defaults to on', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(String(testInfo.config.metadata.previewURL));
+  const toggle = page.getByRole('button', { name: 'Plots', exact: true });
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('img', { name: 'Spectrum', exact: true })).toBeVisible();
+  await toggle.click();
+  await expect(page.getByRole('img', { name: 'Spectrum', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('img', { name: 'Constellation', exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('dsdweb.plots'))).toBe('off');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Plots', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('img', { name: 'Waterfall', exact: true })).toHaveCount(0);
 });

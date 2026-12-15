@@ -61,6 +61,23 @@ describe('Engine client', () => {
     workers[1].emit({ type: 'exit', code: 0 });
   });
 
+  it('passes the initial visuals state and forwards later changes to the running worker', async () => {
+    const { engine, workers } = setup();
+    engine.setVisuals(true);
+    const started = engine.start({ ...options, visuals: false });
+    expect(workers[0].sent[0]).toEqual(expect.objectContaining({ type: 'start', visuals: false }));
+    workers[0].lines(welcome);
+    await started;
+    engine.setVisuals(true);
+    expect(workers[0].sent.at(-1)).toEqual({ type: 'visuals', enabled: true });
+    engine.setVisuals(false);
+    expect(workers[0].sent.at(-1)).toEqual({ type: 'visuals', enabled: false });
+    workers[0].emit({ type: 'exit', code: 0 });
+    const count = workers[0].sent.length;
+    engine.setVisuals(true);
+    expect(workers[0].sent).toHaveLength(count);
+  });
+
   it('frames split and batched NDJSON and correlates interleaved replies by ID', async () => {
     const { engine, workers } = setup();
     const received: unknown[] = [];

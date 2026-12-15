@@ -5,8 +5,16 @@ import { useEffect, useRef, useState } from 'react';
 import { receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
 
-export function useReplay() {
+const carriesIq = (input: EngineInput) => input.kind === 'iq' || input.kind === 'rtl-sdr'
+  || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
+
+export function useReplay(plots: boolean) {
   const [engine] = useState(() => createEngine({ moduleUrl: `${import.meta.env.BASE_URL}engine/dsd-neo.mjs` }));
+  const plotsNow = useRef(plots);
+  useEffect(() => {
+    plotsNow.current = plots;
+    engine.setVisuals(plots);
+  }, [engine, plots]);
   const context = useRef<AudioContext>(null);
   const revision = useRef(0);
   const [audioError, setAudioError] = useState('');
@@ -96,9 +104,10 @@ export function useReplay() {
       }
       await audioReady;
       if (current !== revision.current) return;
-      const reader = input.kind === 'iq' ? createVisualReader() : undefined;
+      const reader = carriesIq(input) ? createVisualReader() : undefined;
       setVisuals(reader);
-      await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, onPcm: recorder.pcm });
+      await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, visuals: plotsNow.current,
+        onPcm: recorder.pcm });
     } catch (error) {
       if (current === revision.current && useReceiver.getState().phase === 'Starting') {
         const source = liveInput.current;

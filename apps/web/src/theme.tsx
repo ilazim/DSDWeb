@@ -39,8 +39,8 @@ export function useTheme() {
 
 export function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (theme: Theme) => void }) {
   return (
-    <label className="theme-picker micro muted">
-      <span>THEME</span>
+    <label className="cell">
+      <span>Theme</span>
       <select aria-label="Color theme" value={theme} onChange={(event) => onChange(event.target.value as Theme)}>
         {themes.map((name) => <option key={name} value={name}>{labels[name]}</option>)}
       </select>

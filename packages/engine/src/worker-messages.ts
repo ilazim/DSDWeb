@@ -14,7 +14,9 @@ export type WorkerInput = Exclude<EngineInput, LiveAudioSource | RtlSdrSource | 
 
 export type ToWorker =
   | { type: 'start'; moduleUrl: string; input: WorkerInput; mode: VoiceMode; replayRate?: 'fast' | 'realtime';
-      audioRing?: PcmRing; capturePcm?: boolean; visualBuffer?: SharedArrayBuffer; keys?: readonly RadioKey[] }
+      audioRing?: PcmRing; capturePcm?: boolean; visualBuffer?: SharedArrayBuffer; visuals?: boolean;
+      keys?: readonly RadioKey[] }
+  | { type: 'visuals'; enabled: boolean }
   | { type: 'ndjson'; text: string }
   | { type: 'input-ready' }
   | { type: 'decode' };

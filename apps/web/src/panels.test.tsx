@@ -13,6 +13,7 @@ import { QualityPanel } from './quality-panel';
 import { PositionMap } from './position-map';
 import { wavHeader } from './recordings';
 import { SourcePanel } from './source-panel';
+import { loadPlots, plotsKey, usePlotsSetting } from './plots-setting';
 
 afterEach(() => {
   cleanup();
@@ -130,11 +131,11 @@ it('shows per-slot identity and retains the last call after idle telemetry', () 
     ] });
     receive({ type: 'call', seq: 2, slots: [] });
   });
-  const slot = within(screen.getByRole('article', { name: 'Slot 1 call' }));
+  const slot = within(screen.getByRole('row', { name: 'Slot 1 call' }));
   for (const text of ['TG 1', '1', 'Dispatch', 'Encrypted', 'Emergency', 'Last heard']) {
     expect(slot.getByText(text, { exact: true })).toBeTruthy();
   }
-  expect(within(screen.getByRole('article', { name: 'Slot 2 call' })).getByText('TG 100')).toBeTruthy();
+  expect(within(screen.getByRole('row', { name: 'Slot 2 call' })).getByText('TG 100')).toBeTruthy();
 });
 
 it('uses the active talkgroup and slot for trunked call controls', async () => {
@@ -147,7 +148,7 @@ it('uses the active talkgroup and slot for trunked call controls', async () => {
     receive({ type: 'call', seq: 2, slots: [{ slot: 1, state: 2, protocol_label: 'P25p2', kind: 2,
       tg_id: 100, src_id: 1001 }] });
   });
-  const card = within(screen.getByRole('article', { name: 'Slot 2 call' }));
+  const card = within(screen.getByRole('row', { name: 'Slot 2 call' }));
   await userEvent.click(card.getByRole('button', { name: 'Hold' }));
   await userEvent.click(card.getByRole('button', { name: 'Skip' }));
   await userEvent.click(card.getByRole('button', { name: 'Lock out' }));
@@ -198,11 +199,27 @@ it('updates the same event row and filters by category', async () => {
     receive({ type: 'event', seq: 2, update: true, row: { ...row, alias: 'Dispatch' } });
     receive({ type: 'event', seq: 3, update: false, row: { ...row, push: 2, category: 3, event: 'Data packet' } });
   });
-  expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  const rows = () => within(screen.getByRole('table', { name: 'Event history' })).getAllByRole('row').slice(1);
+  expect(rows()).toHaveLength(2);
   await userEvent.selectOptions(screen.getByLabelText('Event filter'), '2');
-  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  expect(rows()).toHaveLength(1);
   expect(screen.getByText(/Dispatch/)).toBeTruthy();
   expect(screen.queryByText('Data packet')).toBeNull();
+});
+
+it('keeps the plots setting on by default and remembers turning it off', async () => {
+  expect(loadPlots()).toBe(true);
+  function Toggle() {
+    const [on, setOn] = usePlotsSetting();
+    return <button type="button" aria-pressed={on} onClick={() => setOn(!on)}>Plots</button>;
+  }
+  render(<Toggle />);
+  await userEvent.click(screen.getByRole('button', { name: 'Plots' }));
+  expect(localStorage.getItem(plotsKey)).toBe('off');
+  expect(loadPlots()).toBe(false);
+  cleanup();
+  render(<Toggle />);
+  expect(screen.getByRole('button', { name: 'Plots' }).getAttribute('aria-pressed')).toBe('false');
 });
 
 it('updates audio gain and mute and displays buffer counters', async () => {
