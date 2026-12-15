@@ -83,7 +83,7 @@ test('a new server gets the built-in roles, and they match the app', async () =>
 
 test('the owner-role fix repairs existing Owner roles and leaves custom ones alone', async () => {
   const names = readdirSync(new URL('../../../supabase/migrations/', import.meta.url)).filter((file) => file.endsWith('.sql')).sort();
-  const fix = '20261217000200_owner_role_fix.sql';
+  const fix = '20261218000200_owner_role_fix.sql';
   expect(names).toContain(fix);
   // Everything before the fix, as the hosted project has it.
   const db = new PGlite();
