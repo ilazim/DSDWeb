@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { channelEntrySchema, type ChannelEntry } from '@dsdweb/shared';
+import { channelEntrySchema, fitsSpan, type ChannelEntry, type RtlSdrSettings } from '@dsdweb/shared';
 
 export const minMhz = 1;
 export const maxMhz = 1766;
@@ -39,3 +39,16 @@ export function tunerSpan(centerHz: number, sampleRate: number) {
 
 export const inSpan = (entry: ChannelEntry, span: { low: number; high: number }) =>
   entry.frequency_hz >= span.low && entry.frequency_hz <= span.high;
+
+/**
+ * The span the next start captures: with in-band follow and a span plan that still holds the start channel, the planned
+ * tuner (span centre plus Fs/4) with the plan's DC and edge clearance; otherwise around the start channel.
+ */
+export function radioSpan({ frequencyHz, sampleRate, inband, spanCenterHz }: Pick<RtlSdrSettings, 'frequencyHz' | 'sampleRate' | 'inband' | 'spanCenterHz'>) {
+  const tunerHz = spanCenterHz ? spanCenterHz + sampleRate / 4 : 0;
+  if (inband && tunerHz && fitsSpan(frequencyHz, tunerHz, sampleRate)) {
+    return { ...tunerSpan(tunerHz, sampleRate), centerHz: tunerHz, covers: (entry: ChannelEntry) => fitsSpan(entry.frequency_hz, tunerHz, sampleRate) };
+  }
+  const span = tunerSpan(frequencyHz, sampleRate);
+  return { ...span, centerHz: frequencyHz, covers: (entry: ChannelEntry) => inSpan(entry, span) };
+}
