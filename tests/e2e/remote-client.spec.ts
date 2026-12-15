@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { expect, test, type Browser, type BrowserType, type Page } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const shots = process.env.DSDWEB_SHOT_DIR;
+const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
+type Debug = { level(): number; counts(): { live: number; spectrum: number }; record(): Promise<{ error: string; active: boolean }>;
+  request(c: string, p?: object): Promise<unknown> };
+const debug = (page: Page) => ({
+  level: () => page.evaluate(() => (window as unknown as { dsdwebRemote: Debug }).dsdwebRemote.level()),
+  counts: () => page.evaluate(() => (window as unknown as { dsdwebRemote: Debug }).dsdwebRemote.counts()),
+  record: () => page.evaluate(() => (window as unknown as { dsdwebRemote: Debug }).dsdwebRemote.record()),
+});
+
+async function open(browser: Browser, url: string, width = 1280) {
+  const context = await browser.newContext({ viewport: { width, height: 900 } });
+  await context.addInitScript(() => { localStorage.setItem('dsdweb.theme', 'dark'); localStorage.setItem('dsdweb.remote.debug', '1'); });
+  const page = await context.newPage();
+  await page.goto(url);
+  return { page, context };
+}
+
+async function pair(host: Page, client: Page, role: string, name: string, firstTime = true) {
+  if (firstTime) {
+    await host.getByRole('tab', { name: 'Share' }).click();
+    await host.getByLabel('Share this receiver').check();
+  }
+  await host.getByLabel('Invite role').selectOption({ label: role });
+  await host.getByLabel('Receiver name').fill('Roof receiver');
+  await host.getByRole('button', { name: 'Create invite' }).click();
+  const invite = await host.getByLabel('Invite text').inputValue();
+  await client.getByRole('tab', { name: 'Remote' }).click();
+  await client.getByLabel('Invite', { exact: true }).fill(invite);
+  await client.getByLabel('Device name').fill(name);
+  await client.getByRole('button', { name: 'Create offer' }).click();
+  await host.getByLabel('Offer code').fill(await client.getByLabel('Offer code').inputValue());
+  await host.getByRole('button', { name: 'Review offer' }).click();
+  await host.getByRole('button', { name: 'Approve' }).click();
+  await client.getByLabel('Answer code').fill(await host.getByLabel('Answer code').inputValue());
+  await client.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(client.getByLabel('Connection')).toBeVisible({ timeout: 30_000 });
+  await host.getByRole('button', { name: 'Done' }).click();
+}
+
+async function replay(host: Page) {
+  await host.getByRole('tab', { name: 'Monitor' }).click();
+  await host.getByLabel('Input source').selectOption('iq');
+  await host.getByLabel('I/Q sidecar').setInputFiles(join(fixtures, 'p25p1_c4fm_vc.iq.json'));
+  await host.getByLabel('I/Q data').setInputFiles(join(fixtures, 'p25p1_c4fm_vc.iq'));
+  await host.getByLabel('Decode mode').selectOption('p25-phase1');
+  await host.getByRole('button', { name: 'Start decode' }).click();
+  await expect(host.getByRole('status')).toHaveText('Decoding');
+}
+
+async function enableAudio(client: Page) {
+  const enable = client.getByRole('button', { name: 'Enable audio' });
+  if (await enable.isVisible().catch(() => false)) await enable.click();
+}
+
+async function maxLevel(client: Page, ms: number) {
+  let max = 0;
+  const end = Date.now() + ms;
+  while (Date.now() < end) { max = Math.max(max, await debug(client).level()); await client.waitForTimeout(100); }
+  return max;
+}
+
+async function session(browser: Browser, role: string, clientBrowser?: BrowserType) {
+  const previewURL = (test.info().config.metadata as { previewURL: string }).previewURL;
+  const host = await open(browser, previewURL);
+  const other = clientBrowser ? await clientBrowser.launch() : undefined;
+  const client = await open(other ?? browser, previewURL);
+  await pair(host.page, client.page, role, 'Test client');
+  return { host: host.page, client: client.page, close: async () => { await host.context.close(); await client.context.close(); await other?.close(); } };
+}
+
+test('a Listener hears the call, sees calls, and has no history or controls', async ({ browser }) => {
+  const { host, client, close } = await session(browser, 'Listener');
+  try {
+    await client.locator('body').click();
+    await enableAudio(client);
+    await replay(host);
+    await expect(client.getByRole('row', { name: 'Slot 1 call' })).toBeVisible({ timeout: 30_000 });
+    expect(await maxLevel(client, 20_000)).toBeGreaterThan(0.01);
+    await expect(client.getByLabel('Audio status').getByText(/packets/)).toBeVisible();
+    await expect(client.getByRole('region', { name: 'History' })).toHaveCount(0);
+    await expect(client.getByRole('region', { name: 'Controls' })).toHaveCount(0);
+    await expect(client.getByRole('button', { name: 'Record audio' })).toHaveCount(0);
+    // The host, not the screen, refuses recording-less roles and history.
+    expect((await debug(client).record()).error).toBe('Your role cannot record audio.');
+    await client.setViewportSize({ width: 390, height: 900 });
+    if (shots) {
+      mkdirSync(shots, { recursive: true });
+      await client.screenshot({ path: join(shots, 'listener-390.png'), fullPage: true });
+      await client.setViewportSize({ width: 1280, height: 900 });
+      await client.screenshot({ path: join(shots, 'listener-1280.png') });
+    }
+  } finally { await close(); }
+});
+
+test('an Operator sees controls, spectrum and history, and can switch to audio only', async ({ browser }) => {
+  const { host, client, close } = await session(browser, 'Operator');
+  try {
+    await replay(host);
+    await expect(client.getByRole('region', { name: 'Controls' })).toBeVisible();
+    await expect(client.getByRole('img', { name: 'Spectrum' })).toBeVisible();
+    await expect(client.getByRole('row', { name: 'Slot 1 call' })).toBeVisible({ timeout: 30_000 });
+    await client.getByRole('button', { name: 'Load history' }).click();
+    await expect(client.getByRole('button', { name: 'Load history' })).toHaveCount(0);
+    await expect(client.getByRole('region', { name: 'History' })).toBeVisible();
+    await expect(client.getByRole('region', { name: 'History' }).getByRole('alert')).toHaveCount(0);
+    if (shots) await client.screenshot({ path: join(shots, 'operator-1280.png') });
+
+    await expect.poll(async () => (await debug(client).counts()).spectrum).toBeGreaterThan(0);
+    await client.getByRole('button', { name: 'Audio only' }).click();
+    await expect(client.getByRole('img', { name: 'Spectrum' })).toHaveCount(0);
+    await client.waitForTimeout(500);
+    const before = await debug(client).counts();
+    await client.waitForTimeout(3000);
+    expect(await debug(client).counts()).toEqual(before);
+
+  } finally { await close(); }
+});
+
+test('an Owner can record received audio, which is saved on the device', async ({ browser }) => {
+  const { host, client, close } = await session(browser, 'Owner');
+  try {
+    await client.locator('body').click();
+    await enableAudio(client);
+    await client.getByRole('button', { name: 'Record audio' }).click();
+    await replay(host);
+    expect(await maxLevel(client, 20_000)).toBeGreaterThan(0.01);
+    await client.getByRole('button', { name: /Stop recording/ }).click();
+    await expect(client.getByText(/^Saved remote_.*\.wav on this device\.$/)).toBeVisible();
+  } finally { await close(); }
+});
+
+test.describe('Firefox client', () => {
+  test('connects as a Listener and sees calls', async ({ browser }, info) => {
+    test.skip(info.project.name !== 'chromium', 'runs once');
+    let firefox: BrowserType;
+    try { firefox = (await import('@playwright/test')).firefox; const probe = await firefox.launch(); await probe.close(); } catch { test.skip(true, 'Playwright Firefox is not installed'); return; }
+    const { host, client, close } = await session(browser, 'Listener', firefox);
+    try {
+      await replay(host);
+      await expect(client.getByRole('row', { name: 'Slot 1 call' })).toBeVisible({ timeout: 30_000 });
+    } finally { await close(); }
+  });
+});

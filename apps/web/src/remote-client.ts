@@ -108,6 +108,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   offer = undefined;
   next.onLive(({ topic, data }) => receiveLive(topic, data));
   next.onSpectrum((frame) => {
+    counts.spectrum++;
     if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
   });
   next.onNames((list) => useRemote.setState({ names: Object.fromEntries(list.map((entry) => [entry.id, entry.name])) }));
@@ -259,7 +260,10 @@ export async function connectThrough(signaling: (identity: Identity) => Signalin
   }
 }
 
+const counts = { live: 0, spectrum: 0 };
+
 function receiveLive(topic: string, data: Record<string, any>) {
+  counts.live++;
   useRemote.setState(({ live }) => {
     switch (topic) {
       case 'status': return { live: { ...live, status: data } };
@@ -271,7 +275,7 @@ function receiveLive(topic: string, data: Record<string, any>) {
         queueMicrotask(() => {
           const { rules, names } = useRemote.getState();
           for (const alert of evaluateAlerts(rules, data.slots, alerted, new Map(Object.entries(names).map(([id, text]) => [Number(id), text])))) {
-            raise(alert.reason === 'emergency' ? Emergency:  : Talkgroup call: );
+            raise(alert.reason === 'emergency' ? `Emergency: ${alert.label}` : `Talkgroup call: ${alert.label}`);
           }
         });
         const slots = new Map<number, Record<string, any>>(live.calls.map((call) => [call.slot, { ...call, state: 3 }]));
@@ -313,6 +317,8 @@ export async function sendCommand(command: string, params?: Record<string, unkno
 if (typeof localStorage !== 'undefined') {
   try {
     // A hook for tests; it gives no more than the connected client can do through the screen, and the host enforces the role.
-    if (localStorage.getItem('dsdweb.remote.debug') === '1') Object.assign(window, { dsdwebRemote: { request: (command: string, params?: Record<string, unknown>) => sendCommand(command, params).then((result) => ({ ok: true, result }), (error: { code?: string }) => ({ ok: false, code: error.code })) } });
+    if (localStorage.getItem('dsdweb.remote.debug') === '1') Object.assign(window, { dsdwebRemote: {
+      level: () => audio?.level() ?? 0, counts: () => ({ ...counts }), record: () => startRecording().then(() => useRemote.getState().recording),
+      request: (command: string, params?: Record<string, unknown>) => sendCommand(command, params).then((result) => ({ ok: true, result }), (error: { code?: string }) => ({ ok: false, code: error.code })) } });
   } catch { /* Storage may be disabled. */ }
 }

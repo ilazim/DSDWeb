@@ -48,7 +48,7 @@ Error codes: `bad_message`, `unsupported_version`, `too_large`, `unauthorized`, 
 | `live.view` | ✓ | ✓ | ✓ | ✓ | |
 | `live.spectrum` | ✓ | ✓ | | ✓ | |
 | `audio.listen` | ✓ | ✓ | ✓ | | ✓ |
-| `audio.talkgroups` | ✓ | | | | ✓ |
+| `audio.talkgroups` | | | | | ✓ |
 | `audio.decrypted` | | | | | |
 | `audio.record` | ✓ | | | | |
 | `history.events` | ✓ | ✓ | | | |
