@@ -16,6 +16,7 @@ and in Node for tests.
 | `host.ts`, `client.ts` | `HostConnection` and `ClientConnection`: handshake, enforcement, requests |
 | `signaling.ts` | `SignalingAdapter` interface and the manual (QR / copy-paste) adapter |
 | `peer.ts`, `channel.ts` | `RTCPeerConnection` wrapper (`createClientOffer`, `acceptOffer`) and the `Channel`/`Link` abstraction |
+| `audio/` | Per-client audio mix, gating, delay line, Opus track negotiation, client playback |
 | `testing.ts` | In-memory link pair for tests |
 
 ## Message types
@@ -109,7 +110,33 @@ made, so no further messages are needed. The Supabase Realtime adapter (internet
 `createClientOffer()` opens a reliable ordered channel `live` (live data, control, history) and an unreliable `spectrum` channel.
 `acceptOffer(offer)` accepts only those two labels and closes others. Both return a `Link` for `HostConnection` and
 `ClientConnection`; `createPeer` can replace `RTCPeerConnection`, and `testing.ts` gives an in-memory pair for unit tests.
-Audio tracks are not part of this package yet.
+Audio tracks are added after the handshake (see Audio below), so the first offer carries only data channels.
+
+## Audio
+
+`src/audio/` mixes the decoder's PCM per client and sends it as an Opus WebRTC track. No UI.
+
+Host: `const audio = new HostAudio()`, then `const { onPcm } = bindEngineAudio(engine, audio)` and `engine.start({ ..., onPcm })`,
+then `audio.attach(connection)` for each `HostConnection` (it returns a detach function; closing the connection detaches too).
+Client: `new ClientAudio(connection)`, `resume()` from a gesture, `volume`, `muted`, `await stats()`, `onPlaying(...)`.
+
+Path: engine `onPcm` (8 kHz s16, mono or stereo) → one resample to 48 kHz mono float and 20 ms framing for everybody →
+per client: gate check, delay line, one `AudioData` write into a `MediaStreamTrackGenerator` track (an `AudioContext` destination
+where the generator does not exist) → the browser's Opus encoder (mono, DTX, 32 kb/s cap). The track is added by in-band
+renegotiation (`rtc` messages) once the role is known; a role without `audio.listen` never gets an audio m-line.
+
+Cost per extra client: one gate check and a shared reference per frame, a bounded queue, one 20 ms write and one Opus encoder
+(about 32 kb/s while speaking, near zero with DTX in silence). The samples are not copied per client.
+
+Gating (`audio/gate.ts`, applied in `ClientMix`, which only the host runs; the client cannot ask for more):
+- no `audio.listen`: no track, nothing queued;
+- `audio.talkgroups`: only listed talkgroups (no list means none), judged by the call the decoder reports per slot when the block arrives;
+- encrypted calls need `audio.decrypted`; `mutedTalkgroups` of the role are silent;
+- audio with no known call is not passed; one disallowed slot silences the whole block, since stereo output can repeat one slot on both channels;
+- the role's `delaySeconds` (0 to 120) is a bounded delay line: queued audio never exceeds the delay plus 2 s, at most 20 000 frames; the gate is checked again when a frame leaves, so a role change applies to queued audio.
+
+The `audible` message tells the client which calls are in the audio it hears now. The host sends it when the matching audio leaves
+(after the delay), and `HostConnection.publishAudible` refuses calls the role may not hear.
 
 ## Host service and pairing (LAN mode)
 
@@ -133,6 +160,17 @@ but no control, and that the host refuses denied commands.
 
 ## Internet signaling
 
-`RealtimeSignaling` (`realtime-signaling.ts`) implements `SignalingAdapter` over a Supabase Realtime **private** channel `remote:<server id>`. The client sends its signed pairing offer (the same `dsdweb-pair1.` text, bound to the pinned host key) as an `offer` broadcast and waits for an `answer` addressed to its device key. Only those two events are used, and they carry session descriptions with their ICE candidates: no radio data. Presence (`kind`, `name`, key) gives the host's online status and the online members; entries that do not match the schema are ignored.
+`RealtimeSignaling` (`realtime-signaling.ts`) implements `SignalingAdapter` over Supabase Realtime **private** channels, **one per member**: `remote:<server id>:<user id>`. A Realtime policy lets only that user and the server's owner join it, so members never see each other's offers or ICE candidates (issue #54). The client joins only its own channel, sends its signed pairing offer (the `dsdweb-pair1.` text, bound to the pinned host key) as an `offer` broadcast, repeats it every 4 s until answered, and waits for an `answer` addressed to its device key. The host joins the channel of every account in the directory (`setMembers`, refreshed every 10 s and on any change) and reports the account of the channel an offer came on. Only offers and answers are broadcast, and they carry session descriptions: no radio data. Presence gives the host's online status and the online members; entries that do not match the schema are ignored.
 
-Nothing here trusts the channel. The host ignores offers that are malformed, repeated, for another host or altered; `HostService.serveSignaling` answers only a device that the account directory lists as a member, adds it to its local store with the directory's role, and the signed handshake in `attach` still has to pass. The client takes only the answer for its own request, and the handshake checks the host key pinned from the invite, so a signaling server cannot stand in for the host.
+Nothing here trusts the channel. The host ignores offers that are malformed, repeated, for another host or altered. `HostService.serveSignaling` answers an offer only if the **directory** lists that device key for the account of the channel it arrived on. The directory (`buildDirectory`) is built on the host from the account rows and lists a device only when its key proof verifies for exactly one account with a membership in force and a role that is built-in or validates. The connection then still has to pass the signed handshake in `attach`, which asks the directory again.
+
+## Device key proof
+
+Postgres cannot verify P-256 signatures, so the database stores the proof and the **host verifies it**. When a device redeems an invite it signs `SHA-256(token) + account id + device key` (`signDeviceClaim`); when a member adds another device it signs `server id + account id + device key`. `remote_devices` keeps key, proof and claim; the database checks only their shape and computes the token hash itself. `deviceHolder` counts a row only when the signature verifies for that key and account, so registering someone else's public key first (the #54 attack) gives the attacker a row that never verifies and does not block the real device. A proof cannot be moved to another account, invite or server. If two accounts both have valid proofs for one key (only its owner could have signed both), nobody holds it.
+
+## Roles, control lock and revocation
+
+- **Custom roles** (`roles.ts`): the owner picks any of the 13 permissions, a talkgroup list, muted talkgroups and a listener delay of 0 to 120 s. `parseCustomRole` is strict (unknown fields, unknown or duplicate permissions, bad ids and built-in ids are refused). Built-in roles are read-only templates. LAN roles live in the host's IndexedDB (`RolesStore`, at most 20); internet roles in `remote_roles` (at most 25 per server, built-ins protected by policy). `resolveMemberRole` is deny-by-default: a role that is missing or does not validate gives no access. `audio.decrypted` is never added; it is on only when the owner ticks it, with a warning. Saving a role applies it to open connections at once.
+- **Control lock** (`lock.ts`): one holder; the first control command takes a free lock, others get `locked`. `HostConnection` checks it in `#request` right after `decideCommand` for every `control.*` command. A client may request the lock (the holder sees it), release it, and a role with `members.manage` and a control permission may take it over; the host's owner can release or take it in the Share tab. It lapses after 60 s without a control command. Every change (`lock_acquired`, `lock_requested`, `lock_released`, `lock_taken`, `lock_expired`) is audited. Roles without a control permission get no lock state and cannot use the lock messages.
+- **Revocation** (`HostService.recheck`): on a timer (30 s, never more than 60 s) and on every directory change, each open connection is checked against the member store, guest expiry, the custom role and, for internet members, the account directory. Revoked and expired members are disconnected and removed (`revoked`, `guest_expired` audit rows); a changed role applies in place; an unreachable directory closes internet connections after three failed rounds.
+- **Audit log**: filter by event type, member and time (`AuditLog.query`), export as JSON or CSV (cells that start with `=`, `+`, `-`, `@` are defused). The cap of 2000 rows is unchanged.

@@ -4,9 +4,9 @@ import { randomToken } from './encoding';
 import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum } from './filter';
 import { clientStatement, hostStatement, verifySignature, type Identity } from './identity';
 import { hasControl, mayTakeOver, type ControlLock } from './lock';
-import { hasPermission, type Role } from './permissions';
+import { hasPermission, talkgroupAllowed, type Role } from './permissions';
 import {
-  decodeClientMessage, encodeMessage, envelope, limits, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type Topic,
+  decodeClientMessage, encodeMessage, envelope, limits, type AudibleCall, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type Topic,
 } from './protocol';
 
 export type AuditEntry =
@@ -45,6 +45,8 @@ export class HostConnection {
   #timer: ReturnType<typeof setTimeout>;
   #readyListeners: (() => void)[] = [];
   #closeListeners: (() => void)[] = [];
+  #roleListeners: ((role: Role) => void)[] = [];
+  #rtcListeners: ((message: { kind: 'answer'; sdp: string }) => void)[] = [];
   readonly #options: HostOptions;
 
   constructor(options: HostOptions) {
@@ -59,6 +61,8 @@ export class HostConnection {
   get role(): Role | undefined { return this.#role; }
   get clientKey(): string { return this.#clientKey; }
   get ready(): boolean { return this.#state === 'ready'; }
+  /** The WebRTC connection under this client, when there is one. */
+  get peer(): RTCPeerConnection | undefined { return this.#options.link.peer; }
   onReady(listener: () => void) { this.#readyListeners.push(listener); }
   onClose(listener: () => void) { this.#closeListeners.push(listener); }
 
@@ -71,7 +75,33 @@ export class HostConnection {
   }
 
   /** Applies a changed role at once, for example after the owner edits the member. */
-  updateRole(role: Role) { if (this.#state === 'ready') this.#role = role; }
+  updateRole(role: Role) {
+    if (this.#state !== 'ready') return;
+    this.#role = role;
+    this.#roleListeners.forEach((listener) => listener(role));
+  }
+
+  onRoleChange(listener: (role: Role) => void) { this.#roleListeners.push(listener); }
+
+  /** Receives the client's answers to audio renegotiation offers (see `HostAudio`). */
+  onRtc(listener: (message: { kind: 'answer'; sdp: string }) => void) { this.#rtcListeners.push(listener); }
+
+  /** Sends a renegotiation offer. Only after the handshake, so a track is never offered to an unauthenticated peer. */
+  sendRtc(sdp: string): boolean {
+    if (this.#state !== 'ready') return false;
+    return this.#send({ ...envelope('rtc'), kind: 'offer', sdp });
+  }
+
+  /**
+   * Tells the client which calls are in the audio it hears now. Calls outside the role's talkgroups, or any of them
+   * for a role without `audio.listen`, are refused here as well as by the mixer.
+   */
+  publishAudible(delayMs: number, calls: readonly AudibleCall[]): boolean {
+    const role = this.#role;
+    if (this.#state !== 'ready' || !role || !hasPermission(role, 'audio.listen')) return false;
+    const allowed = calls.filter((call) => talkgroupAllowed(role, call.tg_id) && !role.mutedTalkgroups?.includes(call.tg_id));
+    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, 8) });
+  }
 
   /** Offers a telemetry frame. It leaves the host only in the form the connection's role allows. */
   publish(topic: Topic, data: unknown): boolean {
@@ -178,6 +208,7 @@ export class HostConnection {
       case 'request': return await this.#request(role, message);
       case 'history': return await this.#history(role, message);
       case 'lock': return this.#lock(role, message);
+      case 'rtc': this.#rtcListeners.forEach((listener) => listener({ kind: message.kind, sdp: message.sdp })); return;
       default: return this.#reject('unexpected message');
     }
   }

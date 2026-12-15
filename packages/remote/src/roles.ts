@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
 import type { HostDatabase, MemberRecord, RoleRecord } from './host-db';
-import { builtinRoles, permissions, type BuiltinRoleId, type Role } from './permissions';
+import { builtinRoles, maxDelaySeconds, permissions, type BuiltinRoleId, type Role } from './permissions';
 
 export const roleIdPattern = /^[a-z][a-z0-9_-]{0,31}$/;
-export const maxCustomDelaySeconds = 120;
 export const maxCustomRoles = 20;
 const noControl = /^[^\u0000-\u001f\u007f]*$/;
 const unique = (items: readonly unknown[]) => new Set(items).size === items.length;
@@ -19,7 +18,8 @@ export const customRoleSchema = z.strictObject({
   name: z.string().min(1).max(64).regex(noControl),
   permissions: z.array(z.enum(permissions)).max(permissions.length).refine(unique, 'duplicate permission'),
   talkgroups: z.array(z.number().int().min(0).max(0xffffff)).max(1024).refine(unique, 'duplicate talkgroup').optional(),
-  delaySeconds: z.number().int().min(0).max(maxCustomDelaySeconds).optional(),
+  mutedTalkgroups: z.array(z.number().int().min(0).max(0xffffff)).max(1024).refine(unique, 'duplicate talkgroup').optional(),
+  delaySeconds: z.number().int().min(0).max(maxDelaySeconds).optional(),
 });
 export type CustomRole = z.infer<typeof customRoleSchema>;
 
@@ -40,11 +40,12 @@ export function parseCustomRole(id: unknown, value: unknown): CustomRole {
 }
 
 /** A role from an account row (`remote_roles`): nulls mean absent. Returns undefined when it does not validate. */
-export function roleFromRow(row: { id: string; name: string; permissions: string[]; talkgroups?: number[] | null; delay_seconds?: number | null }): CustomRole | undefined {
+export function roleFromRow(row: { id: string; name: string; permissions: string[]; talkgroups?: number[] | null; muted_talkgroups?: number[] | null; delay_seconds?: number | null }): CustomRole | undefined {
   try {
     return parseCustomRole(row.id, {
       name: row.name, permissions: row.permissions,
       ...(row.talkgroups ? { talkgroups: row.talkgroups } : {}),
+      ...(row.muted_talkgroups?.length ? { mutedTalkgroups: row.muted_talkgroups } : {}),
       ...(row.delay_seconds ? { delaySeconds: row.delay_seconds } : {}),
     });
   } catch { return undefined; }
@@ -75,9 +76,10 @@ export class RolesStore {
   async put(id: string, value: unknown): Promise<CustomRole> {
     const role = parseCustomRole(id, value);
     const tx = this.db.transaction('roles', 'readwrite');
-    if (!(await tx.store.get(id)) && (await tx.store.count()) >= maxCustomRoles) { tx.abort(); throw new RangeError('Too many custom roles.'); }
-    await tx.store.put(toRecord(id, role));
+    const full = !(await tx.store.get(id)) && (await tx.store.count()) >= maxCustomRoles;
+    if (!full) await tx.store.put(toRecord(id, role));
     await tx.done;
+    if (full) throw new RangeError('Too many custom roles.');
     return role;
   }
 

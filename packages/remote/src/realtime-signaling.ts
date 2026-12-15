@@ -50,6 +50,8 @@ export interface RealtimeSignalingOptions {
   name?: string;
   /** How long a client waits for an answer. */
   timeoutMs?: number;
+  /** How often the client repeats its offer while waiting (default 4 s). */
+  resendMs?: number;
   /** Called when who is online changes (entries that do not parse are ignored). */
   onPresence?: (entries: PresenceEntry[]) => void;
   onError?: (error: Error) => void;
@@ -129,14 +131,18 @@ export class RealtimeSignaling implements SignalingAdapter {
       },
     }, onPresence);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let resend: ReturnType<typeof setInterval> | undefined;
     try {
       await joined.ready;
-      await joined.channel.send({ type: 'broadcast', event: 'offer', payload: { id, pair } });
+      const send = () => joined.channel.send({ type: 'broadcast', event: 'offer', payload: { id, pair } });
+      await send();
+      // The host joins a new member's channel on its next directory refresh, so the same offer is repeated until it is answered.
+      resend = setInterval(() => { void send().catch(() => undefined); }, this.#options.resendMs ?? 4000);
       return await Promise.race([
         answered,
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('The receiver did not answer. It may be offline, or sharing may be off.')), timeoutMs); }),
       ]);
-    } finally { clearTimeout(timer); joined.close(); }
+    } finally { clearTimeout(timer); clearInterval(resend); joined.close(); }
   }
 
   /**

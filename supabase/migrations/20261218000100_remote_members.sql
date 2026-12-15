@@ -137,6 +137,7 @@ grant execute on function public.remote_redeem_invite(text, text, text), public.
 -- Roles -------------------------------------------------------------------------------------------------------
 -- The built-in roles live in the app and the host ignores their rows; the rows only keep member role ids valid.
 -- Custom roles: at most 25 per server, a listener delay of at most two minutes.
+alter table public.remote_roles add column muted_talkgroups integer[] check (cardinality(muted_talkgroups) <= 1024);
 alter table public.remote_roles add constraint remote_roles_delay check (delay_seconds is null or delay_seconds <= 120);
 
 create function public.remote_role_count(server uuid) returns integer

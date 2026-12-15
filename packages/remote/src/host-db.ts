@@ -15,7 +15,7 @@ export interface MemberRecord {
   source?: 'internet';
   /** The account that holds the device, for internet members. */
   userId?: string;
-  roleDef?: { name: string; permissions: string[]; talkgroups?: number[]; delaySeconds?: number };
+  roleDef?: { name: string; permissions: string[]; talkgroups?: number[]; mutedTalkgroups?: number[]; delaySeconds?: number };
 }
 
 export interface InviteRecord {
@@ -38,6 +38,7 @@ export interface RoleRecord {
   name: string;
   permissions: string[];
   talkgroups?: number[];
+  mutedTalkgroups?: number[];
   delaySeconds?: number;
 }
 

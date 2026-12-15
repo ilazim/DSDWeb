@@ -36,6 +36,7 @@ function toLink(pc: RTCPeerConnection, channels: { reliable: RTCDataChannel; spe
     localFingerprint: fingerprintFromSdp(local),
     remoteFingerprint: fingerprintFromSdp(remote),
     close: () => pc.close(),
+    peer: pc,
   };
 }
 

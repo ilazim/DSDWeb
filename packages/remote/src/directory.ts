@@ -18,7 +18,7 @@ export interface DirectoryRows {
   serverId: string;
   members: { user_id: string; role_id: string; expires_at: string | null }[];
   devices: { user_id: string; device_key: string; proof: string | null; claim: string | null }[];
-  roles: { id: string; name: string; permissions: string[]; talkgroups?: number[] | null; delay_seconds?: number | null }[];
+  roles: { id: string; name: string; permissions: string[]; talkgroups?: number[] | null; muted_talkgroups?: number[] | null; delay_seconds?: number | null }[];
 }
 
 /**

@@ -11,6 +11,7 @@ export const permissions = [
 export type Permission = (typeof permissions)[number];
 
 const talkgroup = z.number().int().min(0).max(0xffffff);
+export const maxDelaySeconds = 120;
 
 /** A role as the host stores it. Parsing is strict: an unknown permission name makes the whole role invalid. */
 export const roleSchema = z.strictObject({
@@ -18,8 +19,10 @@ export const roleSchema = z.strictObject({
   permissions: z.array(z.enum(permissions)).max(permissions.length),
   /** Talkgroups the role may see and hear. With `audio.talkgroups` and no list, nothing is allowed. */
   talkgroups: z.array(talkgroup).max(1024).optional(),
-  /** Seconds of listener delay (applied by the audio mixer, not by this package). */
-  delaySeconds: z.number().min(0).max(3600).optional(),
+  /** Talkgroups whose audio this role never hears, on top of any limit. They stay visible in live data. */
+  mutedTalkgroups: z.array(talkgroup).max(1024).optional(),
+  /** Seconds of listener delay, applied by the audio mixer. */
+  delaySeconds: z.number().min(0).max(maxDelaySeconds).optional(),
   /** Receivers the role may select. Undefined means all. */
   receivers: z.array(z.string().max(64)).max(16).optional(),
 });
