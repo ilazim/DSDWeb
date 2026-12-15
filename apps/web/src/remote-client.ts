@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
-  ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
-  type ClientOffer, type Identity, type Invite, type RoleSummary, type SignalDescription, type SignalingAdapter,
+  ClientAudio, ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
+  type AudibleCall, type BandwidthMode, type ClientOffer, type Identity, type Invite, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
+import { startClientRecording, type ClientRecording } from './client-recording';
+import { evaluateAlerts, parseTalkgroups, type AlertRules } from './client-rules';
 
 export type RemotePhase = 'idle' | 'offered' | 'connecting' | 'connected' | 'closed';
 
@@ -26,12 +28,31 @@ interface RemoteView {
   role?: RoleSummary;
   safetyNumber: string;
   live: RemoteLive;
+  mode: BandwidthMode;
+  names: Record<number, string>;
+  audio?: { volume: number; muted: boolean; state: string; hasTrack: boolean };
+  playing: AudibleCall[];
+  stats?: Awaited<ReturnType<ClientAudio['stats']>>;
+  history: { items: Record<string, any>[]; next?: number; loading: boolean; error: string; loaded: boolean };
+  recording: { active: boolean; bytes: number; saved: string; error: string };
+  rules: AlertRules;
+  alerts: { id: number; text: string }[];
 }
 
 const savedKey = 'dsdweb.remote.receiver';
 const eventLimit = 200;
 
-export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', offerCode: '', safetyNumber: '', live: { calls: [], events: [] } }));
+const rulesKey = 'dsdweb.remote.alerts';
+function emptyHistory(): RemoteView['history'] { return { items: [], loading: false, error: '', loaded: false }; }
+function loadRules(): AlertRules {
+  try {
+    const value = JSON.parse(localStorage.getItem(rulesKey) ?? 'null') as Partial<AlertRules> | null;
+    return { talkgroups: parseTalkgroups((value?.talkgroups ?? []).join(',')), emergency: value?.emergency !== false };
+  } catch { return { talkgroups: [], emergency: true }; }
+}
+
+export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', offerCode: '', safetyNumber: '', live: { calls: [], events: [] },
+  mode: 'full', names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, rules: loadRules(), alerts: [] }));
 
 export interface SavedReceiver { host: string; label: string }
 
@@ -48,6 +69,12 @@ let offer: ClientOffer | undefined;
 let target: { host: string; label: string; inviteId?: string } | undefined;
 let connection: ClientConnection | undefined;
 let name = 'Browser';
+let audio: ClientAudio | undefined;
+let recording: ClientRecording | undefined;
+let statsTimer: ReturnType<typeof setInterval> | undefined;
+let alertId = 0;
+const alerted = new Set<string>();
+const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('dsdweb.remote.mode'); return v === 'low' || v === 'audio' ? v : 'full'; } catch { return 'full'; } };
 
 const fail = (error: unknown) => useRemote.setState({ phase: 'idle', error: error instanceof Error ? error.message : String(error) });
 
@@ -76,21 +103,125 @@ export async function createOffer(source: { invite: Invite } | { saved: SavedRec
 async function establish(pending: ClientOffer, answer: SignalDescription, pinned: { host: string; label: string }, remember: boolean) {
   const identity = await openIdentity('device');
   const link = await pending.complete(answer);
-  const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name });
+  const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode() });
   connection = next;
   offer = undefined;
   next.onLive(({ topic, data }) => receiveLive(topic, data));
   next.onSpectrum((frame) => {
     if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
   });
+  next.onNames((list) => useRemote.setState({ names: Object.fromEntries(list.map((entry) => [entry.id, entry.name])) }));
   next.onClose((reason) => {
     if (connection !== next) return;
+    endAudio();
     connection = undefined;
     useRemote.setState({ phase: 'closed', error: reason === 'closed' ? '' : 'The receiver closed the connection.' });
   });
   const session = await next.connect();
   if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] } });
+  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] },
+    mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
+  alerted.clear();
+  if (session.role.permissions.includes('audio.listen')) startAudio(next);
+}
+
+function startAudio(session: ClientConnection) {
+  const player = new ClientAudio(session);
+  audio = player;
+  useRemote.setState({ audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: false } });
+  player.onPlaying(({ calls }) => useRemote.setState({ playing: calls }));
+  void player.resume().catch(() => undefined);
+  const refresh = async () => {
+    if (audio !== player) return;
+    const stats = await player.stats().catch(() => undefined);
+    useRemote.setState((view) => ({ stats, audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: player.hasTrack },
+      recording: recording ? { ...view.recording, bytes: recording.bytes() } : view.recording }));
+  };
+  statsTimer = setInterval(() => { void refresh(); }, 500);
+}
+
+function endAudio() {
+  clearInterval(statsTimer);
+  statsTimer = undefined;
+  void recording?.stop().catch(() => undefined);
+  recording = undefined;
+  audio?.close();
+  audio = undefined;
+  useRemote.setState({ audio: undefined, stats: undefined, playing: [] });
+}
+
+export function setVolume(volume: number) { if (audio) { audio.volume = volume; useRemote.setState((view) => ({ audio: view.audio && { ...view.audio, volume: audio!.volume } })); } }
+export function setMuted(muted: boolean) { if (audio) { audio.muted = muted; useRemote.setState((view) => ({ audio: view.audio && { ...view.audio, muted } })); } }
+export async function resumeAudio() { await audio?.resume(); useRemote.setState((view) => ({ audio: view.audio && { ...view.audio, state: audio?.state ?? view.audio.state } })); }
+
+/** Asks the host to send less. The host applies it; the console only hides what will no longer arrive. */
+export function setMode(mode: BandwidthMode) {
+  if (!connection) return;
+  connection.setMode(mode);
+  try { localStorage.setItem('dsdweb.remote.mode', mode); } catch { /* Storage may be disabled. */ }
+  useRemote.setState((view) => ({ mode, live: { ...view.live, spectrum: mode === 'full' ? view.live.spectrum : undefined } }));
+}
+
+export function setRules(rules: AlertRules) {
+  try { localStorage.setItem(rulesKey, JSON.stringify(rules)); } catch { /* Storage may be disabled. */ }
+  useRemote.setState({ rules });
+}
+
+/** Must run from a click: browsers only show the permission prompt for a user gesture. */
+export async function enableNotifications() {
+  if (typeof Notification === 'undefined') return 'unsupported';
+  return Notification.permission === 'default' ? Notification.requestPermission() : Notification.permission;
+}
+
+function raise(text: string) {
+  useRemote.setState((view) => ({ alerts: [{ id: ++alertId, text }, ...view.alerts].slice(0, 20) }));
+  const context = audio?.context;
+  if (context && context.state === 'running') {
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    gain.gain.value = 0.15;
+    oscillator.frequency.value = 880;
+    oscillator.connect(gain).connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.25);
+  }
+  try { if (typeof Notification !== 'undefined' && Notification.permission === 'granted') new Notification('DSDWeb', { body: text, tag: 'dsdweb-alert' }); } catch { /* Not allowed here. */ }
+}
+
+export async function startRecording() {
+  const view = useRemote.getState();
+  if (!audio || !view.role?.permissions.includes('audio.record')) {
+    useRemote.setState({ recording: { ...view.recording, error: 'Your role cannot record audio.' } });
+    return;
+  }
+  try {
+    recording = startClientRecording(audio, true, () => useRemote.setState((v) => ({ recording: { ...v.recording, error: 'Recording stopped: the size limit was reached.' } })));
+    useRemote.setState({ recording: { active: true, bytes: 0, saved: '', error: '' } });
+  } catch (error) { useRemote.setState({ recording: { active: false, bytes: 0, saved: '', error: error instanceof Error ? error.message : String(error) } }); }
+}
+
+export async function stopRecording() {
+  const current = recording;
+  recording = undefined;
+  if (!current) return;
+  try {
+    const saved = await current.stop();
+    useRemote.setState({ recording: { active: false, bytes: 0, saved, error: saved ? '' : 'Nothing was recorded.' } });
+  } catch (error) { useRemote.setState({ recording: { active: false, bytes: 0, saved: '', error: error instanceof Error ? error.message : String(error) } }); }
+}
+
+/** One page of past events. The host refuses a role without history.events, whatever the console shows. */
+export async function loadHistory(more = false) {
+  if (!connection) return;
+  const { history } = useRemote.getState();
+  if (history.loading) return;
+  useRemote.setState({ history: { ...history, loading: true, error: '' } });
+  try {
+    const page = await connection.history('events', { limit: 50, ...(more && history.next !== undefined ? { before: history.next } : {}) });
+    useRemote.setState((view) => ({ history: { items: more ? [...view.history.items, ...page.items] : page.items, next: page.next, loading: false, error: '', loaded: true } }));
+  } catch (error) {
+    useRemote.setState((view) => ({ history: { ...view.history, loading: false, error: error instanceof Error ? error.message : String(error) } }));
+  }
 }
 
 export async function completeWithAnswer(answerCode: string) {
@@ -136,6 +267,13 @@ function receiveLive(topic: string, data: Record<string, any>) {
       case 'metrics': return { live: { ...live, metrics: data } };
       case 'quality': return { live: { ...live, quality: data } };
       case 'call': {
+        if (!Array.isArray(data.slots)) return {};
+        queueMicrotask(() => {
+          const { rules, names } = useRemote.getState();
+          for (const alert of evaluateAlerts(rules, data.slots, alerted, new Map(Object.entries(names).map(([id, text]) => [Number(id), text])))) {
+            raise(alert.reason === 'emergency' ? Emergency:  : Talkgroup call: );
+          }
+        });
         const slots = new Map<number, Record<string, any>>(live.calls.map((call) => [call.slot, { ...call, state: 3 }]));
         for (const call of Array.isArray(data.slots) ? data.slots : []) if (call.state !== 1) slots.set(call.slot, call);
         return { live: { ...live, calls: [...slots.values()].sort((a, b) => a.slot - b.slot) } };
@@ -157,12 +295,13 @@ export async function resetConnection() {
   offer = undefined;
   const old = connection;
   connection = undefined;
+  if (old) endAudio();
   old?.close();
 }
 
 export async function disconnect() {
   await resetConnection();
-  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] } });
+  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, history: emptyHistory() });
 }
 
 /** Sends a control request. The host decides; a refusal arrives as an error. */

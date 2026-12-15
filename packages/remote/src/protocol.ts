@@ -58,11 +58,19 @@ export type AudibleCall = z.infer<typeof audibleCall>;
 
 const errorBody = z.strictObject({ code: z.enum(errorCodes), message: text(200) });
 export const historyKinds = ['events', 'recordings'] as const;
+/** How much a client asks the host to send: everything, no spectrum and fewer metrics, or audio only. A client can only ask for less. */
+export const bandwidthModes = ['full', 'low', 'audio'] as const;
+export type BandwidthMode = (typeof bandwidthModes)[number];
+const lowTopics: ReadonlySet<Topic> = new Set<Topic>(['status', 'system', 'call', 'event']);
+export const modeAllowsTopic = (mode: BandwidthMode, topic: Topic) => mode === 'full' || (mode === 'low' && lowTopics.has(topic));
+export const modeAllowsSpectrum = (mode: BandwidthMode) => mode === 'full';
+const nameEntry = z.strictObject({ id: z.number().int().min(0).max(0xffffff), name: text(49) });
+export const maxSharedNames = 1000;
 export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const;
 
 /** Sent by a client to the host. */
 export const clientMessageSchema = z.discriminatedUnion('type', [
-  message('hello', { clientKey: publicKeySchema, nonce: nonceSchema, name: text(64).optional() }),
+  message('hello', { clientKey: publicKeySchema, nonce: nonceSchema, name: text(64).optional(), mode: z.enum(bandwidthModes).optional() }),
   message('auth', { signature: signatureSchema }),
   message('request', { id: requestId, command: commandName, params: params.optional() }),
   message('history', {
@@ -71,6 +79,7 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
   }),
   message('ping', { t: z.number() }),
   message('rtc', rtcBody('answer')),
+  message('mode', { mode: z.enum(bandwidthModes) }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
@@ -94,6 +103,7 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   message('error', { id: requestId.optional(), error: errorBody }),
   message('pong', { t: z.number() }),
   message('rtc', rtcBody('offer')),
+  message('names', { talkgroups: z.array(nameEntry).max(maxSharedNames) }),
   message('audible', {
     delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000),
     calls: z.array(audibleCall).max(8),

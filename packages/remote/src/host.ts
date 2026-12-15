@@ -3,9 +3,9 @@ import type { Channel, Link } from './channel';
 import { randomToken } from './encoding';
 import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum } from './filter';
 import { clientStatement, hostStatement, verifySignature, type Identity } from './identity';
-import { hasPermission, talkgroupAllowed, type Role } from './permissions';
+import { hasPermission, talkgroupAllowed, talkgroupLimit, type Role } from './permissions';
 import {
-  decodeClientMessage, encodeMessage, envelope, limits, type AudibleCall, type ClientMessage, type ErrorCode, type HostMessage, type Topic,
+  decodeClientMessage, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type Topic,
 } from './protocol';
 
 export type AuditEntry =
@@ -35,6 +35,7 @@ type State = 'hello' | 'auth' | 'ready' | 'closed';
 export class HostConnection {
   #state: State = 'hello';
   #role?: Role;
+  #mode: BandwidthMode = 'full';
   #clientKey = '';
   #clientNonce = '';
   #hostNonce = randomToken();
@@ -100,11 +101,28 @@ export class HostConnection {
     return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, 8) });
   }
 
+  /** Whether this client wants spectrum frames: its role allows them and its bandwidth mode keeps them. */
+  get wantsSpectrum(): boolean { return Boolean(this.#role && mayReceiveSpectrum(this.#role) && modeAllowsSpectrum(this.#mode)); }
+
+  /**
+   * Shares talkgroup names with the client, only for talkgroups the role may see, and only to roles with `live.view`
+   * or `audio.listen`. Returns whether a frame was sent.
+   */
+  publishNames(names: readonly { id: number; name: string }[]): boolean {
+    const role = this.#role;
+    if (this.#state !== 'ready' || !role || !(hasPermission(role, 'live.view') || hasPermission(role, 'audio.listen'))) return false;
+    const limit = talkgroupLimit(role);
+    const talkgroups = names.filter((entry) => (!limit || limit.has(entry.id)) && entry.name).slice(0, maxSharedNames)
+      .map((entry) => ({ id: entry.id, name: entry.name.slice(0, 49) }));
+    return this.#send({ ...envelope('names'), talkgroups });
+  }
+
   /** Offers a telemetry frame. It leaves the host only in the form the connection's role allows. */
   publish(topic: Topic, data: unknown): boolean {
     const role = this.#role;
     const { reliable } = this.#options.link;
     if (this.#state !== 'ready' || !role || !reliable.open) return false;
+    if (!modeAllowsTopic(this.#mode, topic)) return false;
     const filtered = filterFrame(role, topic, data);
     if (!filtered) return false;
     return this.#send({ ...envelope('live'), topic, data: filtered });
@@ -113,7 +131,7 @@ export class HostConnection {
   /** Offers a spectrum, waterfall or constellation frame; dropped for roles without `live.spectrum` and when the channel is congested. */
   publishSpectrum(frame: Omit<Extract<HostMessage, { type: 'spectrum' }>, 'v' | 'type'>): boolean {
     const channel = this.#options.link.spectrum;
-    if (this.#state !== 'ready' || !this.#role || !mayReceiveSpectrum(this.#role) || !channel?.open) return false;
+    if (this.#state !== 'ready' || !this.#role || !mayReceiveSpectrum(this.#role) || !modeAllowsSpectrum(this.#mode) || !channel?.open) return false;
     if (channel.bufferedAmount > spectrumBuffered) return false;
     try { channel.send(encodeMessage({ ...envelope('spectrum'), ...frame }, 'spectrum')); return true; } catch { return false; }
   }
@@ -168,6 +186,7 @@ export class HostConnection {
     }));
     this.#state = 'auth';
     this.#name = message.name;
+    this.#mode = message.mode ?? 'full';
     this.#send({ ...envelope('host_hello'), hostKey: identity.publicKey, nonce: this.#hostNonce, signature });
   }
 
@@ -199,6 +218,7 @@ export class HostConnection {
       case 'ping': this.#send({ ...envelope('pong'), t: message.t }); return;
       case 'request': return await this.#request(role, message);
       case 'history': return await this.#history(role, message);
+      case 'mode': this.#mode = message.mode; return;
       case 'rtc': this.#rtcListeners.forEach((listener) => listener({ kind: message.kind, sdp: message.sdp })); return;
       default: return this.#reject('unexpected message');
     }
