@@ -17,6 +17,14 @@ let canDecode = false;
 let finished = false;
 let inputReady: (() => void) | undefined;
 let visualTimer: ReturnType<typeof setInterval> | undefined;
+let visualsWanted = true;
+let captureVisuals: (() => void) | undefined;
+
+function setVisualTimer() {
+  clearInterval(visualTimer);
+  visualTimer = undefined;
+  if (visualsWanted && captureVisuals) visualTimer = setInterval(captureVisuals, 1000 / 30);
+}
 
 function finish(message: Extract<FromWorker, { type: 'exit' | 'error' }>) {
   if (finished) return;
@@ -36,7 +44,8 @@ function read(target: Uint8Array): number {
   return count;
 }
 
-async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, visualBuffer, keys }: Extract<ToWorker, { type: 'start' }>) {
+async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, visualBuffer, visuals = true, keys }: Extract<ToWorker, { type: 'start' }>) {
+  visualsWanted = visuals;
   const frameBytes = channelsFor(mode) * 2;
   const buffer = new Uint8Array(160 * frameBytes); // Batch the MEMFS stdout callback into 20 ms blocks.
   let used = 0;
@@ -53,7 +62,9 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
     used -= wholeBytes;
   }
 
-  const visualWrite = input.kind === 'iq' && visualBuffer ? createVisualWriter(visualBuffer) : undefined;
+  // Replays and the RTL-SDR/rtl_tcp paths carry I/Q; WAV, microphone and PCM bridge input do not.
+  const hasIq = input.kind === 'iq' || input.kind === 'rtl-sdr' || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
+  const visualWrite = hasIq && visualBuffer ? createVisualWriter(visualBuffer) : undefined;
   const engine = await loadEngine(moduleUrl, {
     noExitRuntime: false,
     print: (text) => worker.postMessage({ type: 'log', text }),
@@ -115,9 +126,8 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
   }
   try {
     if (visualWrite && engine._dsdweb_capture_visuals) {
-      visualTimer = setInterval(() => {
-        if (canDecode) engine._dsdweb_capture_visuals?.();
-      }, 1000 / 30);
+      captureVisuals = () => { if (canDecode) engine._dsdweb_capture_visuals?.(); };
+      setVisualTimer();
     }
     engine.callMain([...args, ...keyArgs, '--api', '1']); // Enables the private worker session; no port is bound.
   } catch (error) {
@@ -133,6 +143,10 @@ worker.onmessage = ({ data }) => {
       break;
     case 'decode':
       canDecode = true;
+      break;
+    case 'visuals':
+      visualsWanted = data.enabled;
+      setVisualTimer();
       break;
     case 'input-ready':
       inputReady?.();

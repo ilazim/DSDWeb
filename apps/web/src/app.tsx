@@ -1,60 +1,137 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
+import { ChannelMapsPage, TalkgroupsPage } from './list-pages';
+import { RadioLink, useRadioStatus } from './live-source-controls';
+import { refreshLists } from './lists-store';
+import { usePlotsSetting } from './plots-setting';
+import { PositionMap } from './position-map';
+import { QualityPanel } from './quality-panel';
 import { ReceiverPanel, SystemPanel } from './receiver-panel';
+import { RecordingCapture, RecordingsPage, useRecordingFiles } from './recording-panel';
 import { useReceiver } from './receiver-store';
 import { useReplay } from './replay';
-import { SourcePanel } from './source-panel';
-import { SignalPlots } from './signal-plots';
-import { TrunkingPanel } from './trunking-panel';
-import { QualityPanel } from './quality-panel';
-import { RecordingsPanel } from './recording-panel';
-import { PositionMap } from './position-map';
 import { Shortcuts } from './shortcuts';
+import { ScopePlots, SpectrumPlots, usePlots, type ChannelMarker } from './signal-plots';
+import { SourcePanel, type SourceInfo } from './source-panel';
+import { ThemePicker, useTheme } from './theme';
+import { TrunkingPanel, useTrunk } from './trunking-panel';
+import { UtcClock } from './utc-clock';
+import { mhz } from './ui';
+
+const tabs = [
+  { id: 'monitor', label: 'Monitor' },
+  { id: 'channel-maps', label: 'Channel maps' },
+  { id: 'talkgroups', label: 'Talkgroups' },
+  { id: 'map', label: 'Map' },
+  { id: 'recordings', label: 'Recordings' },
+] as const;
+
+type TabId = (typeof tabs)[number]['id'];
+
+const rateLabel = (rate?: number) => !rate ? '—' : rate >= 1e6 ? `${(rate / 1e6).toFixed(3)} MS/s` : `${(rate / 1e3).toFixed(1)} kS/s`;
+const gainLabel = (gain?: number | null) => gain === undefined ? '—' : gain === null ? 'Auto' : `${gain.toFixed(1)} dB`;
 
 export function App() {
-  const { start, stop, audio, audioError, visuals, live, command, recording, setRecording, recordingsRevision, captureError } = useReplay();
+  const { theme, setTheme, resolved } = useTheme();
+  const [plots, setPlots] = usePlotsSetting();
+  const { start, stop, audio, audioError, visuals, live, command, recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
+  const system = useReceiver((state) => state.system);
+  const status = useReceiver((state) => state.status);
+  const [tab, setTab] = useState<TabId>('monitor');
+  const [info, setInfo] = useState<SourceInfo>({ input: 'WAV file', sampleRateKnown: false });
+  const files = useRecordingFiles(recordingsRevision);
   const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
+  const radio = live?.kind === 'rtl-sdr' ? live : undefined;
   const radioRunning = live?.kind === 'rtl-sdr' && phase === 'Decoding';
+  const bridgeRunning = phase === 'Decoding' && live?.kind === 'bridge' && live.tunable;
+  const rigctl = live?.kind === 'bridge' && live.options.mode === 'pcm' && live.options.rigctl;
+  const trunkRunning = radioRunning || bridgeRunning;
+  const link = useRadioStatus(radio, 500);
+  const trunk = useTrunk({ radioRunning: trunkRunning, rigctl });
+
+  const centerHz = system?.center_freq_hz ?? info.frequencyHz;
+  const markers = useMemo<ChannelMarker[]>(() => [
+    ...(trunk.cc ? [{ hz: trunk.cc, kind: 'cc' as const, label: `CC ${mhz(trunk.cc, 4)}` }] : []),
+    ...(trunk.vc ? [{ hz: trunk.vc, kind: 'vc' as const, label: `VC ${mhz(trunk.vc, 4)}` }] : []),
+  ], [trunk.cc, trunk.vc]);
+  const signal = usePlots(visuals, busy, resolved, plots, centerHz, markers);
+
+  useEffect(() => { void refreshLists().catch(() => {}); }, []);
+
+  const frequency = system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz || info.frequencyHz;
+  const sync = (status?.synctype ?? system?.synctype ?? -1) >= 0 && phase === 'Decoding';
+  const tone = phase === 'Decoding' ? 'live' : phase === 'Failed' ? 'fail' : 'idle';
+
+  function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    const target = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + step + tabs.length) % tabs.length;
+    if (!step && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    setTab(tabs[target].id);
+    document.getElementById(`tab-${tabs[target].id}`)?.focus();
+  }
+
   return (
-    <div className="console">
-      <header className="masthead">
-        <div className="flex items-center gap-4">
-          <div className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 32 32" width="30" height="30" fill="none"><path d="M3 16h4l3-7 4 14 4-18 4 22 3-11h4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          </div>
-          <div><h1>DSD<span>Web</span></h1><p className="muted text-sm">Digital voice decoder</p></div>
+    <div className="app">
+      <header className="topbar">
+        <h1 className="wordmark">DSDWEB</h1>
+        <div className="tabs" role="tablist" aria-label="Sections">
+          {tabs.map(({ id, label }, index) => (
+            <button key={id} id={`tab-${id}`} type="button" role="tab" aria-selected={tab === id} aria-controls={`panel-${id}`}
+              tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)} onKeyDown={(event) => moveTab(event, index)}>{label}</button>
+          ))}
         </div>
-        <div className="text-right">
-          <div className="micro muted">DECODER STATUS</div>
-          <p role="status" className="status" data-live={busy} data-warning={phase === 'Failed'}>{phase}</p>
-          <Shortcuts audio={audio} />
-        </div>
+        <div className="spacer" />
+        <span className="cell" data-tone={tone}><span className="lamp" aria-hidden="true" /><b role="status" className="phase">{phase}</b></span>
+        <span className="cell" aria-label="Device"><b>{info.device ?? info.input}</b></span>
+        <UtcClock />
+        <ThemePicker theme={theme} onChange={setTheme} />
+        <Shortcuts audio={audio} />
       </header>
-      {error && <p className="notice mt-4" role="alert">{error}</p>}
-      <main className="workspace">
-        <div className="grid content-start gap-4">
-          <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} live={live} onStart={start} onStop={stop} />
+
+      <div className="monitor" role="tabpanel" id="panel-monitor" aria-labelledby="tab-monitor" hidden={tab !== 'monitor'}>
+        <aside className="rail left">
+          <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} live={live} onStart={start} onStop={stop} onInfo={setInfo} />
           <AudioPanel audio={audio} error={audioError} />
-          <QualityPanel />
-        </div>
-        <div className="grid min-w-0 content-start gap-4">
-          <div className="signal-grid">
-            <ReceiverPanel command={radioRunning ? command : undefined} />
-            <SystemPanel />
+          {radio && <RadioLink input={radio} />}
+        </aside>
+        <main className="center">
+          {error && <p className="alert banner" role="alert">{error}</p>}
+          <SystemPanel tunedHz={info.frequencyHz} />
+          <SpectrumPlots plots={signal} visible={plots} live={busy} centerHz={centerHz} />
+          <div className="split">
+            <ReceiverPanel command={trunkRunning ? command : undefined} />
+            <TrunkingPanel command={command} radioRunning={trunkRunning} rigctl={rigctl} />
           </div>
-          {visuals && <SignalPlots reader={visuals} active={busy} />}
-          <TrunkingPanel command={command} radioRunning={radioRunning || (phase === 'Decoding' && live?.kind === 'bridge' && live.tunable)}
-            rigctl={live?.kind === 'bridge' && live.options.mode === 'pcm' && live.options.rigctl} />
           <ActivityPanel />
-          <PositionMap />
-          <RecordingsPanel revision={recordingsRevision} recording={recording} setRecording={setRecording} captureError={captureError} />
-        </div>
-      </main>
-      <footer className="flex flex-wrap justify-between gap-2 pb-4 micro muted">
-        <span>DSD-NEO / WEBASSEMBLY</span><span>FILES DECODE LOCALLY IN THIS BROWSER</span>
+        </main>
+        <aside className="rail right">
+          <ScopePlots plots={signal} visible={plots} />
+          <QualityPanel />
+          <RecordingCapture files={files} recording={recording} setRecording={setRecording} captureError={captureError} />
+        </aside>
+      </div>
+      <div role="tabpanel" id="panel-channel-maps" aria-labelledby="tab-channel-maps" hidden={tab !== 'channel-maps'} className="pane"><ChannelMapsPage /></div>
+      <div role="tabpanel" id="panel-talkgroups" aria-labelledby="tab-talkgroups" hidden={tab !== 'talkgroups'} className="pane">
+        <TalkgroupsPage command={command} radioRunning={trunkRunning} rigctl={rigctl} />
+      </div>
+      <div role="tabpanel" id="panel-map" aria-labelledby="tab-map" hidden={tab !== 'map'} className="pane"><PositionMap /></div>
+      <div role="tabpanel" id="panel-recordings" aria-labelledby="tab-recordings" hidden={tab !== 'recordings'} className="pane"><RecordingsPage files={files} /></div>
+
+      <footer className="statusbar">
+        <span><span className="lamp" data-tone={sync ? 'live' : 'idle'} aria-hidden="true" /><b>{sync ? 'Sync' : 'No sync'}</b></span>
+        <span>Freq <b>{mhz(frequency)}</b></span>
+        <span>Rate <b>{rateLabel(link.status?.sampleRate || signal.rate || info.sampleRate)}</b></span>
+        <span>Gain <b>{gainLabel(radio ? link.settings?.gainDb : info.gainDb)}</b></span>
+        <span>PPM <b>{info.ppm === undefined ? '—' : `${info.ppm > 0 ? '+' : ''}${info.ppm}`}</b></span>
+        <span>Drop <b>{link.status ? link.status.droppedBytes.toLocaleString() : '—'}</b></span>
+        <span>Engine <b>wasm</b></span>
+        <span><button type="button" className="tag" aria-pressed={plots} onClick={() => setPlots(!plots)}>Plots</button></span>
+        <span className="end">Local storage · Not signed in</span>
       </footer>
     </div>
   );

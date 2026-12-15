@@ -2,14 +2,30 @@
 import type { VisualReader } from '@dsdweb/engine';
 import { useEffect, useRef, useState } from 'react';
 
-const background = '#0d161d';
-const trace = '#77f3c7';
+// Canvas colors follow the active theme's CSS variables; read again on each theme change.
+const palette: { background: string; trace: string; grid: string; warning: string; rgb: readonly [number, number, number] } =
+  { background: '#0f161c', trace: '#4ee6a6', grid: '#1e2830', warning: '#f2b544', rgb: [78, 230, 166] };
+
+function hexRgb(hex: string) {
+  const value = parseInt(hex.replace('#', '').slice(0, 6), 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255] as const;
+}
+
+function readPalette() {
+  const style = getComputedStyle(document.documentElement);
+  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  palette.background = read('--field', palette.background);
+  palette.trace = read('--accent', palette.trace);
+  palette.grid = read('--rule', palette.grid);
+  palette.warning = read('--warning', palette.warning);
+  palette.rgb = palette.trace.startsWith('#') ? hexRgb(palette.trace) : palette.rgb;
+}
 
 function grid(ctx: CanvasRenderingContext2D, horizontal: number, vertical: number) {
   const { width, height } = ctx.canvas;
-  ctx.fillStyle = background;
+  ctx.fillStyle = palette.background;
   ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = '#29404b';
+  ctx.strokeStyle = palette.grid;
   ctx.beginPath();
   for (let i = 1; i < horizontal; i++) {
     const y = i * height / horizontal;
@@ -29,31 +45,65 @@ const topDb = 30;
 const bottomDb = -100;
 const powerLevel = (db: number) => Math.max(0, Math.min(1, (db - bottomDb) / (topDb - bottomDb)));
 
-function drawSpectrum(ctx: CanvasRenderingContext2D, bins: Float32Array) {
+/** Control- and voice-channel frequencies drawn as dashed markers when they fall inside the span. */
+export interface ChannelMarker { hz: number; label: string; kind: 'cc' | 'vc' }
+
+function drawSpectrum(ctx: CanvasRenderingContext2D, bins: Float32Array, rate: number, centerHz: number | undefined, markers: readonly ChannelMarker[]) {
   const { width, height } = ctx.canvas;
   grid(ctx, 3, 4);
+  const points = (i: number) => [i * (width - 1) / (bins.length - 1), 1 + (1 - powerLevel(bins[i])) * (height - 2)] as const;
   ctx.beginPath();
-  bins.forEach((db, i) => {
-    const x = i * (width - 1) / (bins.length - 1);
-    const y = 1 + (1 - powerLevel(db)) * (height - 2);
+  ctx.moveTo(0, height);
+  bins.forEach((_, i) => ctx.lineTo(...points(i)));
+  ctx.lineTo(width, height);
+  ctx.closePath();
+  ctx.fillStyle = `rgba(${palette.rgb.join(',')},.12)`;
+  ctx.fill();
+  ctx.beginPath();
+  bins.forEach((_, i) => {
+    const [x, y] = points(i);
     if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   });
-  ctx.strokeStyle = trace;
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = palette.trace;
+  ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.lineWidth = 1;
+  if (!centerHz || !rate) return;
+  ctx.font = '11px Cascadia Mono, Consolas, monospace';
+  for (const marker of markers) {
+    const fraction = (marker.hz - centerHz) / rate + 0.5;
+    if (fraction < 0 || fraction > 1) continue;
+    const x = Math.round(fraction * (width - 1)) + 0.5;
+    const color = marker.kind === 'cc' ? palette.trace : palette.warning;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, 14);
+    ctx.lineTo(x, height);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = color;
+    ctx.textAlign = x > width - 130 ? 'right' : 'left';
+    ctx.fillText(marker.label, x + (x > width - 130 ? -5 : 5), 11);
+    ctx.restore();
+  }
 }
 
 function pushWaterfall(ctx: CanvasRenderingContext2D, row: ImageData, bins: Float32Array) {
   const { width, height } = ctx.canvas;
   ctx.drawImage(ctx.canvas, 0, 0, width, height - 1, 0, 1, width, height - 1);
+  const [r, g, b] = palette.rgb;
+  const [r0, g0, b0] = hexRgb(palette.background);
   for (let x = 0; x < width; x++) {
     const level = powerLevel(bins[Math.floor(x * bins.length / width)]);
     const offset = x * 4;
-    row.data[offset] = 13 + 207 * level ** 3;
-    row.data[offset + 1] = 22 + 218 * level;
-    row.data[offset + 2] = 29 + 130 * level;
+    // Ramp from the plot background to the accent, then toward white at the strongest bins.
+    const hot = level ** 3;
+    row.data[offset] = r0 + (r - r0) * level + (255 - r) * hot;
+    row.data[offset + 1] = g0 + (g - g0) * level + (255 - g) * hot;
+    row.data[offset + 2] = b0 + (b - b0) * level + (255 - b) * hot;
     row.data[offset + 3] = 255;
   }
   ctx.putImageData(row, 0, 0);
@@ -71,7 +121,7 @@ function drawConstellation(ctx: CanvasRenderingContext2D, xy: Float32Array) {
   const radius = 0.45 * Math.min(displayWidth, displayHeight) / peak(xy);
   const xScale = radius * width / displayWidth;
   const yScale = radius * height / displayHeight;
-  ctx.fillStyle = trace;
+  ctx.fillStyle = palette.trace;
   for (let i = 0; i < xy.length; i += 2) {
     ctx.fillRect(width / 2 + xy[i] * xScale, height / 2 - xy[i + 1] * yScale, 2, 2);
   }
@@ -95,26 +145,48 @@ function drawEye(ctx: CanvasRenderingContext2D, samples: Float32Array, sps: numb
     for (let phase = 0; phase < span; phase++) {
       const count = density[y * span + phase];
       if (!count) continue;
-      ctx.fillStyle = `rgba(119,243,199,${0.18 + 0.82 * Math.sqrt(count / largest)})`;
+      ctx.fillStyle = `rgba(${palette.rgb.join(',')},${0.18 + 0.82 * Math.sqrt(count / largest)})`;
       ctx.fillRect(Math.round(phase * (width - 1) / (span - 1)), y, 2, 2);
     }
   }
 }
 
-export function SignalPlots({ reader, active }: { reader: VisualReader; active: boolean }) {
+export interface PlotCanvases {
+  spectrum: React.RefObject<HTMLCanvasElement | null>;
+  waterfall: React.RefObject<HTMLCanvasElement | null>;
+  constellation: React.RefObject<HTMLCanvasElement | null>;
+  eye: React.RefObject<HTMLCanvasElement | null>;
+}
+
+/** Draws the decoder's visual snapshots into canvases that live in different parts of the layout. */
+export function usePlots(reader: VisualReader | undefined, active: boolean, theme: string, visible: boolean,
+  centerHz?: number, markers: readonly ChannelMarker[] = []) {
+  const view = useRef({ centerHz, markers });
+  view.current = { centerHz, markers };
   const spectrum = useRef<HTMLCanvasElement>(null);
   const waterfall = useRef<HTMLCanvasElement>(null);
   const constellation = useRef<HTMLCanvasElement>(null);
   const eye = useRef<HTMLCanvasElement>(null);
   const [rate, setRate] = useState(0);
   const [samplesPerSymbol, setSamplesPerSymbol] = useState(0);
+  useEffect(() => { setRate(0); setSamplesPerSymbol(0); }, [reader]);
 
   useEffect(() => {
     const spectrumCtx = spectrum.current?.getContext('2d');
     const waterfallCtx = waterfall.current?.getContext('2d');
     const constellationCtx = constellation.current?.getContext('2d');
     const eyeCtx = eye.current?.getContext('2d');
-    if (!active || !spectrumCtx || !waterfallCtx || !constellationCtx || !eyeCtx) return;
+    readPalette();
+    if (!visible || !spectrumCtx || !waterfallCtx || !constellationCtx || !eyeCtx) return;
+    if (!reader) {
+      grid(spectrumCtx, 3, 4);
+      grid(waterfallCtx, 1, 1);
+      grid(constellationCtx, 4, 4);
+      grid(eyeCtx, 4, 2);
+      return;
+    }
+    if (!active) return;
+    grid(waterfallCtx, 1, 1);
     const row = waterfallCtx.createImageData(waterfallCtx.canvas.width, 1);
     let animation: number;
     let lastRate = 0;
@@ -133,7 +205,7 @@ export function SignalPlots({ reader, active }: { reader: VisualReader; active: 
           setSamplesPerSymbol(lastSps);
         }
         if (frame.spectrum.length > 1) {
-          drawSpectrum(spectrumCtx, frame.spectrum);
+          drawSpectrum(spectrumCtx, frame.spectrum, frame.rate, view.current.centerHz, view.current.markers);
           pushWaterfall(waterfallCtx, row, frame.spectrum);
         }
         if (frame.constellation.some((value) => value !== 0)) drawConstellation(constellationCtx, frame.constellation);
@@ -145,38 +217,47 @@ export function SignalPlots({ reader, active }: { reader: VisualReader; active: 
     };
     animation = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animation);
-  }, [reader, active]);
+  }, [reader, active, theme, visible]);
 
+  return { canvases: { spectrum, waterfall, constellation, eye } as PlotCanvases, rate, samplesPerSymbol };
+}
+
+function axisLabels(rate: number, centerHz?: number) {
+  const half = rate / 2;
+  return [-1, -0.5, 0, 0.5, 1].map((step) => {
+    const offset = step * half;
+    return centerHz ? ((centerHz + offset) / 1e6).toFixed(3) : step === 0 ? 'Center' : `${offset > 0 ? '+' : '−'}${Math.abs(offset / 1000)} kHz`;
+  });
+}
+
+/** Spectrum, frequency axis and waterfall across the full center column. */
+export function SpectrumPlots({ plots, visible, live, centerHz }: {
+  plots: ReturnType<typeof usePlots>; visible: boolean; live: boolean; centerHz?: number;
+}) {
+  const { canvases, rate } = plots;
+  if (!visible) return <div className="plot-off">Plots off</div>;
   return (
-    <section className="panel" aria-labelledby="signal-plots-title">
-      <div className="section-index">06 / I/Q REPLAY</div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="signal-plots-title">Signal plots</h2>
-        <span className="pill" data-live={active && rate > 0}>{rate ? (active ? 'Replay running' : 'Last frame') : (active ? 'Waiting for samples' : 'No samples')}</span>
+    <section className="plot-strip" aria-labelledby="signal-plots-title">
+      <h2 id="signal-plots-title" className="sr-only">Signal plots</h2>
+      <span className="sr-only">{rate ? (live ? 'Replay running' : 'Last frame') : (live ? 'Waiting for samples' : 'No samples')}</span>
+      <canvas ref={canvases.spectrum} className="spectrum" role="img" aria-label="Spectrum" width={1024} height={112}
+        title={`${bottomDb} to +${topDb} dB relative`} />
+      <div className="axis" aria-hidden="true">
+        {rate ? axisLabels(rate, centerHz).map((label, i) => <span key={i} style={{ left: `${i * 25}%` }}>{label}</span>)
+          : <span style={{ left: 0 }}>No samples</span>}
       </div>
-      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <div className="grid content-start gap-3">
-          <figure>
-            <figcaption className="plot-caption"><strong>Spectrum</strong><span>{bottomDb} to +{topDb} dB relative</span></figcaption>
-            <canvas ref={spectrum} className="plot" role="img" aria-label="Spectrum" width={576} height={112} />
-            <div className="plot-axis" aria-hidden="true"><span>{rate ? `−${rate / 2000} kHz` : '—'}</span><span>Center</span><span>{rate ? `+${rate / 2000} kHz` : '—'}</span></div>
-          </figure>
-          <figure>
-            <figcaption className="plot-caption"><strong>Waterfall</strong><span>Newest at top</span></figcaption>
-            <canvas ref={waterfall} className="plot" role="img" aria-label="Waterfall" width={576} height={112} />
-          </figure>
-        </div>
-        <div className="grid content-start grid-cols-2 gap-3 xl:grid-cols-1">
-          <figure>
-            <figcaption className="plot-caption"><strong>Constellation</strong><span>I / Q</span></figcaption>
-            <canvas ref={constellation} className="plot" role="img" aria-label="Constellation" width={320} height={100} />
-          </figure>
-          <figure>
-            <figcaption className="plot-caption"><strong>Eye diagram</strong><span>{samplesPerSymbol ? `${samplesPerSymbol} samples/symbol` : '2 symbols'}</span></figcaption>
-            <canvas ref={eye} className="plot" role="img" aria-label="Eye diagram" width={320} height={100} />
-          </figure>
-        </div>
-      </div>
+      <canvas ref={canvases.waterfall} className="waterfall" role="img" aria-label="Waterfall" width={1024} height={132} />
     </section>
   );
+}
+
+export function ScopePlots({ plots, visible }: { plots: ReturnType<typeof usePlots>; visible: boolean }) {
+  const { canvases, samplesPerSymbol } = plots;
+  if (!visible) return null;
+  return <>
+    <div className="head"><h2>Constellation</h2><span className="aside muted">I / Q</span></div>
+    <canvas ref={canvases.constellation} className="scope" role="img" aria-label="Constellation" width={212} height={150} />
+    <div className="head"><h2>Eye</h2><span className="aside muted">{samplesPerSymbol ? `${samplesPerSymbol} sps` : '2 symbols'}</span></div>
+    <canvas ref={canvases.eye} className="scope eye" role="img" aria-label="Eye diagram" width={212} height={84} />
+  </>;
 }

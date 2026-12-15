@@ -2,6 +2,7 @@
 import type { EngineAudio } from '@dsdweb/engine';
 import * as Switch from '@radix-ui/react-switch';
 import { useEffect, useState } from 'react';
+import { Head, Readout, Row } from './ui';
 
 export function AudioPanel({ audio, error }: { audio: EngineAudio; error: string }) {
   const [volume, setVolume] = useState(audio.volume);
@@ -17,33 +18,31 @@ export function AudioPanel({ audio, error }: { audio: EngineAudio; error: string
   }, [audio]);
 
   return (
-    <section className="panel" aria-labelledby="audio-title">
-      <div className="section-index">05 / PLAYBACK</div>
-      <h2 id="audio-title">Audio</h2>
-      <p className="muted mt-1 text-sm">Playback enables when you start a decode.</p>
-      {error && <p className="notice mt-3" role="alert">{error}</p>}
-      <div className="mt-4 grid gap-3">
-        <label className="field">
-          <span className="flex justify-between">Volume <span className="micro">{Math.round(volume * 100)}%</span></span>
+    <section aria-labelledby="audio-title">
+      <Head title="Audio" id="audio-title" />
+      {error && <p className="alert" role="alert">{error}</p>}
+      <Row label="Volume">
+        <span className="flex items-center gap-2">
           <input aria-label="Volume" type="range" min="0" max="1" step="0.01" value={volume} onChange={(event) => {
             const next = event.target.valueAsNumber;
             audio.volume = next;
             setVolume(next);
           }} />
-        </label>
-        <div className="flex items-center justify-between gap-3 text-sm">
-          <label htmlFor="mute">Mute</label>
-          <Switch.Root className="switch" id="mute" checked={muted} onCheckedChange={(next) => {
-            audio.muted = next;
-            setMuted(next);
-          }}><Switch.Thumb className="thumb" /></Switch.Root>
-        </div>
+          <span className="mono w-7 text-right">{Math.round(volume * 100)}</span>
+        </span>
+      </Row>
+      <div className="kv">
+        <span className="k" id="mute-label">Mute</span>
+        <span><Switch.Root className="tag" aria-labelledby="mute-label" checked={muted} onCheckedChange={(next) => {
+          audio.muted = next;
+          setMuted(next);
+        }}>{muted ? 'On' : 'Off'}</Switch.Root></span>
       </div>
-      <dl className="readout mt-4">
-        <div><dt>Underrun frames</dt><dd>{stats.underrunFrames.toLocaleString()}</dd></div>
-        <div><dt>Overrun frames</dt><dd>{stats.overrunFrames.toLocaleString()}</dd></div>
-        <div><dt>Output</dt><dd>{stats.drained ? 'Drained' : stats.playedFrames ? 'Playing' : 'Waiting'}</dd></div>
-      </dl>
+      <Readout items={[
+        ['Output', stats.drained ? 'Drained' : stats.playedFrames ? 'Playing' : 'Waiting'],
+        ['Underrun', stats.underrunFrames.toLocaleString()],
+        ['Overrun', stats.overrunFrames.toLocaleString()],
+      ]} />
     </section>
   );
 }

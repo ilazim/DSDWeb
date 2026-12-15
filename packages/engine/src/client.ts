@@ -15,6 +15,8 @@ export interface StartOptions {
   keys?: readonly RadioKey[];
   /** I/Q visual snapshot buffer from createVisualReader(). */
   visualBuffer?: SharedArrayBuffer;
+  /** Whether the decoder captures visual snapshots from the start. Defaults to true. */
+  visuals?: boolean;
   /** Run API queries after welcome/initial subscribe, before the first sample is decoded. */
   beforeDecode?: (command: ApiCommand) => void | Promise<void>;
   /** Optional unmodified stdout PCM tap, independent of playback gain and ring drops. */
@@ -46,6 +48,8 @@ export interface EngineClient {
   readonly audio: EngineAudio;
   start(options: StartOptions): Promise<ApiWelcome>;
   stop(): Promise<void>;
+  /** Starts or stops visual snapshot capture in the running session. */
+  setVisuals(enabled: boolean): void;
   command: ApiCommand;
   subscribe<T extends ApiTopic>(topics: readonly T[], handler: (message: ApiTelemetry<T>) => void): () => void;
   onStatus(handler: (status: 'starting' | 'running' | 'stopping' | 'idle') => void): () => void;
@@ -290,6 +294,9 @@ export function createEngine(options: EngineClientOptions): EngineClient {
   return {
     audio,
     start,
+    setVisuals(enabled) {
+      if (active && !active.stopping) active.worker.postMessage({ type: 'visuals', enabled });
+    },
     async stop() {
       const session = active;
       if (!session) return;
