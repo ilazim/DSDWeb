@@ -14,6 +14,7 @@ this summary does not replace upstream per-file notices or resolve the caveats b
 | libsndfile | [1.2.2](https://github.com/libsndfile/libsndfile/tree/72f6af15e8f85157bd622ed45b979025828b7001), [LGPL-2.1-or-later](LICENSES/libsndfile-LGPL-2.1.txt). The build disables external codecs and MPEG. The pinned source also includes [GSM610](LICENSES/libsndfile-GSM610-COPYRIGHT.txt), [ALAC](LICENSES/libsndfile-ALAC-Apache-2.0.txt), [G.72x](LICENSES/LicenseRef-Sun-G72x.txt) and [other notices](LICENSES/libsndfile-NOTICES.txt). |
 | @jtarrio/webrtlsdr | [WebRTLSDR](https://github.com/jtarrio/webrtlsdr) 3.0.7, [Apache-2.0](LICENSES/Apache-2.0.txt). Used in the `@dsdweb/inputs` RTL-SDR worker and the feasibility spike. |
 | Gorilla WebSocket | [v1.5.3](https://github.com/gorilla/websocket/tree/v1.5.3), [BSD-2-Clause](LICENSES/gorilla-websocket-BSD-2-Clause.txt). WebSocket framing in `dsdweb-bridge`. |
+| Cascadia Mono | [Cascadia Mono](https://github.com/microsoft/cascadia-code) Latin WOFF2 subsets (400, 700) from [@fontsource/cascadia-mono](https://fontsource.org/fonts/cascadia-mono) 5.3.1, [OFL-1.1](LICENSES/CascadiaMono-OFL-1.1.txt). Served from the app's own origin. |
 
 ## Open licensing questions
 

@@ -19,9 +19,20 @@ export interface AccountOps {
   /** Copy this browser's local library into the account; local copies stay. */
   adopt(userId: string): Promise<void>;
   run(session: AccountSession, adapter: AccountAdapter, theme: Theme, applyTheme: (theme: Theme, at: number) => void): Promise<void>;
+  /** Remove this browser's library rows (anonymous and this account's copy) and the account's local settings. */
+  clearLocal(userId: string): Promise<void>;
+  /** Forget the per-account preferences kept in localStorage; the stored library is untouched. */
+  forget(userId: string): void;
 }
 
 export const accountOps: AccountOps = {
+  async clearLocal(userId) {
+    const store = await openSyncStore();
+    try { await store.clearScope(userId); await store.clearScope('local'); } finally { store.close(); }
+  },
+  forget(userId) {
+    try { localStorage.removeItem(modeKey(userId)); localStorage.removeItem(lastKey(userId)); } catch { /* Storage may be disabled. */ }
+  },
   async adopt(userId) {
     const store = await openSyncStore();
     try { await store.adoptLocal(userId, { keepLocal: true }); } finally { store.close(); }

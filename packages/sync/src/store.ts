@@ -4,7 +4,8 @@ import { parseSyncRow, syncOwnerSchema, syncTables, type SyncData, type SyncRow,
 
 type Scope = string;
 type RowKey = [scope: Scope, table: SyncTable, id: string];
-type Entry = { key: RowKey; scope: Scope; table: SyncTable; row: SyncRow; pending: 0 | 1 };
+/** `base` is the server-assigned version (`updated_at`) of this row when the device last saw it. */
+type Entry = { key: RowKey; scope: Scope; table: SyncTable; row: SyncRow; pending: 0 | 1; base?: string };
 interface SyncDb extends DBSchema {
   rows: { key: RowKey; value: Entry; indexes: { scope: string; table: [Scope, SyncTable]; outbox: [Scope, number] } };
 }
@@ -12,8 +13,15 @@ interface SyncDb extends DBSchema {
 export interface SyncRemote {
   readonly ownerId: string;
   pull<T extends SyncTable>(table: T): AsyncIterable<SyncRow<T>>;
-  /** Compare and write atomically; return the row that won on the server. */
-  push<T extends SyncTable>(table: T, row: SyncRow<T>): Promise<SyncRow<T>>;
+  /**
+   * Write atomically if the server still holds version `base` of the row (`null` for a new row).
+   * The server assigns the new version, so device clocks never decide a conflict. Returns the row
+   * that is on the server afterwards, or `null` when the device had seen the row but the server
+   * has purged it.
+   */
+  push<T extends SyncTable>(table: T, row: SyncRow<T>, base: string | null): Promise<SyncRow<T> | null>;
+  /** Remove the account's expired tombstones; resolves to how many rows were deleted. */
+  purge?(): Promise<number>;
 }
 
 export async function openSyncStore(database = 'dsdweb-sync', clock = Date.now) {
@@ -26,10 +34,10 @@ export async function openSyncStore(database = 'dsdweb-sync', clock = Date.now) 
 
   const namespace = (scope: Scope) => scope === 'local' ? scope : syncOwnerSchema.parse(scope);
   const version = (old?: SyncRow) => new Date(Math.max(clock(), old ? Date.parse(old.updated_at) + 1 : 0)).toISOString();
-  function applyRemote(current: Entry | undefined, key: RowKey, winner: SyncRow): Entry | undefined {
-    if (!current || winner.updated_at >= current.row.updated_at) {
-      return { key, scope: key[0], table: key[1], row: winner, pending: 0 };
-    }
+  // Local versions only order edits on this device; the server version is the one that counts.
+  // A queued edit is decided by the server when it is uploaded, so a pull never replaces it.
+  function applyPulled(current: Entry | undefined, key: RowKey, winner: SyncRow): Entry | undefined {
+    if (!current?.pending) return { key, scope: key[0], table: key[1], row: winner, pending: 0, base: winner.updated_at };
   }
 
   return {
@@ -51,7 +59,7 @@ export async function openSyncStore(database = 'dsdweb-sync', clock = Date.now) 
           const key: RowKey = [scope, table, id];
           const old = await tx.store.get(key);
           const row = { ...clean, updated_at: version(old?.row) };
-          await tx.store.put({ key, scope, table, row, pending: 1 });
+          await tx.store.put({ key, scope, table, row, pending: 1, base: old?.base });
           await tx.done;
           return row;
         },
@@ -77,7 +85,7 @@ export async function openSyncStore(database = 'dsdweb-sync', clock = Date.now) 
         const key: RowKey = [owner, table, id];
         const existing = await tx.store.get(key);
         if (!existing || entry.row.updated_at > existing.row.updated_at) {
-          await tx.store.put({ ...entry, key, scope: owner, pending: 1 });
+          await tx.store.put({ ...entry, key, scope: owner, pending: 1, base: existing?.base });
         }
         if (!options.keepLocal) await tx.store.delete(entry.key);
       }
@@ -88,27 +96,50 @@ export async function openSyncStore(database = 'dsdweb-sync', clock = Date.now) 
       let uploaded = 0;
       let downloaded = 0;
       const outbox = await db.getAllFromIndex('rows', 'outbox', [owner, 1]);
-      for (const { key, row } of outbox) {
+      for (const { key, row, base } of outbox) {
         const [, table, id] = key;
-        const winner = parseSyncRow(table, await remote.push(table, parseSyncRow(table, row)));
-        if (winner.id !== id || winner.updated_at < row.updated_at) throw new Error('Remote returned an invalid sync winner');
+        const pushed = await remote.push(table, parseSyncRow(table, row), base ?? null);
+        const winner = pushed && parseSyncRow(table, pushed);
+        if (winner && winner.id !== id) throw new Error('Remote returned an invalid sync winner');
         const tx = db.transaction('rows', 'readwrite');
-        const next = applyRemote(await tx.store.get(key), key, winner);
-        if (next) await tx.store.put(next);
+        const current = await tx.store.get(key);
+        if (current && !winner) await tx.store.delete(key);
+        else if (current && winner) {
+          // An edit made during the upload stays pending, on top of the version the server now holds.
+          if (current.row.updated_at === row.updated_at) await tx.store.put({ ...current, row: winner, pending: 0, base: winner.updated_at });
+          else await tx.store.put({ ...current, base: winner.updated_at });
+        }
         await tx.done;
         uploaded++;
       }
       for (const table of syncTables) {
+        const seen = new Set<string>();
         for await (const candidate of remote.pull(table)) {
           const winner = parseSyncRow(table, candidate);
+          seen.add(winner.id);
           const key: RowKey = [owner, table, winner.id];
           const tx = db.transaction('rows', 'readwrite');
-          const next = applyRemote(await tx.store.get(key), key, winner);
-          if (next) { await tx.store.put(next); downloaded++; }
+          const current = await tx.store.get(key);
+          const next = applyPulled(current, key, winner);
+          if (next) { await tx.store.put(next); if (current?.row.updated_at !== winner.updated_at) downloaded++; }
           await tx.done;
         }
+        // A completed scan is the whole table: synced rows the server no longer has were purged or
+        // deleted with the account. Edits still queued are decided by the server on upload.
+        const tx = db.transaction('rows', 'readwrite');
+        for (const entry of await tx.store.index('table').getAll([owner, table])) {
+          if (!entry.pending && !seen.has(entry.key[2])) await tx.store.delete(entry.key);
+        }
+        await tx.done;
       }
-      return { uploaded, downloaded };
+      const purged = remote.purge ? await remote.purge() : 0;
+      return { uploaded, downloaded, purged };
+    },
+    /** Remove every row stored for a scope. Device keys live in a separate store and are untouched. */
+    async clearScope(scope: Scope) {
+      const tx = db.transaction('rows', 'readwrite');
+      for (const key of await tx.store.index('scope').getAllKeys(namespace(scope))) await tx.store.delete(key);
+      await tx.done;
     },
   };
 }

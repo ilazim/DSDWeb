@@ -12,5 +12,7 @@ export interface AccountAdapter {
   verifyCode(email: string, code: string): Promise<void>;
   /** Ends this browser's session only. */
   signOut(): Promise<void>;
+  /** Permanently delete the signed-in account and its synced rows. Data on this device is untouched. */
+  deleteAccount(): Promise<void>;
   remote(userId: string): SyncRemote;
 }
