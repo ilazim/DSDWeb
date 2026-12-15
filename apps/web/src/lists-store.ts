@@ -33,6 +33,17 @@ export async function importIntoLists(kind: 'channels' | 'groups', file: File) {
   useLists.setState(kind === 'channels' ? { mapId: result.id } : { groupId: result.id });
 }
 
+export async function saveChannelMap(map: { name: string; entries: ChannelMap['entries'] }, id?: string) {
+  const row = await withLocalLists((store) => store.put('channel_maps', map, id));
+  await refreshLists();
+  return row;
+}
+
+export async function deleteChannelMap(id: string) {
+  await withLocalLists((store) => store.remove('channel_maps', id));
+  await refreshLists();
+}
+
 export async function saveTalkgroup(row: SyncRow<'talkgroup_rows'>) {
   await withLocalLists((store) => store.put('talkgroup_rows', row, row.id));
   await refreshLists();

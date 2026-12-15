@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { CallSlot, SyncRow } from '@dsdweb/shared';
 import { useState } from 'react';
-import { importIntoLists, saveTalkgroup, selectGroup, selectMap, useLists } from './lists-store';
+import { ChannelRows } from './channel-map-rows';
+import { deleteChannelMap, importIntoLists, saveChannelMap, saveTalkgroup, selectGroup, selectMap, useLists } from './lists-store';
 import { useReceiver } from './receiver-store';
 import { applySelectedLists, queued, useTrunk, type TrunkProps } from './trunking-panel';
-import { groupCsv } from './trunking-lists';
+import { channelCsv, groupCsv } from './trunking-lists';
 import { Head, Outcome, Row, mhz, useRunner } from './ui';
 
 const groupId = (selector: string) => /^\d+$/.test(selector) && Number(selector) <= 0xffffff ? Number(selector) : 0;
@@ -23,9 +24,19 @@ function ImportField({ label, kind, busy, run }: {
   </label>;
 }
 
+function download(name: string, csv: string) {
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${name.replace(/[\\/:*?"<>|]+/g, '_').replace(/\.csv$/i, '') || 'channel-map'}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export function ChannelMapsPage() {
   const { maps, mapId } = useLists();
   const { busy, message, error, run } = useRunner();
+  const [name, setName] = useState('');
   const map = maps.find((list) => list.id === mapId);
   return <div className="page">
     <div className="page-grid">
@@ -33,23 +44,29 @@ export function ChannelMapsPage() {
         <Head title="Channel maps" id="channel-maps-title" />
         <ImportField label="Import channel map CSV" kind="channels" busy={busy} run={run} />
         <Row label="Active map">
-          <select aria-label="Active channel map" value={mapId} disabled={busy} onChange={(event) => selectMap(event.target.value)}>
+          <select aria-label="Active channel map" value={mapId} disabled={busy} onChange={(event) => { selectMap(event.target.value); setName(maps.find((list) => list.id === event.target.value)?.name ?? ''); }}>
             <option value="">None</option>{maps.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}
           </select>
         </Row>
+        <Row label="Name">
+          <input type="text" aria-label="Channel map name" value={name} maxLength={200} disabled={busy} onChange={(event) => setName(event.target.value)} />
+        </Row>
+        <div className="btns single">
+          <button type="button" className="btn" disabled={busy || !name.trim()}
+            onClick={() => void run(async () => { selectMap((await saveChannelMap({ name: name.trim(), entries: [] })).id); }, 'Created channel map.')}>New empty map</button>
+          {map && <button type="button" className="btn" disabled={busy || !name.trim() || name.trim() === map.name}
+            onClick={() => void run(async () => { await saveChannelMap({ name: name.trim(), entries: map.entries }, map.id); }, 'Renamed channel map.')}>Rename</button>}
+          {map && <button type="button" className="btn" disabled={busy} onClick={() => void run(() => { download(map.name, channelCsv(map)); return Promise.resolve(); }, `Exported ${map.name}.csv.`)}>Export CSV</button>}
+          {map && <button type="button" className="btn" disabled={busy} onClick={() => void run(() => deleteChannelMap(map.id), 'Deleted channel map.')}>Delete map</button>}
+        </div>
         <Outcome message={message} error={error} />
         {maps.length ? <ul className="lines" aria-label="Saved channel maps">
           {maps.map((list) => <li key={list.id}><span>{list.name}</span><span className="dim">{list.entries.length} rows</span></li>)}
         </ul> : <p className="empty-row">No channel maps saved.</p>}
       </section>
       <section aria-labelledby="channel-rows-title">
-        <Head title="Rows" id="channel-rows-title">{map ? `${map.entries.length} channel map rows` : ''}</Head>
-        {map ? <table className="grid">
-          <thead><tr><th>Channel</th><th>Frequency</th><th>Name</th><th>Mode</th></tr></thead>
-          <tbody>{map.entries.map((row, i) => <tr key={i}>
-            <td>{row.channel_number}</td><td>{mhz(row.frequency_hz)} MHz</td><td className="wrap">{row.name}</td><td className="muted">{row.mode}</td>
-          </tr>)}</tbody>
-        </table> : <p className="empty-row">Select a channel map to list its rows.</p>}
+        {map ? <ChannelRows key={map.id} map={map} busy={busy} run={run} />
+          : <><Head title="Rows" id="channel-rows-title" /><p className="empty-row">Select a channel map to list its rows.</p></>}
       </section>
     </div>
   </div>;
