@@ -126,17 +126,20 @@ export function SystemPanel({ tunedHz }: { tunedHz?: number }) {
   const dmr = identity?.family === 1;
   const nxdn = identity?.family === 3;
   const part = (key: string, value: string | undefined): [string, string][] => (value ? [[key, value]] : []);
+  const typeLabel = systemTypeLabel(identity);
+  const syncFull = syncLabel(sync);
+  const impliesProtocol = protocol !== '—' && !!typeLabel?.startsWith(protocol.slice(0, 3));
   const ids: [string, string][] = [
-    ['Protocol', protocol],
-    ...part('Type', systemTypeLabel(identity)),
+    ...(impliesProtocol ? [] : [['Protocol', protocol] as [string, string]]),
+    ...part('Type', typeLabel),
     ...(dmr ? part('Vendor', vendorLabel(identity.dmr_vendor)) : []),
     ...part('NAC', nacValue != null ? hex(nacValue, 3) : undefined),
     ...part('WACN', wacn != null ? wacn.toString(16).toUpperCase() : undefined),
     ...(dmr ? [
-      ...part('Colour code', identity.color_code != null ? String(identity.color_code) : undefined),
+      ...part('CC', identity.color_code != null ? String(identity.color_code) : undefined),
       ...part('Net', identity.dmr_net != null ? String(identity.dmr_net) : undefined),
       ...part('Site', identity.dmr_site != null ? String(identity.dmr_site) : identity.dmr_net != null ? undefined : identity.site_text || undefined),
-      ...part('System code', identity.dmr_t3_syscode != null ? hex(identity.dmr_t3_syscode) : undefined),
+      ...part('SYS', identity.dmr_t3_syscode != null ? hex(identity.dmr_t3_syscode) : undefined),
     ] : nxdn ? [
       ...part('RAN', identity.ran != null ? String(identity.ran) : undefined),
       ...part('System', identity.nxdn_sys != null ? String(identity.nxdn_sys) : undefined),
@@ -146,7 +149,7 @@ export function SystemPanel({ tunedHz }: { tunedHz?: number }) {
       ['RFSS', rfss != null ? String(rfss) : '—'],
       ['Site', site != null ? String(site) : '—'],
     ] as [string, string][]),
-    ['Sync', syncLabel(sync)],
+    ['Sync', syncFull.split(' ')[0]],
   ];
   return (
     <section className="readout-band" aria-labelledby="system-title">
@@ -163,7 +166,7 @@ export function SystemPanel({ tunedHz }: { tunedHz?: number }) {
         {!current && lastSite && <p className="note">Last event: {lastSite}</p>}
       </div>
       <dl className="ids">
-        {ids.map(([key, value]) => <div key={key}><dt>{key}</dt><dd className={key === 'Sync' && sync !== undefined && sync >= 0 && !ended ? 'ok' : undefined}>{value}</dd></div>)}
+        {ids.map(([key, value]) => <div key={key}><dt>{key}</dt><dd title={key === 'Sync' ? syncFull : undefined} className={key === 'Sync' && sync !== undefined && sync >= 0 && !ended ? 'ok' : undefined}>{value}</dd></div>)}
       </dl>
     </section>
   );

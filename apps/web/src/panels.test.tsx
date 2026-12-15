@@ -211,7 +211,7 @@ it('shows DMR Tier III identity without P25 fields', () => {
     identity: { family: 1, system_type: 'dmr_tier3', color_code: 1, dmr_net: 4, dmr_site: 2, dmr_t3_syscode: null,
       site_text: 'TIII Small · Net 5 · Site 3' } }));
   expect(field('Type')).toBe('DMR Tier III');
-  expect(field('Colour code')).toBe('1');
+  expect(field('CC')).toBe('1');
   expect(field('Site')).toBe('2');
   expect(screen.queryByText('NAC')).toBeNull();
   expect(screen.queryByText('RFSS')).toBeNull();
@@ -227,6 +227,11 @@ it('shows Net and Site numbers and the long site text once under the frequency',
   expect(screen.getByText('Site').nextElementSibling?.textContent).toBe('48');
   expect(screen.getAllByText(text)).toHaveLength(1);
   expect(screen.getByText(text).getAttribute('title')).toBe(text);
+  expect(screen.queryByText('Protocol')).toBeNull();
+  expect(screen.getByText('SYS').nextElementSibling?.textContent).toBe('0x2130');
+  const sync = screen.getByText('Sync').nextElementSibling!;
+  expect(sync.textContent).toBe('+DMR');
+  expect(sync.getAttribute('title')).toBe('+DMR BS DATA');
 });
 
 it('names the exact DMR trunking system and vendor', () => {

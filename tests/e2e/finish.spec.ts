@@ -117,6 +117,20 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
     const result = await idsInsideBand();
     expect(result.count).toBeGreaterThan(0);
     expect(result.inside).toBe(true);
+    const clipped = await page.evaluate(() => {
+      const ids = document.querySelector('.ids')!;
+      const long: [string, string][] = [['Type', 'DMR Tier III · Capacity Max'], ['Vendor', 'Motorola'], ['CC', '8'],
+        ['Net', '1'], ['Site', '48'], ['SYS', '0x2130'], ['Sync', '+DMR']];
+      ids.innerHTML = long.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
+      const band = document.querySelector('.readout-band')!.getBoundingClientRect();
+      const last = ids.getBoundingClientRect();
+      return { clipped: [...ids.querySelectorAll('dd')].some((dd) => dd.scrollWidth > dd.clientWidth),
+        inside: last.bottom <= band.bottom + 0.5 && last.right <= band.right + 0.5, height: band.height,
+        box: [last.top, last.bottom, last.left, last.right, band.top, band.bottom, band.left, band.right] };
+    });
+    expect(clipped.clipped).toBe(false);
+    expect(clipped.inside, `${width}: ${JSON.stringify(clipped)}`).toBe(true);
+    expect(clipped.height).toBeLessThanOrEqual(100);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
