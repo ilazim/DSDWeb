@@ -4,7 +4,7 @@ import { rtlFilter, usbApi } from './rtl-device';
 import type { RtlMessage, RtlSetting, RtlStatus, RtlWorkerStart } from './rtl-runtime';
 import { rtlTransport } from './rtl-transport';
 
-const defaults: RtlSdrSettings = { frequencyHz: 100_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: 1_024_000 };
+const defaults: RtlSdrSettings = { frequencyHz: 100_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: 1_024_000, autoPpm: false };
 const usbOwners = new Set<string | null>();
 
 function check(settings: RtlSdrSettings) {
@@ -12,6 +12,7 @@ function check(settings: RtlSdrSettings) {
   if (!Number.isInteger(frequencyHz) || frequencyHz <= 0 || frequencyHz > 1_766_000_000
       || (gainDb !== null && (!Number.isInteger(gainDb) || gainDb < 1 || gainDb > 49))
       || !Number.isInteger(ppm) || Math.abs(ppm) > 300
+      || typeof settings.autoPpm !== 'boolean'
       || !Number.isInteger(sampleRate) || sampleRate < 1_024_000 || sampleRate > 2_400_000) {
     throw new RangeError('Invalid RTL-SDR settings: use integer Hz, gain 1–49 dB or null, ±300 ppm and 1.024–2.4 MS/s');
   }
@@ -52,10 +53,29 @@ export class RtlSdrInput implements RtlSdrSource {
   async #set<K extends keyof RtlSdrSettings>(key: K, value: RtlSdrSettings[K]) {
     check({ ...this.#settings, [key]: value });
     const worker = this.#worker;
-    if (worker) {
+    if (key === 'autoPpm') {
+      const on = Boolean(value);
+      if (worker) {
+        if (on) await this.#post(worker, key, on);
+        await this.#command!('rtl_set_auto_ppm', on ? 1 : 0);
+        if (!on) await this.#post(worker, key, on);
+      }
+    } else if (worker) {
       if (key === 'sampleRate') throw new Error('Stop the RTL-SDR session before changing its sample rate');
       if (key === 'frequencyHz') await this.#command!('rtl_set_freq', Number(value));
-      else await new Promise<void>((resolve, reject) => {
+      else {
+        await this.#post(worker, key, value);
+        if (key === 'ppm' && this.#settings.autoPpm) {
+          await this.#command!('rtl_set_auto_ppm', 0).catch(() => undefined);
+          this.#settings.autoPpm = false;
+        }
+      }
+    }
+    this.#settings[key] = value;
+  }
+
+  #post(worker: Worker, key: RtlSetting['key'], value: RtlSetting['value']) {
+    return new Promise<void>((resolve, reject) => {
         const id = ++this.#nextId;
         const timer = setTimeout(() => {
           this.#pending.delete(id);
@@ -70,15 +90,14 @@ export class RtlSdrInput implements RtlSdrSource {
         this.#pending.set(id, complete);
         try { worker.postMessage({ id, key, value } satisfies RtlSetting); }
         catch (error) { complete(String(error)); }
-      });
-    }
-    this.#settings[key] = value;
+    });
   }
 
   setFrequency(hz: number) { return this.#set('frequencyHz', hz); }
   setGain(db: number | null) { return this.#set('gainDb', db); }
   setPpm(ppm: number) { return this.#set('ppm', ppm); }
   setBiasTee(on: boolean) { return this.#set('biasTee', on); }
+  setAutoPpm(on: boolean) { return this.#set('autoPpm', on); }
   setSampleRate(rate: number) { return this.#set('sampleRate', rate); }
 
   async attach(ring: InputRing, command: (name: string, value: number) => Promise<void>) {
@@ -115,7 +134,8 @@ export class RtlSdrInput implements RtlSdrSource {
       };
       worker.onerror = event => { this.#error = event.message || 'RTL-SDR worker failed'; finish(); };
       worker.onmessageerror = () => { this.#error = 'RTL-SDR worker message could not be decoded'; finish(); };
-      try { worker.postMessage({ ...ring, serialNumber, sampleRate: this.#settings.sampleRate } satisfies RtlWorkerStart); }
+      try { worker.postMessage({ ...ring, serialNumber, sampleRate: this.#settings.sampleRate,
+        autoPpm: this.#settings.autoPpm, ppm: this.#settings.ppm } satisfies RtlWorkerStart); }
       catch (error) { this.#error = String(error); finish(); }
     });
   }

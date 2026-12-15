@@ -17,6 +17,7 @@ export interface RtlSdrSettings {
   ppm: number;
   biasTee: boolean;
   sampleRate: number;
+  autoPpm: boolean;
 }
 
 export interface RtlSdrSource {

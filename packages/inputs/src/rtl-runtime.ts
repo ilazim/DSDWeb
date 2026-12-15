@@ -10,17 +10,20 @@ export interface RtlStatus {
   bytesRead: number;
   droppedBytes: number;
   recoveries: number;
+  ppm: number;
 }
 
 export type RtlMessage = { type: 'ready' } | { type: 'closed' }
   | { type: 'applied'; id: number; error?: string }
   | { type: 'status'; status: RtlStatus } | { type: 'error'; message: string };
 
-export interface RtlSetting { id: number; key: 'gainDb' | 'ppm' | 'biasTee'; value: number | null | boolean }
+export interface RtlSetting { id: number; key: 'gainDb' | 'ppm' | 'biasTee' | 'autoPpm'; value: number | null | boolean }
 
 export interface RtlWorkerStart extends InputRing {
   serialNumber: string | null;
   sampleRate: number;
+  autoPpm?: boolean;
+  ppm?: number;
 }
 
 export async function runRadio(
@@ -30,17 +33,19 @@ export async function runRadio(
   const transport = rtlTransport(start);
   const bulk = createBulkReader(device);
   let handle: Awaited<ReturnType<typeof openRadio>> | undefined;
-  const status: RtlStatus = { requestedFrequencyHz: 0, frequencyHz: 0, sampleRate: 0, bytesRead: 0, droppedBytes: 0, recoveries: 0 };
+  const status: RtlStatus = { requestedFrequencyHz: 0, frequencyHz: 0, sampleRate: 0, bytesRead: 0, droppedBytes: 0, recoveries: 0, ppm: start.ppm ?? 0 };
+  let auto = start.autoPpm === true;
   let requestedRate = 0;
   let gain = 0;
   let manual = false;
-  let ppm = 0;
+  let ppm = start.ppm ?? 0;
   let bias = false;
   let agc = false;
   let direct = 0;
   let nextStatus = 0;
   // The decoder may resend its startup radio options on retune. Preserve explicit
   // worker-side controls until the session ends.
+  // While auto-PPM is on, the decoder's 0x05 commands are its measurements and always apply.
   const overrides = new Set<RtlSetting['key']>();
 
   async function reopen() {
@@ -111,10 +116,10 @@ export async function runRadio(
               gain = value / 10;
               break;
             case 5:
-              if (overrides.has('ppm')) break;
+              if (!auto && overrides.has('ppm')) break;
               await radio.setFrequencyCorrection(value);
               await radio.resetBuffer();
-              ppm = value;
+              ppm = status.ppm = value;
               break;
             case 8:
               await setDigitalAgc(value !== 0);
@@ -132,11 +137,17 @@ export async function runRadio(
               break;
           }
         }, code === 1);
-        if (code === 1 || code === 2) post({ type: 'status', status: { ...status } });
+        if (code === 1 || code === 2 || code === 5) post({ type: 'status', status: { ...status } });
       }
       for (const setting of settings.splice(0)) {
         await bulk.drain();
         if (!transport.running) break;
+        if (setting.key === 'autoPpm') {
+          auto = Boolean(setting.value);
+          if (auto) overrides.delete('ppm');
+          post({ type: 'applied', id: setting.id });
+          continue;
+        }
         try {
           await withRecovery(async ({ radio }) => {
             if (setting.key === 'gainDb') {
@@ -147,7 +158,8 @@ export async function runRadio(
             } else if (setting.key === 'ppm') {
               await radio.setFrequencyCorrection(Number(setting.value));
               await radio.resetBuffer();
-              ppm = Number(setting.value);
+              ppm = status.ppm = Number(setting.value);
+              auto = false;
             } else {
               await radio.enableBiasTee(Boolean(setting.value));
               bias = Boolean(setting.value);

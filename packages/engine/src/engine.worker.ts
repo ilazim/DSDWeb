@@ -118,9 +118,10 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
       args.splice(-2, 2, '-i', '-', '-s', '48000');
       if (rigctl) args.push('-U', '45320');
     } else {
-      const { frequencyHz, gainDb, ppm, biasTee } = settings;
+      const { frequencyHz, gainDb, ppm, biasTee, autoPpm } = settings;
       const host = input.kind === 'bridge' ? 'webbridge' : 'webusb';
       args.splice(-2, 2, '-i', `rtltcp:${host}:12340:${frequencyHz}:${gainDb ?? 0}:${ppm}:48:0:2:bias=${biasTee ? 'on' : 'off'}`);
+      if (autoPpm) args.push('--auto-ppm');
     }
   }
   try {

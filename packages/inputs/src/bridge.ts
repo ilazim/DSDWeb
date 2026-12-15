@@ -4,7 +4,7 @@ import { rtlTransport } from './rtl-transport';
 
 export const defaultBridgeUrl = 'ws://127.0.0.1:8765/bridge';
 const defaultSettings: RtlSdrSettings = {
-  frequencyHz: 100_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: 1_024_000,
+  frequencyHz: 100_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: 1_024_000, autoPpm: false,
 };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -82,7 +82,7 @@ export class BridgeInput implements BridgeSource {
     if (!Number.isInteger(settings.frequencyHz) || settings.frequencyHz < 100_000 || settings.frequencyHz > 1_766_000_000
         || (settings.gainDb !== null && (!Number.isInteger(settings.gainDb) || settings.gainDb < 1 || settings.gainDb > 49))
         || !Number.isInteger(settings.ppm) || Math.abs(settings.ppm) > 300
-        || !Number.isInteger(settings.sampleRate) || settings.sampleRate < 1_024_000 || settings.sampleRate > 2_400_000) {
+        || typeof settings.autoPpm !== 'boolean' || !Number.isInteger(settings.sampleRate) || settings.sampleRate < 1_024_000 || settings.sampleRate > 2_400_000) {
       throw new Error('Invalid network radio settings');
     }
     const ws = new WebSocket(url);
@@ -117,6 +117,12 @@ export class BridgeInput implements BridgeSource {
     if (!this.#command || !this.tunable) throw new Error('The bridge has no active tuner');
     if (!Number.isInteger(hz) || hz < 100_000 || hz > 1_766_000_000) throw new RangeError('Invalid frequency');
     await this.#command(this.options.mode === 'rtl-tcp' ? 'rtl_set_freq' : 'manual_tune', hz);
+  }
+
+  async setAutoPpm(on: boolean) {
+    if (!this.#command || this.options.mode !== 'rtl-tcp') throw new Error('The bridge has no active tuner');
+    await this.#command('rtl_set_auto_ppm', on ? 1 : 0);
+    (this.options.settings as RtlSdrSettings).autoPpm = on;
   }
 
   async attach(ring: InputRing, command: (name: string, value: number) => Promise<void>) {
