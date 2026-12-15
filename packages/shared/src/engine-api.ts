@@ -66,6 +66,7 @@ export interface SystemIdentity {
   system_type: 'p25_trunked' | 'dmr_tier3' | 'dmr_capacity_plus' | 'dmr_connect_plus' | 'dmr_xpt' | 'nxdn_trunked' | null;
   nac?: number | null; wacn?: number | null; sysid?: number | null; rfss?: number | null; site?: number | null;
   color_code?: number | null; dmr_net?: number | null; dmr_site?: number | null; dmr_t3_syscode?: number | null;
+  dmr_brand?: string | null; dmr_vendor?: number | null; dmr_t3_model?: number | null; capacity_max?: boolean | null;
   site_text?: string;
   ran?: number | null; nxdn_sys?: number | null; nxdn_site?: number | null;
 }

@@ -1,19 +1,20 @@
-From 67a6971a80f8cd687e9802c581195f3a7ba94b05 Mon Sep 17 00:00:00 2001
+From 8c829c4c25ca93f5a65ae038d19d619506ef0ff4 Mon Sep 17 00:00:00 2001
 From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 07:25:50 +0600
-Subject: [PATCH] api: publish the received site identity on the system topic
+Subject: [PATCH 9/9] api: publish the received site identity on the system
+ topic
 
 The system topic carried only the P25 neighbor table, so a client could not read the NAC, WACN, system ID, RFSS and site of the carrier being decoded, nor the DMR or NXDN equivalents. Add an identity object read from the received identity record. A part no checked message has carried is null, never 0, and system_type names the trunking system when the record has one.
 ---
- docs/api.md        | 14 +++++++++-
- src/api/api_feed.c | 68 ++++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 81 insertions(+), 1 deletion(-)
+ docs/api.md        | 18 ++++++++++-
+ src/api/api_feed.c | 78 ++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 95 insertions(+), 1 deletion(-)
 
 diff --git a/docs/api.md b/docs/api.md
-index be9be2a..0ad31f8 100644
+index be9be2a6..df5d4439 100644
 --- a/docs/api.md
 +++ b/docs/api.md
-@@ -310,11 +310,23 @@ not the history from before.
+@@ -310,11 +310,27 @@ not the history from before.
  ```json
  {"type":"system","seq":13,"protocol":"P25p1","vc_freq_hz":851375000,
   "cc_freq_hz":851037500,"center_freq_hz":851375000,"trunking":true,
@@ -32,14 +33,18 @@ index be9be2a..0ad31f8 100644
 +`nxdn_trunked`, or `null` when the record names none. Further keys depend on
 +the family, and each is `null` until a checked message carried it, never `0`:
 +P25 `nac`, `wacn`, `sysid`, `rfss`, `site`; DMR `color_code`, `dmr_net`,
-+`dmr_site` and `dmr_t3_syscode` (raw values, as in an event row's `site`), and
-+`site_text` when the decoder built one; NXDN `ran`, `nxdn_sys`, `nxdn_site`.
++`dmr_site` and `dmr_t3_syscode` (raw values, as in an event row's `site`),
++`dmr_brand` (the trunking brand text the decoder names), `dmr_vendor` (the
++manufacturer's feature set ID, FID), `dmr_t3_model` (Tier III only: `0` Tiny to
++`3` Huge) and `capacity_max` (`true` when the network is recognised as
++Capacity Max), each `null` while not valid, and `site_text` when the decoder
++built one; NXDN `ran`, `nxdn_sys`, `nxdn_site`.
 +
  `p25_neighbors` lists the decoder's P25 neighbor table, most recently heard
  first. `wacn` and `lra` are `null` when no announcement of that site carried
  them (abbreviated and frequency-only announcements do not); `cfva` is `?`
 diff --git a/src/api/api_feed.c b/src/api/api_feed.c
-index 6df9ebc..5e185f8 100644
+index 6df9ebcc..42386c3f 100644
 --- a/src/api/api_feed.c
 +++ b/src/api/api_feed.c
 @@ -42,6 +42,7 @@
@@ -50,7 +55,7 @@ index 6df9ebc..5e185f8 100644
  #include <dsd-neo/core/received_identity.h>
  #include <dsd-neo/core/safe_api.h>
  #include <dsd-neo/core/state.h>
-@@ -1333,6 +1334,72 @@ build_status(const dsd_state* state, dsd_json_buf* b) {
+@@ -1333,6 +1334,82 @@ build_status(const dsd_state* state, dsd_json_buf* b) {
      return end_line(b, &w);
  }
  
@@ -106,6 +111,16 @@ index 6df9ebc..5e185f8 100644
 +            kv_rxid_part(w, "dmr_net", (v & DSD_RXID_DMR_NET) != 0U, id->dmr_net);
 +            kv_rxid_part(w, "dmr_site", (v & DSD_RXID_DMR_SITE) != 0U, id->dmr_site);
 +            kv_rxid_part(w, "dmr_t3_syscode", (v & DSD_RXID_DMR_T3_SYSCODE) != 0U, id->dmr_t3_syscode);
++            if ((v & DSD_RXID_DMR_BRAND) != 0U) {
++                (void)dsd_json_kv_strn(w, "dmr_brand", id->dmr_brand, sizeof id->dmr_brand);
++            } else {
++                (void)dsd_json_kv_null(w, "dmr_brand");
++            }
++            kv_rxid_part(w, "dmr_vendor", (v & DSD_RXID_DMR_VENDOR) != 0U, id->dmr_vendor);
++            kv_rxid_part(w, "dmr_t3_model",
++                         (v & DSD_RXID_DMR_SITE) != 0U && id->dmr_trunk == DSD_RXID_DMR_TRUNK_TIER3, id->dmr_t3_model);
++            (void)((v & DSD_RXID_DMR_T3_CAPMAX) != 0U ? dsd_json_kv_bool(w, "capacity_max", 1)
++                                                      : dsd_json_kv_null(w, "capacity_max"));
 +            if ((v & DSD_RXID_DMR_SITE_TEXT) != 0U) {
 +                (void)dsd_json_kv_strn(w, "site_text", id->dmr_site_text, sizeof id->dmr_site_text);
 +            }
@@ -123,7 +138,7 @@ index 6df9ebc..5e185f8 100644
  static int
  build_system(const dsd_state* state, dsd_json_buf* b) {
      dsd_json_writer w;
-@@ -1346,6 +1413,7 @@ build_system(const dsd_state* state, dsd_json_buf* b) {
+@@ -1346,6 +1423,7 @@ build_system(const dsd_state* state, dsd_json_buf* b) {
          (void)dsd_json_kv_bool(&w, "trunking", st.trunking);
      }
      (void)dsd_json_kv_i64(&w, "synctype", state->synctype);

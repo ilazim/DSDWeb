@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { EngineAudio } from '@dsdweb/engine';
-import type { ApiCommand, ApiEventRow } from '@dsdweb/shared';
+import type { ApiCommand, ApiEventRow, SystemIdentity } from '@dsdweb/shared';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
-import { ReceiverPanel, SystemPanel } from './receiver-panel';
+import { ReceiverPanel, SystemPanel, systemTypeLabel, vendorLabel } from './receiver-panel';
 import { appendLog, receive, startReceiver, useReceiver } from './receiver-store';
 import { QualityPanel } from './quality-panel';
 import { PositionMap } from './position-map';
@@ -215,6 +215,29 @@ it('shows DMR Tier III identity without P25 fields', () => {
   expect(field('Site')).toBe('TIII Small · Net 5 · Site 3');
   expect(screen.queryByText('NAC')).toBeNull();
   expect(screen.queryByText('RFSS')).toBeNull();
+  expect(screen.queryByText('Vendor')).toBeNull();
+});
+
+it('names the exact DMR trunking system and vendor', () => {
+  const id = (extra: object) => ({ family: 1, system_type: 'dmr_tier3', ...extra }) as SystemIdentity;
+  expect(systemTypeLabel(id({ dmr_t3_model: 1 }))).toBe('DMR Tier III · Small');
+  expect(systemTypeLabel(id({ dmr_t3_model: 3, capacity_max: true }))).toBe('DMR Tier III · Capacity Max');
+  expect(systemTypeLabel(id({ system_type: 'dmr_connect_plus' }))).toBe('DMR Connect Plus (Motorola)');
+  expect(systemTypeLabel(id({ system_type: 'dmr_capacity_plus' }))).toBe('DMR Capacity Plus (Motorola)');
+  expect(systemTypeLabel(id({ system_type: 'dmr_xpt' }))).toBe('DMR XPT (Hytera)');
+  expect(systemTypeLabel(id({ system_type: 'dmr_xpt', dmr_brand: 'XPT' }))).toBe('DMR XPT (Hytera)');
+  expect(systemTypeLabel(id({ system_type: 'dmr_connect_plus', dmr_brand: 'Con+' }))).toBe('DMR Con+ (Motorola)');
+  expect(systemTypeLabel(id({ system_type: null }))).toBeUndefined();
+  expect([0x10, 0x06, 0x68, 0x58, 0x2a, null].map(vendorLabel))
+    .toEqual(['Motorola', 'Motorola', 'Hytera', 'Tait', 'FID 0x2A', undefined]);
+});
+
+it('shows the Vendor field for a DMR identity', () => {
+  render(<SystemPanel />);
+  act(() => receive({ type: 'system', seq: 1, protocol: 'DMR', synctype: 10,
+    identity: { family: 1, system_type: 'dmr_connect_plus', dmr_vendor: 0x06 } }));
+  expect(screen.getByText('Vendor').nextElementSibling?.textContent).toBe('Motorola');
+  expect(screen.getByText('Type').nextElementSibling?.textContent).toBe('DMR Connect Plus (Motorola)');
 });
 
 it('hides clipping during replay and retains validated P25 state at EOF', () => {

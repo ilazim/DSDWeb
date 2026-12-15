@@ -88,6 +88,8 @@ test('control channel replays show the decoded system identity and decoder log',
       await expect(field('RFSS')).toHaveText('5');
       await expect(field('Site')).toHaveText('9');
     } else {
+      await expect(field('Type')).toHaveText('DMR Connect Plus (Motorola)');
+      await expect(field('Vendor')).toHaveText('Motorola');
       await expect(field('Colour code')).toHaveText('1');
       await expect(system.getByText('NAC', { exact: true })).toHaveCount(0);
     }
