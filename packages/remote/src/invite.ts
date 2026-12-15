@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { z } from 'zod';
+import { fromBase64Url, lengthPrefixed, randomToken, toBase64Url } from './encoding';
+import { verifySignature, type Identity } from './identity';
+import { publicKeySchema, signatureSchema } from './protocol';
+
+const prefix = 'dsdweb-invite1.';
+export const maxInviteText = 2048;
+const defaultTtlMs = 24 * 3600 * 1000;
+const roleIds = ['owner', 'operator', 'listener', 'monitor', 'feed'] as const;
+export const inviteRoleIds = roleIds;
+const noControl = /^[^\u0000-\u001f\u007f]*$/;
+
+const wire = z.strictObject({
+  v: z.literal(1),
+  h: publicKeySchema,
+  r: z.enum(roleIds),
+  l: z.string().max(64).regex(noControl),
+  i: z.string().min(16).max(43).regex(/^[A-Za-z0-9_-]+$/),
+  e: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  s: signatureSchema,
+});
+
+export interface Invite {
+  /** The host's public key, which the client pins. */
+  host: string;
+  role: (typeof roleIds)[number];
+  /** A name for the receiver, for display only. */
+  label: string;
+  id: string;
+  /** Milliseconds since the epoch. */
+  expires: number;
+}
+
+const statement = (invite: Invite) =>
+  lengthPrefixed('dsdweb-remote/v1/invite', [invite.host, invite.role, invite.label, invite.id, String(invite.expires)]);
+
+/**
+ * An invite carries the host key and the role. The host signs it, so a changed role, name, expiry or id is rejected.
+ * The signature is made with the key inside the invite: it detects damage and edits, it does not prove who handed the invite over.
+ * The invite must reach the client over a channel the people trust (in person, a QR code); the host key is pinned from it.
+ */
+export async function createInvite(
+  identity: Identity,
+  options: { role: Invite['role']; label: string; ttlMs?: number; now?: number },
+): Promise<{ invite: Invite; text: string }> {
+  const invite: Invite = {
+    host: identity.publicKey, role: options.role, label: options.label.trim().slice(0, 64), id: randomToken(),
+    expires: (options.now ?? Date.now()) + (options.ttlMs ?? defaultTtlMs),
+  };
+  const s = await identity.sign(statement(invite));
+  const json = JSON.stringify({ v: 1, h: invite.host, r: invite.role, l: invite.label, i: invite.id, e: invite.expires, s });
+  return { invite, text: prefix + toBase64Url(new TextEncoder().encode(json)) };
+}
+
+export async function decodeInvite(text: string, now = Date.now()): Promise<Invite> {
+  const trimmed = text.replace(/\s+/g, '');
+  if (trimmed.length > maxInviteText || !trimmed.startsWith(prefix)) throw new TypeError('not a DSDWeb invite');
+  let parsed: z.infer<typeof wire>;
+  try {
+    parsed = wire.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fromBase64Url(trimmed.slice(prefix.length)))));
+  } catch { throw new TypeError('not a valid DSDWeb invite'); }
+  const invite: Invite = { host: parsed.h, role: parsed.r, label: parsed.l, id: parsed.i, expires: parsed.e };
+  if (!(await verifySignature(invite.host, statement(invite), parsed.s))) throw new TypeError('the invite was altered');
+  if (invite.expires <= now) throw new TypeError('the invite has expired');
+  return invite;
+}

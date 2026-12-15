@@ -7,6 +7,8 @@ import { AudioPanel } from './audio-panel';
 import { KeysPage } from './keys-page';
 import { ChannelMapsPage, TalkgroupsPage } from './list-pages';
 import { RadioLink, useRadioStatus } from './live-source-controls';
+import { RemotePage } from './remote-page';
+import { SharePanel } from './share-panel';
 import { refreshLists } from './lists-store';
 import { usePlotsSetting } from './plots-setting';
 import { PositionMap } from './position-map';
@@ -30,6 +32,8 @@ const tabs = [
   { id: 'map', label: 'Map' },
   { id: 'recordings', label: 'Recordings' },
   { id: 'keys', label: 'Keys' },
+  { id: 'share', label: 'Share' },
+  { id: 'remote', label: 'Remote' },
 ] as const;
 
 type TabId = (typeof tabs)[number]['id'];
@@ -51,6 +55,9 @@ export function App() {
   const system = useReceiver((state) => state.system);
   const status = useReceiver((state) => state.status);
   const [tab, setTab] = useState<TabId>('monitor');
+  // The sharing tabs open their stores on first use, then stay mounted so a pairing in progress survives a tab switch.
+  const [opened, setOpened] = useState<ReadonlySet<TabId>>(new Set());
+  if (!opened.has(tab)) setOpened(new Set([...opened, tab]));
   const [info, setInfo] = useState<SourceInfo>({ input: 'WAV file', sampleRateKnown: false });
   const files = useRecordingFiles(recordingsRevision);
   const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
@@ -132,6 +139,8 @@ export function App() {
       <div role="tabpanel" id="panel-map" aria-labelledby="tab-map" hidden={tab !== 'map'} className="pane"><PositionMap /></div>
       <div role="tabpanel" id="panel-recordings" aria-labelledby="tab-recordings" hidden={tab !== 'recordings'} className="pane"><RecordingsPage files={files} /></div>
       <div role="tabpanel" id="panel-keys" aria-labelledby="tab-keys" hidden={tab !== 'keys'} className="pane"><KeysPage /></div>
+      <div role="tabpanel" id="panel-share" aria-labelledby="tab-share" hidden={tab !== 'share'} className="pane">{opened.has('share') && <SharePanel />}</div>
+      <div role="tabpanel" id="panel-remote" aria-labelledby="tab-remote" hidden={tab !== 'remote'} className="pane">{opened.has('remote') && <RemotePage />}</div>
 
       <footer className="statusbar">
         <span><span className="lamp" data-tone={sync ? 'live' : 'idle'} aria-hidden="true" /><b>{sync ? 'Sync' : 'No sync'}</b></span>

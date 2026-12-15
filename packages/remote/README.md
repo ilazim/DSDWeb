@@ -111,6 +111,20 @@ made, so no further messages are needed. A Supabase Realtime adapter will implem
 `ClientConnection`; `createPeer` can replace `RTCPeerConnection`, and `testing.ts` gives an in-memory pair for unit tests.
 Audio tracks are not part of this package yet.
 
+## Host service and pairing (LAN mode)
+
+| File | Purpose |
+| --- | --- |
+| `invite.ts` | `dsdweb-invite1.` text: host key, role, name, id, expiry, signed by the host key. Edits are rejected; the signature detects damage, it does not prove who handed the invite over, so hand it over in person or by QR |
+| `pairing.ts` | `dsdweb-pair1.` offer code: WebRTC offer plus device key, name and invite id, signed by the device key and bound to one host key |
+| `host-db.ts`, `members.ts`, `audit.ts` | IndexedDB stores for members, invites (one use, expiry) and the audit log (capped at 2000 rows) |
+| `host-service.ts` | `HostService`: review and approve pairings, attach links, publish telemetry and spectrum, remove or disconnect members |
+| `spectrum.ts` | 256-bin peak downsampling and one-byte-per-bin encoding |
+
+What is checked where: the host reads a device's role from the member store when the device proves its key (`authorize`), and only the
+key that was approved for that link is let in. Removing a member closes its connections first and then deletes the record. Sharing off
+closes everything. Spectrum goes only to roles with `live.spectrum`, at most 10 frames a second.
+
 ## Tests
 
 `vitest run packages/remote` covers the protocol, filter, identity and session behavior (tampering, replay, wrong keys).

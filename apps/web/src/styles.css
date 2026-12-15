@@ -266,3 +266,11 @@ audio { width: 100%; height: 30px; }
 .btns .btn { padding: 0 6px; letter-spacing: .1em; }
 .filepick { height: 20px; padding: 0; color: var(--muted); }
 .filepick::file-selector-button { height: 20px; margin-right: 8px; padding: 0 8px; color: var(--text); background: var(--field); border: 1px solid var(--rule-strong); border-radius: 0; font: 600 9.5px var(--sans); letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
+
+/* Remote access */
+.code { display: block; width: 100%; margin: 6px 0 0; padding: 4px 6px; resize: vertical; color: var(--text); background: var(--field); border: 1px solid var(--rule); border-radius: 0; font: 10.5px/1.35 var(--mono); overflow-wrap: anywhere; }
+.invite { margin: 4px 0 8px; }
+.qr { display: block; width: 200px; height: 200px; margin: 8px 0; border: 1px solid var(--rule); }
+.page canvas.spectrum { display: block; width: 100%; height: 96px; margin: 6px 0; background: var(--field); border: 1px solid var(--rule); color: var(--accent); }
+.page table.grid select { width: auto; max-width: 110px; height: 19px; color: var(--text); background: var(--field); border: 1px solid var(--rule); border-radius: 0; font: 11px var(--mono); }
+.page .freq { margin: 8px 0 4px; }

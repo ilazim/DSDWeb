@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 export * from './permissions';
+export { toBase64Url, fromBase64Url, lengthPrefixed } from './encoding';
 export * from './protocol';
 export { filterFrame, filterHistoryItem, filterGetResult, decideCommand, mayReceiveSpectrum, type CommandDecision } from './filter';
 export {
@@ -9,7 +10,14 @@ export { fingerprintFromSdp, type Channel, type Link } from './channel';
 export { HostConnection, type AuditEntry, type HostOptions } from './host';
 export { ClientConnection, RemoteError, type ClientOptions, type Session } from './client';
 export {
-  ManualSignaling, encodeSignal, decodeSignal, maxSignalText,
+  ManualSignaling, encodeSignal, decodeSignal, maxSignalText, deflateBytes, inflateBytes,
   type SignalDescription, type SignalingAdapter, type ManualClientIO,
 } from './signaling';
+export { createInvite, decodeInvite, inviteRoleIds, type Invite } from './invite';
+export { openHostDb, type HostDatabase, type MemberRecord, type InviteRecord, type AuditRecord } from './host-db';
+export { MembersStore, InviteStore } from './members';
+export { AuditLog } from './audit';
+export { downsampleSpectrum, encodeSpectrum, decodeSpectrum, spectrumBins } from './spectrum';
+export { HostService, type HostServiceOptions, type PairReview, type ConnectedClient } from './host-service';
+export { encodePairOffer, decodePairOffer, type PairOffer } from './pairing';
 export { createClientOffer, acceptOffer, type ClientOffer, type HostAnswer, type PeerOptions } from './peer';

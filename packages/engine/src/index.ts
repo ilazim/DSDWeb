@@ -7,7 +7,7 @@ export type { EngineClient, EngineClientOptions, EngineExit, StartOptions, Engin
 export type { EngineAudio, EngineAudioStats } from './audio';
 export type { RadioKey } from '@dsdweb/shared';
 export type { DecodePolicy } from './policy-args';
-export { createVisualReader, type VisualReader, type VisualFrame } from './visuals';
+export { createVisualReader, createVisualTap, type VisualReader, type VisualFrame } from './visuals';
 
 export function wavDecodeArgs(mode: VoiceMode, input: string): string[] {
   return ['--frontend', 'none', voiceModes[mode].flag, '-o', '-', '-i', input];
