@@ -18,6 +18,10 @@ export interface RtlSdrSettings {
   biasTee: boolean;
   sampleRate: number;
   autoPpm: boolean;
+  /** Follow trunk grants that lie inside the captured span with the digital mixer, without retuning (`--rtl-inband`). */
+  inband?: boolean;
+  /** The span centre to open the tuner on with `inband` (`--rtl-span-center`); `frequencyHz` stays the start channel. */
+  spanCenterHz?: number;
 }
 
 export interface RtlSdrSource {

@@ -2,6 +2,7 @@
 import type { ApiCommand, ApiResponse } from '@dsdweb/shared';
 import { selectGroup, selectMap, selectedGroup, selectedMap, useLists } from './lists-store';
 import { setPolicy, usePolicy } from './follow-policy';
+import { updateRadioSettings, useRadioSettings } from './radio-settings';
 import { useReceiver } from './receiver-store';
 import { channelCsv, groupCsv } from './trunking-lists';
 import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
@@ -24,7 +25,9 @@ export function useTrunk({ radioRunning, rigctl = false }: Pick<TrunkProps, 'rad
   const cc = enabled && status?.available ? status.cc_freq_hz ?? system?.cc_freq_hz : undefined;
   const vc = tuned && status?.available ? status.vc_freq_hz ?? system?.vc_freq_hz : undefined;
   const state = !enabled ? 'Off' : tuned ? 'Following voice' : cc ? 'Monitoring control' : 'Acquiring control';
-  return { enabled, canTune, cc, vc, state };
+  const inband = enabled && status?.available ? status.inband ?? system?.inband ?? undefined : undefined;
+  const path = vc && inband ? (inband.mode === 'in_band' ? 'In span (no retune)' : inband.mode === 'retuned' ? 'Retuned' : undefined) : undefined;
+  return { enabled, canTune, cc, vc, state, inband, path };
 }
 
 export async function applySelectedLists(command: ApiCommand) {
@@ -56,10 +59,26 @@ export function PolicyRows({ hasGroup }: { hasGroup: boolean }) {
   </>;
 }
 
+/** In-band follow: grants inside the captured span move the mixer instead of retuning. Read when the decoder starts. */
+export function InbandRow() {
+  const { inband } = useRadioSettings();
+  const on = inband === true;
+  return <>
+    <div className="kv">
+      <span className="k">In-band follow</span>
+      <span className="pick">
+        <button type="button" className="tag" aria-label="Follow grants inside the captured span without retuning" aria-pressed={on} data-on={on}
+          onClick={() => updateRadioSettings({ inband: !on })}>{on ? 'On' : 'Off'}</button>
+      </span>
+    </div>
+    <p className="note">Applies the next time the decoder starts. Channels outside the span still retune.</p>
+  </>;
+}
+
 /** The Monitor's trunking block: follow state, tuner channels, the active lists and the main actions. */
 export function TrunkingPanel({ command, radioRunning, rigctl = false }: TrunkProps) {
   const { maps, groups, mapId, groupId } = useLists();
-  const { enabled, canTune, cc, vc, state } = useTrunk({ radioRunning, rigctl });
+  const { enabled, canTune, cc, vc, state, path } = useTrunk({ radioRunning, rigctl });
   const { busy, message, error, run } = useRunner();
   const map = maps.find((list) => list.id === mapId);
   const group = groups.find((list) => list.id === groupId);
@@ -70,6 +89,7 @@ export function TrunkingPanel({ command, radioRunning, rigctl = false }: TrunkPr
       ['Tune state', state],
       ['Control channel', cc ? `${mhz(cc)} MHz` : '—'],
       ['Voice channel', vc ? `${mhz(vc)} MHz` : '—'],
+      ...(path ? [['Voice channel path', path] as [string, string]] : []),
     ]} />
     <Row label="Channel map">
       <span className="pick">
@@ -88,6 +108,7 @@ export function TrunkingPanel({ command, radioRunning, rigctl = false }: TrunkPr
       </span>
     </Row>
     <PolicyRows hasGroup={Boolean(group)} />
+    <InbandRow />
     <div className="btns">
       <button type="button" className="btn" disabled={!canTune || busy} onClick={() => void run(async () => {
         if (!enabled && (selectedMap() || selectedGroup())) await applySelectedLists(command);

@@ -2,6 +2,7 @@
 import type { CallSlot, SyncRow } from '@dsdweb/shared';
 import { useState } from 'react';
 import { ChannelRows } from './channel-map-rows';
+import { SpanPlanPanel } from './span-plan-panel';
 import { deleteChannelMap, importIntoLists, saveChannelMap, saveTalkgroup, selectGroup, selectMap, useLists } from './lists-store';
 import { useReceiver } from './receiver-store';
 import { applySelectedLists, queued, useTrunk, type TrunkProps } from './trunking-panel';
@@ -66,6 +67,7 @@ export function ChannelMapsPage() {
         </ul> : <p className="empty-row">No channel maps saved.</p>}
       </section>
       <section aria-labelledby="channel-rows-title">
+        <SpanPlanPanel map={map} />
         {map ? <ChannelRows key={map.id} map={map} busy={busy} run={run} />
           : <><Head title="Rows" id="channel-rows-title" /><p className="empty-row">Select a channel map to list its rows.</p></>}
       </section>

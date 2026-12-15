@@ -71,17 +71,24 @@ export interface SystemIdentity {
   ran?: number | null; nxdn_sys?: number | null; nxdn_site?: number | null;
 }
 
+/** In-band trunk following (`--rtl-inband`): what the last trunk tune did and the capture span the mixer follows inside. */
+export interface InbandStatus {
+  mode: 'none' | 'in_band' | 'retuned';
+  follows: number; hw_retunes: number;
+  span_center_hz: number; span_rate_hz: number; listen_hz: number;
+}
+
 export interface ApiTelemetryByTopic {
   call: { type: 'call'; seq: number; slots: CallSlot[] };
   system: {
     type: 'system'; seq: number; protocol?: string; synctype: number; trunking?: boolean;
-    vc_freq_hz?: number; cc_freq_hz?: number; center_freq_hz?: number;
+    vc_freq_hz?: number; cc_freq_hz?: number; center_freq_hz?: number; inband?: InbandStatus | null;
     identity?: SystemIdentity;
     p25_neighbors?: { freq_hz: number; wacn: number | null; sysid: number; rfss: number; site: number; current_cc: boolean }[];
   };
   status: { type: 'status'; seq: number; synctype: number; message: { text: string; expires: number } | null }
     & ({ available: false } | { available: true; protocol: string; tunable: boolean;
-        trunking?: boolean; trunk_tuned?: boolean; cc_freq_hz?: number; vc_freq_hz?: number });
+        trunking?: boolean; trunk_tuned?: boolean; cc_freq_hz?: number; vc_freq_hz?: number; inband?: InbandStatus | null });
   event: { type: 'event'; seq: number; update: boolean; row: ApiEventRow };
   metrics: { type: 'metrics'; seq: number; available?: boolean; snr_db?: number | null;
     auto_ppm_enabled?: boolean; auto_ppm_locked?: boolean; auto_ppm_locked_ppm?: number | null;

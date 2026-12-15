@@ -8,4 +8,5 @@ export type * from './engine-api';
 export type * from './live-input';
 export * from './sync-rows';
 export * from './dsd-csv';
+export * from './span-planner';
 export * from './radio-keys';

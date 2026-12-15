@@ -18,15 +18,17 @@ interface Receiver {
   quality?: ApiTelemetry<'quality'>;
   positions: RadioPosition[];
   log: string[];
+  /** Voice channels a grant sent the receiver to this session (c_freq_hz); neighbour-site announcements are never here. */
+  grantedHz: number[];
 }
 
 export const LOG_LIMIT = 500;
 
-export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [], log: [] }));
+export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [], log: [], grantedHz: [] }));
 
 export function startReceiver() {
   useReceiver.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
-    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [] });
+    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [] });
 }
 
 /** Append decoder text lines, newest last, keeping the most recent LOG_LIMIT. Blank lines are dropped. */
@@ -34,6 +36,11 @@ export function appendLog(lines: string[]) {
   const text = lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd()).filter(Boolean);
   if (!text.length) return;
   useReceiver.setState(({ log }) => ({ log: [...log, ...text].slice(-LOG_LIMIT) }));
+}
+
+/** The distinct voice channels a session's grants named, lowest first; 0 and repeats add nothing. */
+export function grantedFrequencies(known: readonly number[], vc?: number) {
+  return vc && vc > 0 && !known.includes(vc) ? [...known, vc].sort((a, b) => a - b) : known as number[];
 }
 
 export function receive(message: ReceiverMessage) {
@@ -67,10 +74,11 @@ export function receive(message: ReceiverMessage) {
       });
       break;
     case 'system':
-      useReceiver.setState(({ system, lastSync }) => ({
+      useReceiver.setState(({ system, lastSync, grantedHz }) => ({
         // EOF emits a no-carrier snapshot; keep the last reception's system information.
         system: message.synctype < 0 && system?.synctype !== undefined && system.synctype >= 0 ? system : message,
         lastSync: message.synctype >= 0 ? message.synctype : lastSync,
+        grantedHz: grantedFrequencies(grantedHz, message.vc_freq_hz),
       }));
       break;
     case 'status':

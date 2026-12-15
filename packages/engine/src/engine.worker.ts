@@ -3,6 +3,7 @@ import { loadEngine, wavDecodeArgs } from './index';
 import type { FromWorker, ToWorker } from './worker-messages';
 import { channelsFor, pcmHeader, writePcm } from './pcm-ring';
 import { createVisualWriter } from './visuals';
+import { inbandArgs } from './inband-args';
 import { policyArgs } from './policy-args';
 import { sessionKeyArgs } from './session-keys';
 
@@ -123,6 +124,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
       const host = input.kind === 'bridge' ? 'webbridge' : 'webusb';
       args.splice(-2, 2, '-i', `rtltcp:${host}:12340:${frequencyHz}:${gainDb ?? 0}:${ppm}:48:0:2:bias=${biasTee ? 'on' : 'off'}`);
       if (autoPpm) args.push('--auto-ppm');
+      args.push(...inbandArgs(settings));
     }
   }
   try {

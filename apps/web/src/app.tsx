@@ -62,7 +62,8 @@ export function App() {
   const link = useRadioStatus(radio, 500);
   const trunk = useTrunk({ radioRunning: trunkRunning, rigctl });
 
-  const centerHz = system?.center_freq_hz ?? info.frequencyHz;
+  // In band, center_freq_hz names the followed channel; the spectrum stays centred on the capture.
+  const centerHz = system?.inband?.span_center_hz || system?.center_freq_hz || info.frequencyHz;
   const markers = useMemo<ChannelMarker[]>(() => [
     ...(trunk.cc ? [{ hz: trunk.cc, kind: 'cc' as const, label: `CC ${mhz(trunk.cc, 4)}` }] : []),
     ...(trunk.vc ? [{ hz: trunk.vc, kind: 'vc' as const, label: `VC ${mhz(trunk.vc, 4)}` }] : []),
