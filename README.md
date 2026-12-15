@@ -13,7 +13,8 @@ Planned: an instance with a radio can share it with other users. See the [Roadma
 
 > **This is the `remote-access` development branch.** Its preview build is at
 > <https://dsdweb-preview.lazim99.workers.dev>, and every push that passes the checks deploys there. The production
-> site follows `main`. See [Remote access progress](#remote-access-progress) for what this branch adds.
+> site follows `main`. Sign-in is on in the preview, because sharing over the internet needs an account. See
+> [Remote access progress](#remote-access-progress) for what this branch adds.
 
 ![The Monitor view after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-dark.png)
 

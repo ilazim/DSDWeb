@@ -136,11 +136,12 @@ jobs:
       - name: Playwright tests
         id: playwright
         run: pnpm test:e2e 2>&1 | tee build/test-results/playwright.log
-      # Account sign-in ships only when the repository variable DSDWEB_ACCOUNTS is "on".
+      # Account sign-in always ships on the remote-access preview. Elsewhere it ships only when the repository
+      # variable DSDWEB_ACCOUNTS is "on".
       - name: Build the site for deploy
         if: github.event_name == 'push'
         env:
-          DSDWEB_ACCOUNTS: ${{ vars.DSDWEB_ACCOUNTS }}
+          DSDWEB_ACCOUNTS: ${{ github.ref == 'refs/heads/remote-access' && 'on' || vars.DSDWEB_ACCOUNTS }}
         run: |
           project=$(sed -n 's#^VITE_SUPABASE_URL=https://\([a-z0-9]*\)\..*#\1#p' apps/web/.env.production)
           if [ "$DSDWEB_ACCOUNTS" != on ]; then rm apps/web/.env.production; fi
