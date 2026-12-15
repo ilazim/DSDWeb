@@ -88,8 +88,12 @@ button:disabled, select:disabled, input:disabled { cursor: default; opacity: .45
 .dim { color: var(--dim); }
 
 /* Frame */
-.app { display: grid; grid-template-rows: 28px minmax(0, 1fr) 22px; height: 100vh; min-height: 640px; }
-.topbar { display: flex; align-items: stretch; background: var(--pane); border-bottom: 1px solid var(--rule); }
+.app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 28px minmax(0, 1fr) 22px; height: 100vh; min-height: 640px; overflow-x: clip; }
+.app > * { min-width: 0; }
+.topbar { display: flex; align-items: stretch; background: var(--pane); border-bottom: 1px solid var(--rule); overflow: hidden; }
+.topbar > * { flex-shrink: 0; }
+.topbar > .spacer { flex-shrink: 1; min-width: 0; }
+.topbar > .cell[aria-label='Device'] { flex-shrink: 1; }
 .wordmark { display: flex; align-items: center; margin: 0; padding: 0 14px; font: 700 12px var(--mono); letter-spacing: .1em; border-right: 1px solid var(--rule); }
 .tabs { display: flex; }
 .tabs button { padding: 0 14px; font: 600 10.5px var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }

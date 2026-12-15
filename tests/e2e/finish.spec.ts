@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { expectNoPageOverflow } from './page-width';
 
 test('records a decoded call to OPFS, restores it after reload and deletes it', async ({ page }, info) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -132,7 +133,7 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
     expect(clipped.inside, `${width}: ${JSON.stringify(clipped)}`).toBe(true);
     expect(clipped.height).toBeLessThanOrEqual(100);
   }
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
+  await expectNoPageOverflow(page, 1024);
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
   await checkGrid();
   const mapScreenshot = info.outputPath('radio-positions-1024.png');
