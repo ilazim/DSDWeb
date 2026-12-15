@@ -120,3 +120,9 @@ and reviewing affected patches, tests and notices.
 CI uses a single Linux job with cancellation for superseded runs. It caches the pinned emsdk and
 separately caches the staged engine build keyed by submodule commits, patches and build script. Keep
 the suite serial on shared runners; failure artifacts contain reports and decoder logs.
+
+A push to main that passes `verify` deploys the site to Cloudflare Workers (`deploy` job, repository secrets
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). Pull requests never deploy and never see the secrets. Account
+sign-in is built in only while the repository variable `DSDWEB_ACCOUNTS` is `on`; otherwise the deploy build drops
+`apps/web/.env.production` and fails if the Supabase project reference still appears in `dist/`. Don't deploy by hand
+while CI deploys, or the two may overwrite each other.
