@@ -4,7 +4,7 @@ import { BridgeInput, defaultBridgeUrl, detectInputCapabilities, openMicrophone,
 import { useEffect, useState } from 'react';
 import { MicrophoneControls, RadioControls } from './live-source-controls';
 import { Head, Row } from './ui';
-import { loadRadioSettings, saveRadioSettings } from './radio-settings';
+import { loadRadioSettings, radioSettingsEvent, saveRadioSettings } from './radio-settings';
 import { BridgeSourceFields } from './bridge-source-fields';
 
 const sources = [
@@ -68,6 +68,11 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const [radios, setRadios] = useState<Awaited<ReturnType<typeof RtlSdrInput.getDevices>>>([]);
   const [radioId, setRadioId] = useState<string>();
   const [settings, setSettings] = useState(loadRadioSettings);
+  useEffect(() => {
+    const refresh = () => setSettings(loadRadioSettings());
+    window.addEventListener(radioSettingsEvent, refresh);
+    return () => window.removeEventListener(radioSettingsEvent, refresh);
+  }, []);
   const [bridgeUrl, setBridgeUrl] = useState(defaultBridgeUrl);
   const [bridgeToken, setBridgeToken] = useState('');
   const [bridgeFrequency, setBridgeFrequency] = useState(() => String(settings.frequencyHz / 1e6));

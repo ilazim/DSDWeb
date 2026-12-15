@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { exportChannelMapCsv, importChannelMapCsv, type ChannelEntry } from '@dsdweb/shared';
 import { expect, test } from 'vitest';
-import { inSpan, toDraft, tunerSpan, validateDraft, withEntry, withoutEntry } from './channel-map-edit';
+import { inSpan, radioSpan, toDraft, tunerSpan, validateDraft, withEntry, withoutEntry } from './channel-map-edit';
 
 const rows: ChannelEntry[] = [
   { channel_number: 1, frequency_hz: 851_000_000, name: 'A', mode: 'p25' },
@@ -24,6 +24,17 @@ test('edited rows round-trip through CSV without device keys', () => {
   expect(csv).not.toMatch(/secret|single_key/);
   expect(importChannelMapCsv(csv)).toEqual([{ channel_number: 1, frequency_hz: 853_500_000, name: 'Edited', mode: 'dmr' }]);
   expect(toDraft(rows[0]).mhz).toBe('851.000000');
+});
+
+test('rows use the applied span plan while in-band follow is on', () => {
+  const capmax = [27_562_500, 28_063_500, 28_314_500, 28_563_250, 28_814_500]
+    .map((hz, i) => ({ channel_number: i ? 26 + i : 0, frequency_hz: 400_000_000 + hz, name: '', mode: '' as const }));
+  const radio = { frequencyHz: 427_562_500, sampleRate: 1_920_000 };
+  const planned = radioSpan({ ...radio, inband: true, spanCenterHz: 427_709_000 });
+  expect(planned.centerHz).toBe(428_189_000);
+  expect(capmax.every(planned.covers)).toBe(true);
+  expect(capmax.filter(radioSpan({ ...radio, inband: false, spanCenterHz: 427_709_000 }).covers)).toHaveLength(3);
+  expect(radioSpan({ ...radio, inband: true, spanCenterHz: 390_000_000 }).centerHz).toBe(427_562_500);
 });
 
 test('span coverage uses 80% of the sample rate', () => {

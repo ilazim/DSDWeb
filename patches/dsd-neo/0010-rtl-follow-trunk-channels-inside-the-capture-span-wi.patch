@@ -1,0 +1,631 @@
+From 9b7d739846ad11d726b305e051d8cb871570154a Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 11:14:45 +0600
+Subject: [PATCH 10/10] rtl: follow trunk channels inside the capture span with
+ the digital mixer (--rtl-inband)
+
+A trunk grant whose channel lies inside the capture's usable span moves a mixer ahead of the half-band cascade to the channel's offset instead of retuning the tuner, and the return to the control channel does the same. Channels outside the span, near the tuner's DC spur or near the span's edge keep the hardware retune. Off by default; --rtl-span-center opens the tuner on a planned span centre. The status and system topics carry an inband object (mode, follows, hw_retunes, span_center_hz, span_rate_hz, listen_hz).
+---
+ docs/api.md                       |   6 +
+ docs/cli.md                       |  16 +++
+ include/dsd-neo/core/opts.h       |   5 +
+ include/dsd-neo/io/rtl_stream_c.h |  27 ++++
+ src/api/api_feed.c                |  31 +++++
+ src/engine/trunk_tuning.c         |  24 +++-
+ src/io/radio/rtl_sdr_fm.cpp       | 202 ++++++++++++++++++++++++++++--
+ src/runtime/cli/args.c            |  12 ++
+ src/runtime/cli/compact.c         |   2 +
+ src/runtime/cli/usage.c           |   2 +
+ 10 files changed, 313 insertions(+), 14 deletions(-)
+
+diff --git a/docs/api.md b/docs/api.md
+index df5d443..cfd4f78 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -360,6 +360,12 @@ and `p2_voice[2]` (each `{valid,errs_per_frame,samples}`).
+ `radio_input`, `tunable`, `trunking`, `trunk_tuned`, `lead_slot`, per-slot
+ `slots[{slot,state,name,src_text,tg_id,emergency,enc}]`, `synctype`, and:
+ 
++* `inband`: with `--rtl-inband` (see `docs/cli.md`), `{mode, follows, hw_retunes, span_center_hz, span_rate_hz,
++  listen_hz}`; `null` otherwise. `mode` is what the last trunk tune did: `none` (no tune yet), `in_band` (the mixer
++  moved, the tuner did not) or `retuned` (a hardware retune); `follows` and `hw_retunes` count each since the stream
++  opened. `span_center_hz` and `span_rate_hz` are the capture's logical centre and rate (what the wideband spectrum
++  is centred on), and `listen_hz` the frequency the receiver is listening to. `vc_freq_hz` and `center_freq_hz` name
++  the followed channel, not the capture centre, while in band. The `system` topic carries the same object.
+ * `tunable`: `true` while DSD-neo can tune the radio that feeds it (a live
+   RTL-SDR, rtl_tcp, SoapySDR or Airspy input). It is `false` on an I/Q replay
+   and on an I/Q stream (`-i iqtcp:` / `-i iqudp:`), whose channel is fixed, and
+diff --git a/docs/cli.md b/docs/cli.md
+index 74ea89e..0b27afd 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -3970,6 +3970,22 @@ Out-of-range decimal keys are rejected without changing the installed key.
+   - `--auto-ppm` enable
+   - `--auto-ppm-snr <dB>` set SNR gate (default 6)
+ 
++- RTL in-band trunk following:
++
++  - `--rtl-inband` follow a trunk grant that lies inside the captured span by moving the digital mixer ahead of the
++    half-band cascade, instead of retuning the tuner. A retune costs the audio of the tuner's settle time and can fail
++    on a dongle that stalls on a control write; the mixer move costs only the filter restart. A channel outside the
++    span, within 12.5 kHz + 10 kHz of the tuner's DC spur, or within 12.5 kHz of the span's edge (the usable span is
++    80% of the capture rate) keeps the hardware retune. The return to the control channel follows the same rule. Off
++    by default. Radio inputs only (RTL-SDR, rtl_tcp; also an I/Q replay, to test it); a rigctl peer is always retuned.
++  - `--rtl-span-center <freq>` the logical span centre to open the tuner on, with `--rtl-inband`. The tuner is
++    programmed to it (plus the usual Fs/4 capture offset) and the starting channel is followed in band at its offset.
++    Pick it so the control channel and the voice channels fit the span; without it the span centres on the starting
++    channel and reaches 40% of the rate either side of it.
++  - The PPM correction, set or found by `--auto-ppm`, is applied by the tuner to the whole capture, so it moves the
++    channels inside the span together: the offsets are nominal and a follow needs no correction of its own. Auto-PPM
++    reads the followed channel's frequency to scale its estimate.
++
+ - RTL‑TCP networking:
+   - `--rtltcp-autotune` enable adaptive tuning of buffering/recv size for RTL‑TCP links.
+ 
+diff --git a/include/dsd-neo/core/opts.h b/include/dsd-neo/core/opts.h
+index 4dc2916..be9c8b8 100644
+--- a/include/dsd-neo/core/opts.h
++++ b/include/dsd-neo/core/opts.h
+@@ -344,6 +344,11 @@ struct dsd_opts {
+     int rtl_auto_ppm;
+     /* Carrier/tracking-based RTL auto-PPM SNR threshold in dB; <=0 means default. */
+     float rtl_auto_ppm_snr_db;
++    /* In-band trunk following (--rtl-inband): a trunk grant inside the captured span moves the digital mixer ahead of
++       the decimation cascade instead of retuning the tuner. rtl_span_plan_hz (--rtl-span-center) is the tuner centre
++       the session opens on (0: the starting channel plus the usual Fs/4 offset). */
++    int rtl_inband_follow;
++    uint32_t rtl_span_plan_hz;
+     int monitor_input_audio;
+     /* Minimum seconds between repeated low-level warnings. */
+     int input_warn_cooldown_sec;
+diff --git a/include/dsd-neo/io/rtl_stream_c.h b/include/dsd-neo/io/rtl_stream_c.h
+index fcb4978..0498588 100644
+--- a/include/dsd-neo/io/rtl_stream_c.h
++++ b/include/dsd-neo/io/rtl_stream_c.h
+@@ -1285,6 +1285,33 @@ int rtl_stream_set_rtltcp_autotune(int onoff);
+  */
+ int rtl_stream_get_last_applied_freq(uint32_t* out_freq_hz);
+ 
++/** @brief In-band trunk following (--rtl-inband): what the stream has done with its tunes. */
++typedef struct rtl_stream_inband_info {
++    int enabled;              /**< 1 while in-band following is on. */
++    int mode;                 /**< What the last trunk tune did: 0 none yet, 1 followed in band (no retune), 2 retuned the tuner. */
++    uint32_t follows;         /**< Tunes followed in band since the stream opened. */
++    uint32_t hw_retunes;      /**< Tuner retunes since the stream opened. */
++    uint32_t span_center_hz;  /**< The capture's logical centre, the frequency the mixer's offset is measured from. */
++    uint32_t rate_hz;         /**< The capture rate. */
++    uint32_t logical_hz;      /**< The frequency the receiver listens to: the centre plus the mixer's offset. */
++} rtl_stream_inband_info;
++
++/** @brief Turn in-band following on or off; it starts off. */
++void rtl_stream_inband_enable(int on);
++
++/**
++ * @brief Follow @p channel_hz without retuning the tuner.
++ *
++ * When it lies inside the capture's usable span (80% of the rate), clear of the tuner's DC spur and of the span's
++ * edges, the digital mixer ahead of the half-band cascade moves to its offset, the filters start over and the audio
++ * the previous channel left goes, as for any external landing. Returns 1 when it did; 0 when following is off, a
++ * hardware retune is pending, or the channel is outside the span (the caller retunes the tuner as before).
++ */
++int rtl_stream_inband_follow(uint32_t channel_hz);
++
++/** @brief Fill @p out with the in-band counters. */
++void rtl_stream_inband_status(rtl_stream_inband_info* out);
++
+ /**
+  * @brief Get smoothed CQPSK timing residual from the demod pipeline in Q14 units.
+  *
+diff --git a/src/api/api_feed.c b/src/api/api_feed.c
+index 42386c3..9e18b95 100644
+--- a/src/api/api_feed.c
++++ b/src/api/api_feed.c
+@@ -47,6 +47,9 @@
+ #include <dsd-neo/core/safe_api.h>
+ #include <dsd-neo/core/state.h>
+ #include <dsd-neo/core/synctype_ids.h>
++#ifdef USE_RADIO
++#include <dsd-neo/io/rtl_stream_c.h>
++#endif
+ #include <dsd-neo/core/talkgroup_policy.h>
+ #include <dsd-neo/platform/atomic_compat.h>
+ #include <dsd-neo/platform/threading.h>
+@@ -1283,6 +1286,32 @@ encode_scan(dsd_json_writer* w, const dsd_state* state) {
+     (void)dsd_json_obj_end(w);
+ }
+ 
++/* The in-band trunk follow state (--rtl-inband), or null when following is off: what the last trunk tune did ("none",
++   "in_band" for a follow with no retune, "retuned" for a tuner retune), how many of each so far, and the capture span
++   the mixer follows inside (its centre and rate, and the frequency listened to). */
++static void
++encode_inband(dsd_json_writer* w) {
++#ifdef USE_RADIO
++    rtl_stream_inband_info info;
++    memset(&info, 0, sizeof info);
++    rtl_stream_inband_status(&info);
++    if (info.enabled) {
++        static const char* const modes[] = {"none", "in_band", "retuned"};
++        (void)dsd_json_key(w, "inband");
++        (void)dsd_json_obj_begin(w);
++        (void)dsd_json_kv_str(w, "mode", modes[info.mode >= 0 && info.mode <= 2 ? info.mode : 0]);
++        (void)dsd_json_kv_u64(w, "follows", info.follows);
++        (void)dsd_json_kv_u64(w, "hw_retunes", info.hw_retunes);
++        (void)dsd_json_kv_i64(w, "span_center_hz", info.span_center_hz);
++        (void)dsd_json_kv_i64(w, "span_rate_hz", info.rate_hz);
++        (void)dsd_json_kv_i64(w, "listen_hz", info.logical_hz);
++        (void)dsd_json_obj_end(w);
++        return;
++    }
++#endif
++    (void)dsd_json_kv_null(w, "inband");
++}
++
+ static int
+ build_status(const dsd_state* state, dsd_json_buf* b) {
+     dsd_app_notification_status st;
+@@ -1298,6 +1327,7 @@ build_status(const dsd_state* state, dsd_json_buf* b) {
+         (void)dsd_json_kv_bool(&w, "tunable", st.tunable);
+         (void)dsd_json_kv_bool(&w, "trunking", st.trunking);
+         (void)dsd_json_kv_bool(&w, "trunk_tuned", st.trunk_tuned);
++        encode_inband(&w);
+         (void)dsd_json_kv_i64(&w, "lead_slot", st.lead_slot);
+         (void)dsd_json_key(&w, "slots");
+         (void)dsd_json_arr_begin(&w);
+@@ -1421,6 +1451,7 @@ build_system(const dsd_state* state, dsd_json_buf* b) {
+         (void)dsd_json_kv_i64(&w, "cc_freq_hz", st.cc_freq_hz);
+         (void)dsd_json_kv_i64(&w, "center_freq_hz", st.center_freq_hz);
+         (void)dsd_json_kv_bool(&w, "trunking", st.trunking);
++        encode_inband(&w);
+     }
+     (void)dsd_json_kv_i64(&w, "synctype", state->synctype);
+     encode_system_identity(&w, state);
+diff --git a/src/engine/trunk_tuning.c b/src/engine/trunk_tuning.c
+index b31e945..eeb8cdd 100644
+--- a/src/engine/trunk_tuning.c
++++ b/src/engine/trunk_tuning.c
+@@ -1106,6 +1106,13 @@ dsd_engine_tune_rtl(dsd_opts* opts, dsd_state* state, long int freq, uint64_t re
+ }
+ #endif
+ 
++/* Whether an input with fixed tuning refuses a trunk tune outright: a replay under --rtl-inband follows channels inside its
++   span with the mixer, so it takes the tune to the backend, which defers what lies outside. */
++static int
++engine_tune_refused_as_fixed(const dsd_opts* opts) {
++    return dsd_opts_input_has_fixed_tuning(opts) && !(opts->rtl_inband_follow && dsd_opts_input_is_iq_replay(opts));
++}
++
+ /* What a tune of an input with fixed tuning (dsd_opts_input_has_fixed_tuning()) comes to: an I/Q replay plays the
+    tuning its capture recorded and defers every other retune, as its stream always has, so the trunking machines retry
+    it as any deferral (issue #575); the program sending an I/Q stream picks the channel, so a tune of it fails, since
+@@ -1158,6 +1165,17 @@ static dsd_trunk_tune_result
+ dsd_engine_tune_with_backend(dsd_opts* opts, dsd_state* state, long int freq, uint64_t request_id) {
+     /* Nothing has moved yet: a refusal below must not report the last tune's rigctl move as this one's. */
+     s_backend_rigctl_moved = 0;
++#ifdef USE_RADIO
++    /* --rtl-inband: a channel inside the capture's span is followed by the mixer, with no retune (an I/Q replay
++       included, which has no tuner to move but a span to follow in). */
++    if (opts->rtl_inband_follow && opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx && opts->use_rigctl != 1
++        && freq > 0 && (uint64_t)freq <= UINT32_MAX && rtl_stream_inband_follow((uint32_t)freq) == 1) {
++        dsd_engine_manual_tune_owner_takes_over();
++        dsd_engine_manual_tune_supersede(state);
++        opts->rtlsdr_center_freq = (uint32_t)freq;
++        return DSD_TRUNK_TUNE_RESULT_OK;
++    }
++#endif
+     /* The entries refuse it first; no later entry may reach a rigctl peer beside a replay or stream either. */
+     if (dsd_opts_input_has_fixed_tuning(opts)) {
+         return engine_fixed_tuning_result(opts);
+@@ -1485,7 +1503,7 @@ dsd_engine_tuner_free_for_protocol(const dsd_opts* opts, const dsd_state* state)
+ 
+ dsd_trunk_tune_result
+ dsd_engine_return_to_cc_request(dsd_opts* opts, dsd_state* state, uint64_t request_id) {
+-    if (dsd_opts_input_has_fixed_tuning(opts)) {
++    if (engine_tune_refused_as_fixed(opts)) {
+         return engine_fixed_tuning_refusal(opts);
+     }
+     if (engine_operator_walk_owns_tuner()) {
+@@ -1595,7 +1613,7 @@ engine_trunk_tune_to_freq_request_once(dsd_opts* opts, dsd_state* state, long in
+ dsd_trunk_tune_result
+ dsd_engine_trunk_tune_to_freq_request(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps,
+                                       uint64_t request_id) {
+-    if (dsd_opts_input_has_fixed_tuning(opts)) {
++    if (engine_tune_refused_as_fixed(opts)) {
+         return engine_fixed_tuning_refusal(opts);
+     }
+     if (engine_operator_walk_owns_tuner()) {
+@@ -1714,7 +1732,7 @@ engine_trunk_tune_to_cc_request_once(dsd_opts* opts, dsd_state* state, long int
+ 
+ dsd_trunk_tune_result
+ dsd_engine_trunk_tune_to_cc_request(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, uint64_t request_id) {
+-    if (dsd_opts_input_has_fixed_tuning(opts)) {
++    if (engine_tune_refused_as_fixed(opts)) {
+         return engine_fixed_tuning_refusal(opts);
+     }
+     if (engine_operator_walk_owns_tuner()) {
+diff --git a/src/io/radio/rtl_sdr_fm.cpp b/src/io/radio/rtl_sdr_fm.cpp
+index d400dee..f3120a3 100644
+--- a/src/io/radio/rtl_sdr_fm.cpp
++++ b/src/io/radio/rtl_sdr_fm.cpp
+@@ -3275,6 +3275,60 @@ demod_reset_on_retune(struct demod_state* s, DemodRetuneResetPlan plan) {
+  * each block, read by the main thread via dsd_rtl_stream_return_pwr(). */
+ std::atomic<float> g_channel_pwr{0.0f};
+ 
++/* In-band trunk following (--rtl-inband): the followed channel's offset from the capture centre in Hz (channel minus
++ * centre, in corrected Hz, so the tuner's PPM correction and auto-PPM are already in it). The demod thread rotates each
++ * block by it ahead of the half-band cascade; 0 is the capture centre. A hardware retune to another centre clears it. */
++static std::atomic<int32_t> g_inband_offset_hz{0};
++/* What the last trunk tune did: 0 none yet, 1 an in-band follow (no retune), 2 a hardware retune; and how many of each. */
++static std::atomic<int> g_inband_enabled{0};
++static std::atomic<int> g_inband_last_mode{0};
++static std::atomic<uint32_t> g_inband_follow_count{0};
++static std::atomic<uint32_t> g_inband_hw_retune_count{0};
++static int32_t g_inband_initial_offset_hz = 0; /* --rtl-span-center: the starting channel's offset, set at open */
++static double g_inband_phase_re = 1.0;         /* the demod thread's NCO phasor */
++static double g_inband_phase_im = 0.0;
++
++/* @p centre_hz moved by the in-band offset: the frequency the receiver listens to. */
++static uint32_t
++inband_logical_hz(uint32_t centre_hz) {
++    return (uint32_t)((int64_t)centre_hz + g_inband_offset_hz.load(std::memory_order_acquire));
++}
++
++/* The demod thread, before a block: rotate it by the in-band offset. Reads the block where it is and writes
++ * input_cb_buf, so a block in the input ring stays as the wideband spectrum saw it. */
++static void
++demod_apply_inband_shift(struct demod_state* d) {
++    const int32_t offset_hz = g_inband_offset_hz.load(std::memory_order_acquire);
++    const double rate_hz = (double)load_dongle_rate();
++    if (offset_hz == 0 || rate_hz <= 0.0 || !d->lowpassed || d->lp_len < 2) {
++        g_inband_phase_re = 1.0;
++        g_inband_phase_im = 0.0;
++        return;
++    }
++    const int n = (d->lp_len > MAXIMUM_BUF_LENGTH ? MAXIMUM_BUF_LENGTH : d->lp_len) >> 1;
++    const double step = -2.0 * M_PI * (double)offset_hz / rate_hz;
++    const double wr = std::cos(step);
++    const double wi = std::sin(step);
++    double pr = g_inband_phase_re;
++    double pim = g_inband_phase_im;
++    const float* in = d->lowpassed;
++    float* out = d->input_cb_buf;
++    for (int i = 0; i < n; i++) {
++        const double a = in[2 * i];
++        const double b = in[2 * i + 1];
++        out[2 * i] = (float)(a * pr - b * pim);
++        out[2 * i + 1] = (float)(a * pim + b * pr);
++        const double next = pr * wr - pim * wi;
++        pim = pr * wi + pim * wr;
++        pr = next;
++    }
++    const double mag = std::sqrt(pr * pr + pim * pim);
++    g_inband_phase_re = mag > 0.0 ? pr / mag : 1.0;
++    g_inband_phase_im = mag > 0.0 ? pim / mag : 0.0;
++    d->lowpassed = out;
++    d->lp_len = n << 1;
++}
++
+ /* Cross-thread mirrors of the demod profile fields consumed by main-thread
+  * getters (output kind, symbol profile, TED SPS). The demod thread republishes
+  * them once per block; setters that run pre-start or under the demod-family
+@@ -5518,7 +5572,7 @@ static rtl_stream_replay_batch
+ demod_replay_batch_tag(const DemodInputSpan* span, const struct output_state* o) {
+     rtl_stream_replay_batch tag = {};
+     tag.chunk_sequence = span->chunk.sequence;
+-    tag.center_frequency_hz = controller.last_applied_freq_hz.load(std::memory_order_acquire);
++    tag.center_frequency_hz = inband_logical_hz(controller.last_applied_freq_hz.load(std::memory_order_acquire));
+     tag.output_kind = g_pub_output_kind.load(std::memory_order_relaxed);
+     tag.channel_profile = g_pub_running_channel_profile.load(std::memory_order_relaxed);
+     tag.symbol_rate_hz = g_pub_symbol_rate.load(std::memory_order_relaxed);
+@@ -6035,6 +6089,7 @@ demod_thread_fn(void* arg) {
+             continue;
+         }
+         demod_feed_wideband_spectrum(d);
++        demod_apply_inband_shift(d);
+         demod_take_squelch_setting(d);
+         demod_take_voice_lane_setting(d);
+         demod_take_tetra_direct_bursts(d);
+@@ -7183,6 +7238,9 @@ controller_finalize_rate_chain(struct controller_state* s, const dsd_opts* opts,
+         return 0;
+     }
+     s->last_applied_freq_hz.store(center_freq_hz, std::memory_order_release);
++    if (center_freq_hz != previous_center_freq_hz) {
++        g_inband_offset_hz.store(0, std::memory_order_release); /* a new capture centre: the channel is at it */
++    }
+     /* The stream opens, or the controller retunes, here: the filters will hold this centre's samples, so the next
+        external landing starts them over whatever frequency it lands on, the last external target included (issue
+        #572). Every stream open runs this finalize, and a controller retune runs it under the reconfigure gate an
+@@ -8097,6 +8155,7 @@ controller_apply_initial_settings(struct controller_state* s, const dsd_opts* op
+     }
+ 
+     controller_finalize_rate_chain(s, opts, (uint32_t)s->freqs[0], 0, DemodRetuneResetReason::FreshStream, 0U, 0, NULL);
++    g_inband_offset_hz.store(g_inband_initial_offset_hz, std::memory_order_release);
+     s->cold_start_ready.store(1, std::memory_order_release);
+     return 0;
+ }
+@@ -8229,7 +8288,13 @@ controller_apply_replay_settings(struct controller_state* s, const dsd_opts* opt
+     uint32_t center_hz =
+         (uint32_t)((cfg->center_frequency_hz > 0) ? cfg->center_frequency_hz : cfg->capture_center_frequency_hz);
+     if (center_hz != 0U) {
+-        controller_finalize_rate_chain(s, opts, center_hz, 0, DemodRetuneResetReason::FreshStream, 0U, 0, NULL);
++        /* With --rtl-inband and --rtl-span-center the capture's centre is the span's, and the recorded centre is the
++           channel the session starts on, an offset inside it. */
++        const int span_planned = opts->rtl_inband_follow && opts->rtl_span_plan_hz != 0U;
++        controller_finalize_rate_chain(s, opts, span_planned ? opts->rtl_span_plan_hz : center_hz, 0,
++                                       DemodRetuneResetReason::FreshStream, 0U, 0, NULL);
++        g_inband_offset_hz.store(span_planned ? (int32_t)((int64_t)center_hz - (int64_t)opts->rtl_span_plan_hz) : 0,
++                                 std::memory_order_release);
+     } else {
+         /* A capture with no known centre: nothing tunes, but the demodulator is finalized for its rate all the same. */
+         g_external_retune_freq_hz.store(0U, std::memory_order_release);
+@@ -8598,6 +8663,13 @@ controller_process_manual_retune(struct controller_state* s, const ControllerRet
+     uint32_t applied_freq_hz = s->last_applied_freq_hz.load(std::memory_order_acquire);
+     int completion_result =
+         controller_manual_retune_completion_result(retune_rc, reconfigured, refused, target_hz, applied_freq_hz);
++    if (reconfigured) {
++        if (applied_freq_hz == target_hz) {
++            g_inband_offset_hz.store(0, std::memory_order_release); /* the retune put the channel at the centre */
++        }
++        g_inband_hw_retune_count.fetch_add(1U, std::memory_order_acq_rel);
++        g_inband_last_mode.store(2, std::memory_order_release);
++    }
+     controller_finish_manual_retune(s, work, completion_result, retune_rc == 0 || reconfigured);
+     if (retune_rc != 0 && completion_result == RTL_STREAM_TUNE_OK) {
+         LOG_INFO("NOTICE: Retune applied with warning: %u Hz (rc=%d).\n", target_hz, retune_rc);
+@@ -8977,8 +9049,19 @@ stream_gain_tenth_db_from_db(int gain_db) {
+  */
+ static void
+ setup_initial_freq_and_rate(dsd_opts* opts) {
++    g_inband_initial_offset_hz = 0;
++    g_inband_enabled.store(opts->rtl_inband_follow ? 1 : 0, std::memory_order_release);
++    g_inband_last_mode.store(0, std::memory_order_release);
++    g_inband_follow_count.store(0U, std::memory_order_release);
++    g_inband_hw_retune_count.store(0U, std::memory_order_release);
+     if (opts->rtlsdr_center_freq > 0) {
+-        controller.freqs[controller.freq_len] = opts->rtlsdr_center_freq;
++        uint32_t start_hz = opts->rtlsdr_center_freq;
++        if (opts->rtl_inband_follow && opts->rtl_span_plan_hz != 0U) {
++            /* The tuner opens on the planned span centre and the control channel is followed inside it. */
++            start_hz = opts->rtl_span_plan_hz;
++            g_inband_initial_offset_hz = (int32_t)((int64_t)opts->rtlsdr_center_freq - (int64_t)start_hz);
++        }
++        controller.freqs[controller.freq_len] = start_hz;
+         controller.freq_len++;
+     }
+     if (opts->rtlsdr_ppm_error != 0) {
+@@ -11637,7 +11720,7 @@ auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
+     dsd::io::radio::RtlAutoPpmInputs inputs = {};
+     inputs.enabled = enabled;
+     inputs.current_ppm = applied_ppm;
+-    inputs.tuned_freq_hz = applied_freq_hz;
++    inputs.tuned_freq_hz = inband_logical_hz(applied_freq_hz); /* the channel's frequency scales the ppm */
+     dsd::io::radio::RtlAutoPpmConfig config = {};
+     /* Disabled updates only synchronize the applied setting and clear training state. Avoid the clock, signal
+        estimates and request locks on every sample when the controller cannot use them. Still run update() so a
+@@ -15692,8 +15775,28 @@ rtl_stream_flush_for_external_retune(void) {
+     rtl_stream_clear_output_ring(g_stream && g_stream->output ? g_stream->output : &output, 1);
+ }
+ 
+-extern "C" void
+-rtl_stream_apply_pending_retune_profile_for_target(uint32_t target_freq_hz, int peer_moved) {
++/* An in-band follow keeps the stream running: only what the output holds from the channel left goes. */
++static void
++rtl_stream_flush_for_landing(const int32_t* inband_offset_hz) {
++    if (inband_offset_hz) {
++        rtl_stream_clear_output_ring(g_stream && g_stream->output ? g_stream->output : &output, 1);
++    } else {
++        rtl_stream_flush_for_external_retune();
++    }
++}
++
++/* With the demod thread parked: move the in-band mixer to @p inband_offset_hz (NULL: the landing is no in-band follow). */
++static void
++rtl_stream_note_inband_landing(const int32_t* inband_offset_hz) {
++    if (inband_offset_hz) {
++        g_inband_offset_hz.store(*inband_offset_hz, std::memory_order_release);
++        g_inband_phase_re = 1.0;
++        g_inband_phase_im = 0.0;
++    }
++}
++
++static void
++rtl_stream_land_pending_profile(uint32_t target_freq_hz, int peer_moved, const int32_t* inband_offset_hz) {
+     RtlRetuneProfile profile{};
+     const int taken = rtl_stream_take_pending_retune_profile(&profile, 0U, target_freq_hz);
+     /* Ordered with the controller's reconfigurations and other landings, but the demod thread is parked only for work:
+@@ -15706,17 +15809,19 @@ rtl_stream_apply_pending_retune_profile_for_target(uint32_t target_freq_hz, int
+            output is flushed with the demod thread parked, as a landing with a profile flushes it: the demod thread may
+            be writing a block's output, and a write that loaded the head before the clear would publish it after. */
+         g_external_retune_freq_hz.store(0U, std::memory_order_release);
+-        if (flush) {
++        if (flush || inband_offset_hz) {
+             gate = rtl_stream_park_demod_under_gate(gate);
++            rtl_stream_note_inband_landing(inband_offset_hz);
+             /* The filters' history and the samples they hold back for look-ahead are the channel left's: the first
+                block from the new channel would centre outputs on them, under the new generation. */
+             rtl_stream_reset_demod_for_external_move();
+-            rtl_stream_flush_for_external_retune();
++            rtl_stream_flush_for_landing(inband_offset_hz);
+         }
+         rtl_stream_leave_demod_family_switch_gate(gate);
+         return;
+     }
+     gate = rtl_stream_park_demod_under_gate(gate);
++    rtl_stream_note_inband_landing(inband_offset_hz);
+ #if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
+     if (g_test_external_landing_hook) {
+         g_test_external_landing_hook(g_test_external_landing_ctx);
+@@ -15731,7 +15836,7 @@ rtl_stream_apply_pending_retune_profile_for_target(uint32_t target_freq_hz, int
+         g_external_retune_freq_hz.store(0U, std::memory_order_release);
+         if (flush) {
+             rtl_stream_reset_demod_for_external_move();
+-            rtl_stream_flush_for_external_retune();
++            rtl_stream_flush_for_landing(inband_offset_hz);
+         }
+         rtl_stream_leave_demod_family_switch_gate(gate);
+         return;
+@@ -15743,7 +15848,7 @@ rtl_stream_apply_pending_retune_profile_for_target(uint32_t target_freq_hz, int
+         dsd_demod_squelch_note_retune(&demod);
+     }
+     if (flush) {
+-        rtl_stream_flush_for_external_retune();
++        rtl_stream_flush_for_landing(inband_offset_hz);
+     }
+     rtl_stream_apply_retune_gain_profile(&profile);
+     const int symbol_rate_before_hz = demod.symbol_rate_hz;
+@@ -15758,6 +15863,80 @@ rtl_stream_apply_pending_retune_profile_for_target(uint32_t target_freq_hz, int
+     rtl_stream_leave_demod_family_switch_gate(gate);
+ }
+ 
++extern "C" void
++rtl_stream_apply_pending_retune_profile_for_target(uint32_t target_freq_hz, int peer_moved) {
++    rtl_stream_land_pending_profile(target_freq_hz, peer_moved, NULL);
++}
++
++
++/* A channel half-width and the half-width of the tuner's own DC spur: a followed channel keeps both clear of each other
++ * and its band clear of the span's edge (the usable span is 80% of the capture rate). */
++static const int64_t kInbandChannelHalfHz = 12500;
++static const int64_t kInbandDcHalfHz = 10000;
++
++/* Whether @p channel_hz sits inside the span of a capture whose logical centre is @p centre_hz at @p rate_hz. The
++ * hardware is tuned @p spur_hz above the logical centre (the Fs/4 capture offset, 0 without it) and the DC spur sits
++ * there; the usable span is 80% of the rate around it. Then *@p out_offset_hz is the channel's offset from the logical
++ * centre, the shift the mixer applies. Offsets are nominal differences: the tuner's PPM correction (and auto-PPM, which
++ * reconfigures on the same centre) is applied to the hardware's PLL and clock, so it moves every channel in the capture
++ * together and a follow leaves it alone; the channel's own residual error is the FLL's, as on the control channel. */
++static int
++inband_offset_for(uint32_t centre_hz, uint32_t rate_hz, int32_t spur_hz, uint32_t channel_hz, int32_t* out_offset_hz) {
++    if (centre_hz == 0U || rate_hz == 0U || channel_hz == 0U) {
++        return 0;
++    }
++    const int64_t offset = (int64_t)channel_hz - (int64_t)centre_hz;
++    const int64_t from_hardware = offset - spur_hz;
++    const int64_t distance = from_hardware < 0 ? -from_hardware : from_hardware;
++    /* A recording has no live tuner spur to keep clear of. */
++    const int64_t dc_clear = stream_is_replay_active() ? 0 : kInbandDcHalfHz + kInbandChannelHalfHz;
++    if (distance + kInbandChannelHalfHz > (int64_t)rate_hz * 4 / 10 || distance < dc_clear) {
++        return 0;
++    }
++    *out_offset_hz = (int32_t)offset;
++    return 1;
++}
++
++extern "C" int
++rtl_stream_inband_follow(uint32_t channel_hz) {
++    if (!g_inband_enabled.load(std::memory_order_acquire) || !g_stream || stream_is_net_iq_active()) {
++        return 0;
++    }
++    const uint32_t centre_hz = controller.last_applied_freq_hz.load(std::memory_order_acquire);
++    const uint32_t rate_hz = load_dongle_rate();
++    const int32_t spur_hz = rtl_device_signal_rotation_hz(g_stream->device, capture_fs4_shift_active(), rate_hz);
++    int32_t offset_hz = 0;
++    if (controller.manual_retune_pending.load(std::memory_order_acquire)
++        || !inband_offset_for(centre_hz, rate_hz, spur_hz, channel_hz, &offset_hz)) {
++        return 0;
++    }
++    rtl_stream_land_pending_profile(channel_hz, 1, &offset_hz);
++    LOG_INFO("In-band follow: %u Hz at %+d Hz from the capture centre %u Hz (no retune).\n", channel_hz, (int)offset_hz,
++             centre_hz);
++    g_inband_follow_count.fetch_add(1U, std::memory_order_acq_rel);
++    g_inband_last_mode.store(1, std::memory_order_release);
++    return 1;
++}
++
++extern "C" void
++rtl_stream_inband_enable(int on) {
++    g_inband_enabled.store(on ? 1 : 0, std::memory_order_release);
++}
++
++extern "C" void
++rtl_stream_inband_status(rtl_stream_inband_info* out) {
++    if (!out) {
++        return;
++    }
++    out->enabled = g_inband_enabled.load(std::memory_order_acquire);
++    out->mode = g_inband_last_mode.load(std::memory_order_acquire);
++    out->follows = g_inband_follow_count.load(std::memory_order_acquire);
++    out->hw_retunes = g_inband_hw_retune_count.load(std::memory_order_acquire);
++    out->logical_hz = inband_logical_hz(controller.last_applied_freq_hz.load(std::memory_order_acquire));
++    out->span_center_hz = controller.last_applied_freq_hz.load(std::memory_order_acquire);
++    out->rate_hz = load_dongle_rate();
++}
++
+ extern "C" int
+ rtl_stream_get_cqpsk_status(int* cqpsk_enable, int* cqpsk_timing_active) {
+     /* Main-thread hook: use the published mirrors, not demod fields. */
+@@ -23703,7 +23882,8 @@ rtl_stream_get_last_applied_freq(uint32_t* out_freq_hz) {
+     if (!out_freq_hz) {
+         return -1;
+     }
+-    *out_freq_hz = controller.last_applied_freq_hz.load(std::memory_order_acquire);
++    /* The frequency the receiver listens to: the capture centre, moved by an in-band follow. */
++    *out_freq_hz = inband_logical_hz(controller.last_applied_freq_hz.load(std::memory_order_acquire));
+     return 0;
+ }
+ 
+diff --git a/src/runtime/cli/args.c b/src/runtime/cli/args.c
+index 3b751cf..ac8e267 100644
+--- a/src/runtime/cli/args.c
++++ b/src/runtime/cli/args.c
+@@ -43,6 +43,7 @@
+ #include <dsd-neo/runtime/analog_channel.h>
+ #include <dsd-neo/runtime/analog_tones.h>
+ #include <dsd-neo/runtime/call_alert.h>
++#include <dsd-neo/runtime/freq_parse.h>
+ #include <dsd-neo/runtime/cli.h>
+ #include <dsd-neo/runtime/colors.h>
+ #include <dsd-neo/runtime/config.h>
+@@ -2656,6 +2657,17 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
+             m17_signature_public_key_cli = argv[i] + 27;                                                               \
+             continue;                                                                                                  \
+         }                                                                                                              \
++        if (strcmp(argv[i], "--rtl-inband") == 0) {                                                                    \
++            opts->rtl_inband_follow = 1;                                                                               \
++            continue;                                                                                                  \
++        }                                                                                                              \
++        if (strcmp(argv[i], "--rtl-span-center") == 0) {                                                               \
++            if (!cli_has_value("--rtl-span-center", i, argc, out_exit_rc)) {                                           \
++                return DSD_PARSE_ERROR;                                                                                \
++            }                                                                                                          \
++            opts->rtl_span_plan_hz = dsd_parse_freq_hz(DSD_PARSE_ARGS_NEXT_ARG());                                     \
++            continue;                                                                                                  \
++        }                                                                                                              \
+         if (strcmp(argv[i], "--auto-ppm-snr") == 0) {                                                                  \
+             if (!cli_has_value("--auto-ppm-snr", i, argc, out_exit_rc)) {                                              \
+                 return DSD_PARSE_ERROR;                                                                                \
+diff --git a/src/runtime/cli/compact.c b/src/runtime/cli/compact.c
+index 359b8ef..a77aeb0 100644
+--- a/src/runtime/cli/compact.c
++++ b/src/runtime/cli/compact.c
+@@ -58,6 +58,7 @@ compact_copy_terminator_tail_or_stop(int start, int argc, char** argv, int* out_
+ static const char* const k_skip_exact_no_arg[] = {
+     "--airspy-list",
+     "--auto-ppm",
++    "--rtl-inband",
+     "--rtltcp-autotune",
+     "--iq-loop",
+     "--tetra-uplink",
+@@ -133,6 +134,7 @@ static const char* const k_skip_exact_next_any[] = {
+     "--m17-aes-key",
+     "--key-profile-ref",
+     "--auto-ppm-snr",
++    "--rtl-span-center",
+     "--frontend",
+     "--profile",
+     "--p25-vc-grace",
+diff --git a/src/runtime/cli/usage.c b/src/runtime/cli/usage.c
+index 4b79f8d..4c91ee5 100644
+--- a/src/runtime/cli/usage.c
++++ b/src/runtime/cli/usage.c
+@@ -249,6 +249,8 @@ dsd_cli_usage_section_radio_and_encoder(void) {
+     printf("Other options:\n");
+     printf("      --auto-ppm             Enable carrier-assisted RTL auto PPM correction\n");
+     printf("      --auto-ppm-snr <dB>    Set SNR gate for auto PPM (default 6)\n");
++    printf("      --rtl-inband           Follow trunk channels inside the capture span with the digital mixer, no retune\n");
++    printf("      --rtl-span-center <hz> Open the tuner on this span centre and follow the start channel in band\n");
+     printf("      --rtltcp-autotune      Enable RTL-TCP adaptive networking (buffer/recv tuning)\n");
+     printf("      --rtl-udp-control <port>  Enable external RTL retune control on 127.0.0.1:<port>\n");
+     printf("      --rtl-udp-control-bind <ipv4>  Bind RTL retune control to this numeric IPv4 address\n");
+-- 
+2.56.1.windows.2
+

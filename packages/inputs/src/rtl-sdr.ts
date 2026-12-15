@@ -50,7 +50,7 @@ export class RtlSdrInput implements RtlSdrSource {
   get status(): Readonly<RtlStatus> | undefined { return this.#status && { ...this.#status }; }
   get error() { return this.#error; }
 
-  async #set<K extends keyof RtlSdrSettings>(key: K, value: RtlSdrSettings[K]) {
+  async #set<K extends Exclude<keyof RtlSdrSettings, 'inband' | 'spanCenterHz'>>(key: K, value: RtlSdrSettings[K]) {
     check({ ...this.#settings, [key]: value });
     const worker = this.#worker;
     if (key === 'autoPpm') {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from 'react';
-import { channelModes, inSpan, tunerSpan, toDraft, validateDraft, withEntry, withoutEntry, type Draft } from './channel-map-edit';
+import { channelModes, radioSpan, toDraft, validateDraft, withEntry, withoutEntry, type Draft } from './channel-map-edit';
 import { saveChannelMap } from './lists-store';
-import { loadRadioSettings } from './radio-settings';
+import { useRadioSettings } from './radio-settings';
 import type { ChannelMap } from './trunking-lists';
 import { Head, mhz, type useRunner } from './ui';
 
@@ -23,9 +23,9 @@ export function ChannelRows({ map, busy, run }: { map: ChannelMap; busy: boolean
   const [draft, setDraft] = useState<Draft>(blank);
   const [adding, setAdding] = useState<Draft>(blank);
   const [problem, setProblem] = useState('');
-  const settings = loadRadioSettings();
-  const span = tunerSpan(settings.frequencyHz, settings.sampleRate);
-  const covered = map.entries.filter((entry) => inSpan(entry, span)).length;
+  const settings = useRadioSettings();
+  const span = radioSpan(settings);
+  const covered = map.entries.filter(span.covers).length;
 
   function commit(value: Draft, index: number, done: () => void) {
     const result = validateDraft(value, map.entries, index);
@@ -38,7 +38,7 @@ export function ChannelRows({ map, busy, run }: { map: ChannelMap; busy: boolean
   return <>
     <Head title="Rows" id="channel-rows-title">{`${map.entries.length} rows`}</Head>
     <p className="dim" aria-label="Tuner span">
-      Tuner span {mhz(span.low)} to {mhz(span.high)} MHz at {mhz(settings.frequencyHz)} MHz center, {(settings.sampleRate / 1e6).toFixed(3)} MS/s · {covered} of {map.entries.length} in span
+      Tuner span {mhz(span.low)} to {mhz(span.high)} MHz at {mhz(span.centerHz)} MHz center, {(settings.sampleRate / 1e6).toFixed(3)} MS/s · {covered} of {map.entries.length} in span
     </p>
     {problem && <p className="alert" role="alert">{problem}</p>}
     <table className="grid">
@@ -53,7 +53,7 @@ export function ChannelRows({ map, busy, run }: { map: ChannelMap; busy: boolean
           </td>
         </tr> : <tr key={i}>
           <td>{row.channel_number}</td><td>{mhz(row.frequency_hz)}</td><td className="wrap">{row.name}</td><td className="muted">{row.mode}</td>
-          <td><span className="tag">{inSpan(row, span) ? 'In span' : 'Outside'}</span></td>
+          <td><span className="tag">{span.covers(row) ? 'In span' : 'Outside'}</span></td>
           <td className="row-actions">
             <button type="button" className="btn small" disabled={busy} onClick={() => { setEditing(i); setDraft(toDraft(row)); setProblem(''); }}>Edit</button>
             <button type="button" className="btn small" disabled={busy}

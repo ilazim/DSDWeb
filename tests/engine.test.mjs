@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { buildInbandFixture, inband } from './inband-fixture.mjs';
 import { replay, results, runDecoder } from './node-engine.mjs';
 
 // Same modes, regexes and minimum matches as spikes/engine/run-fixtures.mjs.
@@ -90,6 +91,37 @@ test('M17 AES reference ciphertext decodes to the clear replay with a session ke
     const native = decode('native-unlocked', encrypted, key, process.env.DSDWEB_NATIVE_CLI);
     assert.deepEqual(codecFrames(native), frames);
   }
+});
+
+test('--rtl-inband follows a grant inside the capture span with zero hardware retunes', () => {
+  mkdirSync(results, { recursive: true });
+  const cwd = mkdtempSync(join(results, 'inband-'));
+  const { sidecar, bandPlan } = buildInbandFixture(cwd);
+  const decode = (label, extra) => runDecoder(label, cwd, ['-f1', '-mq', '-T', '-o', 'null', '--p25-bandplan', bandPlan,
+    '--iq-replay', sidecar, ...extra]).log;
+  const voice = (log) => log.match(/Group Voice Channel User - Group 10384 Source 41183/g)?.length ?? 0;
+
+  // The capture is centred between the control channel (-125 kHz) and the voice channel (+125 kHz): without the mixer
+  // the decoder hears neither.
+  assert.equal(voice(decode('plain', [])), 0);
+
+  const log = decode('inband', ['--rtl-inband', '--rtl-span-center', String(inband.spanCenterHz)]);
+  assert.equal(log.match(/In-band follow: 390700000 Hz at \+125000 Hz from the capture centre 390575000 Hz/g)?.length, 1);
+  assert.match(log, /\[P25 SM\] ON_CC -> TUNED \(grant\)/);
+  assert.ok(voice(log) >= 5, `voice decoded ${voice(log)} times`);
+  assert.match(log, /LDU1/);
+  assert.doesNotMatch(log, /Retune applied|Retune failed|Retune ignored|grant-tune-(deferred|failed)/);
+});
+
+test('--rtl-inband leaves a channel outside the span to the hardware retune path', () => {
+  mkdirSync(results, { recursive: true });
+  const cwd = mkdtempSync(join(results, 'inband-outside-'));
+  const { sidecar } = buildInbandFixture(cwd);
+  // A band plan that puts the granted channel 2 MHz away, past the 80% span of the 384 kS/s capture.
+  writeFileSync(join(cwd, 'far.csv'), 'iden,base_hz,spacing_hz,type\n0,390562500,12500,1\n');
+  const { log } = runDecoder('outside', cwd, ['-f1', '-mq', '-T', '-o', 'null', '--p25-bandplan', join(cwd, 'far.csv'),
+    '--iq-replay', sidecar, '--rtl-inband', '--rtl-span-center', String(inband.spanCenterHz)]);
+  assert.doesNotMatch(log, /In-band follow:/);
 });
 
 test('allow-list mode follows only listed talkgroups', () => {
