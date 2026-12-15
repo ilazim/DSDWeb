@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
+import { expectNoPageOverflow } from './page-width';
 
 test('decoder app replays P25 and DMR through the file picker', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -32,7 +33,10 @@ test('decoder app replays P25 and DMR through the file picker', async ({ page },
       await page.screenshot({ path });
       await testInfo.attach('P25 receiver', { path, contentType: 'image/png' });
       await page.setViewportSize({ width: 1024, height: 768 });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
+      await expectNoPageOverflow(page, 1024);
+      // Wider fallback fonts (as on Linux runners) must not push the page past the viewport.
+      await page.addStyleTag({ content: ':root { --sans: Verdana, sans-serif; --mono: "Courier New", monospace; } * { letter-spacing: .04em; }' });
+      await expectNoPageOverflow(page, 1024);
     }
   }
 });
