@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import type { Link } from './channel';
+import { randomToken } from './encoding';
+import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
+import {
+  decodeHostMessage, encodeMessage, envelope, limits, type ErrorCode, type HostMessage, type RoleSummary, type Topic,
+} from './protocol';
+
+export class RemoteError extends Error {
+  constructor(readonly code: ErrorCode, message: string) {
+    super(message);
+    this.name = 'RemoteError';
+  }
+}
+
+type Live = Extract<HostMessage, { type: 'live' }>;
+type Spectrum = Extract<HostMessage, { type: 'spectrum' }>;
+
+export interface ClientOptions {
+  link: Link;
+  identity: Identity;
+  /** The host public key from the invite. The connection fails unless the host proves it holds this key. */
+  pinnedHostKey: string;
+  name?: string;
+  timeoutMs?: number;
+}
+
+export interface Session {
+  role: RoleSummary;
+  /** Code to compare with the one the host shows, for hosts paired without a trusted invite. */
+  safetyNumber: string;
+}
+
+type Waiter = { resolve(value: HostMessage): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
+
+/** The client's end of a connection. `connect()` resolves only after the host has proven the pinned key and accepted this device. */
+export class ClientConnection {
+  readonly #options: ClientOptions;
+  readonly #waiters = new Map<string, Waiter>();
+  readonly #live: ((frame: Live) => void)[] = [];
+  readonly #spectrum: ((frame: Spectrum) => void)[] = [];
+  readonly #closed: ((reason: string) => void)[] = [];
+  #handshake?: { resolve(message: HostMessage): void; reject(error: Error): void };
+  #open = true;
+  #next = 0;
+  #role?: RoleSummary;
+
+  constructor(options: ClientOptions) {
+    this.#options = options;
+    options.link.reliable.onMessage((data) => this.#receive(data, 'reliable'));
+    options.link.reliable.onClose(() => this.#end('connection closed'));
+    options.link.spectrum?.onMessage((data) => this.#receive(data, 'spectrum'));
+  }
+
+  get role(): RoleSummary | undefined { return this.#role; }
+  onLive(listener: (frame: Live) => void) { this.#live.push(listener); }
+  onSpectrum(listener: (frame: Spectrum) => void) { this.#spectrum.push(listener); }
+  onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
+
+  close() { this.#end('closed'); this.#options.link.close(); }
+
+  async connect(): Promise<Session> {
+    const { link, identity, pinnedHostKey } = this.#options;
+    const timeoutMs = this.#options.timeoutMs ?? 10_000;
+    const expect = <T extends HostMessage['type']>(type: T) => new Promise<Extract<HostMessage, { type: T }>>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new RemoteError('timeout', 'handshake timed out')), timeoutMs);
+      this.#handshake = {
+        resolve: (message) => {
+          clearTimeout(timer);
+          if (message.type === type) resolve(message as Extract<HostMessage, { type: T }>);
+          else reject(new RemoteError(message.type === 'error' ? message.error.code : 'bad_message', message.type === 'error' ? message.error.message : 'unexpected message'));
+        },
+        reject: (error) => { clearTimeout(timer); reject(error); },
+      };
+    });
+    try {
+      const clientNonce = randomToken();
+      const hostHello = expect('host_hello');
+      link.reliable.send(encodeMessage({
+        ...envelope('hello'), clientKey: identity.publicKey, nonce: clientNonce, ...(this.#options.name ? { name: this.#options.name } : {}),
+      }));
+      const hello = await hostHello;
+      // The pinned key is the only trust anchor: a different key, or a signature over any other
+      // fingerprint or nonce, means the peer is not the host from the invite.
+      const valid = timingSafeEqual(hello.hostKey, pinnedHostKey) && await verifySignature(pinnedHostKey, hostStatement({
+        fingerprint: link.remoteFingerprint, clientNonce, hostNonce: hello.nonce, hostKey: pinnedHostKey, clientKey: identity.publicKey,
+      }), hello.signature);
+      if (!valid) throw new RemoteError('unauthorized', 'host identity does not match the invite');
+      const signature = await identity.sign(clientStatement({
+        hostFingerprint: link.remoteFingerprint, clientFingerprint: link.localFingerprint,
+        clientNonce, hostNonce: hello.nonce, hostKey: pinnedHostKey, clientKey: identity.publicKey,
+      }));
+      const ready = expect('ready');
+      link.reliable.send(encodeMessage({ ...envelope('auth'), signature }));
+      const { role } = await ready;
+      this.#handshake = undefined;
+      this.#role = role;
+      return { role, safetyNumber: await safetyNumber(pinnedHostKey, identity.publicKey) };
+    } catch (error) {
+      this.#handshake = undefined;
+      this.close();
+      throw error;
+    }
+  }
+
+  /** Sends a control request and resolves with the host's result, or rejects with its refusal. */
+  request(command: string, params?: Record<string, unknown>, timeoutMs = 15_000): Promise<unknown> {
+    return this.#call({ ...envelope('request'), id: this.#id(), command, ...(params ? { params } : {}) }, timeoutMs).then((reply) => {
+      if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
+      if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
+      return reply.result;
+    });
+  }
+
+  async history(kind: 'events' | 'recordings', page: { before?: number; limit?: number } = {}, timeoutMs = 15_000) {
+    const limit = Math.min(page.limit ?? 50, limits.historyPage);
+    const reply = await this.#call({
+      ...envelope('history'), id: this.#id(), kind, limit, ...(page.before === undefined ? {} : { before: page.before }),
+    }, timeoutMs);
+    if (reply.type !== 'history_page') throw new RemoteError('bad_message', 'unexpected reply');
+    return { items: reply.items, next: reply.next };
+  }
+
+  #id() { return `r${++this.#next}`; }
+
+  #call(message: Parameters<typeof encodeMessage>[0] & { id: string }, timeoutMs: number): Promise<HostMessage> {
+    if (!this.#open || !this.#role) return Promise.reject(new RemoteError('closed', 'not connected'));
+    if (this.#waiters.size >= limits.pendingRequests) return Promise.reject(new RemoteError('busy', 'too many requests'));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.#waiters.delete(message.id); reject(new RemoteError('timeout', 'request timed out')); }, timeoutMs);
+      this.#waiters.set(message.id, { resolve, reject, timer });
+      try { this.#options.link.reliable.send(encodeMessage(message)); } catch (error) {
+        clearTimeout(timer);
+        this.#waiters.delete(message.id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  #receive(raw: unknown, channel: 'reliable' | 'spectrum') {
+    const decoded = decodeHostMessage(raw, channel);
+    if (!decoded.ok) return channel === 'reliable' ? this.#end(`protocol error: ${decoded.error.message}`) : undefined;
+    const message = decoded.message;
+    if (channel === 'spectrum') {
+      if (message.type === 'spectrum' && this.#role) this.#spectrum.forEach((listener) => listener(message));
+      return;
+    }
+    if (this.#handshake) return this.#handshake.resolve(message);
+    if (!this.#role) return;
+    switch (message.type) {
+      case 'live': this.#live.forEach((listener) => listener(message)); return;
+      case 'reply': case 'history_page': this.#settle(message.id, message); return;
+      case 'error':
+        if (message.id) this.#settle(message.id, message);
+        return;
+      default: return;
+    }
+  }
+
+  #settle(id: string, message: HostMessage) {
+    const waiter = this.#waiters.get(id);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    this.#waiters.delete(id);
+    if (message.type === 'error') waiter.reject(new RemoteError(message.error.code, message.error.message));
+    else waiter.resolve(message);
+  }
+
+  #end(reason: string) {
+    if (!this.#open) return;
+    this.#open = false;
+    this.#handshake?.reject(new RemoteError('closed', reason));
+    for (const waiter of this.#waiters.values()) { clearTimeout(waiter.timer); waiter.reject(new RemoteError('closed', reason)); }
+    this.#waiters.clear();
+    this.#closed.forEach((listener) => listener(reason));
+  }
+}
+
+export type { Topic };

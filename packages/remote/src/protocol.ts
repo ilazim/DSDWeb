@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { z } from 'zod';
+import { permissions } from './permissions';
+import { utf8Length } from './encoding';
+
+export const PROTOCOL_VERSION = 1;
+
+/** Engine telemetry topics that may be streamed. `result` is per-requester and never broadcast. */
+export const topics = ['status', 'system', 'call', 'event', 'metrics', 'quality', 'positions'] as const;
+export type Topic = (typeof topics)[number];
+
+export const limits = {
+  /** Largest message on the reliable channel, in UTF-8 bytes. */
+  reliableBytes: 128 * 1024,
+  /** Largest message on the unreliable spectrum channel. */
+  spectrumBytes: 16 * 1024,
+  pendingRequests: 32,
+  historyPage: 200,
+} as const;
+
+export const errorCodes = [
+  'bad_message', 'unsupported_version', 'too_large', 'unauthorized', 'denied', 'unknown_command',
+  'invalid_params', 'busy', 'failed', 'timeout', 'closed',
+] as const;
+export type ErrorCode = (typeof errorCodes)[number];
+
+const base64url = (min: number, max = min) => z.string().min(min).max(max).regex(/^[A-Za-z0-9_-]+$/);
+/** Uncompressed P-256 point, 65 bytes. */
+export const publicKeySchema = base64url(87);
+/** P-256 ECDSA signature in IEEE P1363 form, 64 bytes. */
+export const signatureSchema = base64url(86);
+export const nonceSchema = base64url(22, 43);
+const requestId = z.string().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/);
+const commandName = z.string().min(1).max(64).regex(/^[a-z][a-z0-9_.]*$/);
+const params = z.record(z.string().max(64), z.unknown());
+const text = (max: number) => z.string().max(max);
+
+const v = z.literal(PROTOCOL_VERSION);
+const message = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
+  z.strictObject({ v, type: z.literal(type), ...shape });
+
+export const roleSummarySchema = z.strictObject({
+  name: text(64),
+  permissions: z.array(z.enum(permissions)).max(permissions.length),
+});
+export type RoleSummary = z.infer<typeof roleSummarySchema>;
+
+const errorBody = z.strictObject({ code: z.enum(errorCodes), message: text(200) });
+export const historyKinds = ['events', 'recordings'] as const;
+export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const;
+
+/** Sent by a client to the host. */
+export const clientMessageSchema = z.discriminatedUnion('type', [
+  message('hello', { clientKey: publicKeySchema, nonce: nonceSchema, name: text(64).optional() }),
+  message('auth', { signature: signatureSchema }),
+  message('request', { id: requestId, command: commandName, params: params.optional() }),
+  message('history', {
+    id: requestId, kind: z.enum(historyKinds),
+    before: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(limits.historyPage),
+  }),
+  message('ping', { t: z.number() }),
+]);
+export type ClientMessage = z.infer<typeof clientMessageSchema>;
+
+/** Sent by the host to a client. */
+export const hostMessageSchema = z.discriminatedUnion('type', [
+  message('host_hello', { hostKey: publicKeySchema, nonce: nonceSchema, signature: signatureSchema }),
+  message('ready', { role: roleSummarySchema }),
+  message('live', { topic: z.enum(topics), data: z.record(z.string(), z.unknown()) }),
+  message('spectrum', {
+    kind: z.enum(spectrumKinds), seq: z.number().int().min(0),
+    centerHz: z.number().optional(), spanHz: z.number().optional(), bins: base64url(1, 8192),
+  }),
+  z.discriminatedUnion('ok', [
+    message('reply', { id: requestId, ok: z.literal(true), result: z.unknown().optional() }),
+    message('reply', { id: requestId, ok: z.literal(false), error: errorBody }),
+  ]),
+  message('history_page', {
+    id: requestId, kind: z.enum(historyKinds),
+    items: z.array(z.record(z.string(), z.unknown())).max(limits.historyPage), next: z.number().int().min(0).optional(),
+  }),
+  message('error', { id: requestId.optional(), error: errorBody }),
+  message('pong', { t: z.number() }),
+]);
+export type HostMessage = z.infer<typeof hostMessageSchema>;
+
+export type Decoded<T> = { ok: true; message: T } | { ok: false; error: { code: ErrorCode; message: string } };
+const fail = (code: ErrorCode, message: string): Decoded<never> => ({ ok: false, error: { code, message } });
+
+function decode<T>(schema: z.ZodType<T>, raw: unknown, maxBytes: number): Decoded<T> {
+  if (typeof raw !== 'string') return fail('bad_message', 'text frames only');
+  // UTF-8 is never shorter than the UTF-16 length, so the cheap test comes first.
+  if (raw.length > maxBytes || utf8Length(raw) > maxBytes) return fail('too_large', 'message too large');
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return fail('bad_message', 'not JSON'); }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return fail('bad_message', 'not an object');
+  if ((value as { v?: unknown }).v !== PROTOCOL_VERSION) return fail('unsupported_version', 'unsupported protocol version');
+  const parsed = schema.safeParse(value);
+  return parsed.success ? { ok: true, message: parsed.data } : fail('bad_message', 'invalid message');
+}
+
+export const decodeClientMessage = (raw: unknown) => decode(clientMessageSchema, raw, limits.reliableBytes);
+export const decodeHostMessage = (raw: unknown, channel: 'reliable' | 'spectrum' = 'reliable') =>
+  decode(hostMessageSchema, raw, channel === 'reliable' ? limits.reliableBytes : limits.spectrumBytes);
+
+/** Serializes a message and refuses one the receiver would reject for size. */
+export function encodeMessage(value: ClientMessage | HostMessage, channel: 'reliable' | 'spectrum' = 'reliable'): string {
+  const out = JSON.stringify(value);
+  if (utf8Length(out) > (channel === 'reliable' ? limits.reliableBytes : limits.spectrumBytes)) throw new RangeError('message too large');
+  return out;
+}
+
+export const envelope = <T extends ClientMessage['type'] | HostMessage['type']>(type: T) => ({ v: PROTOCOL_VERSION, type }) as const;
