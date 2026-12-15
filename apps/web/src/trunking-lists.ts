@@ -7,9 +7,13 @@ export const csvLimit = 128 * 1024;
 export type ChannelMap = SyncRow<'channel_maps'>;
 export type GroupList = SyncRow<'talkgroup_lists'> & { rows: SyncRow<'talkgroup_rows'>[] };
 
+let listScope = 'local';
+/** 'local' until the user signs in and chooses to sync; then the account's id. */
+export function setListScope(scope: string) { listScope = scope; }
+
 export async function withLocalLists<T>(operation: (store: ReturnType<Awaited<ReturnType<typeof openSyncStore>>['forScope']>) => Promise<T>) {
   const store = await openSyncStore();
-  try { return await operation(store.forScope('local')); }
+  try { return await operation(store.forScope(listScope)); }
   finally { store.close(); }
 }
 

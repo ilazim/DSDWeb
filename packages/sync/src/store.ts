@@ -68,7 +68,7 @@ export async function openSyncStore(database = 'dsdweb-sync', clock = Date.now) 
       };
     },
     /** Explicitly move this browser's anonymous rows into one account. Never runs on sign-in implicitly. */
-    async adoptLocal(ownerId: string) {
+    async adoptLocal(ownerId: string, options: { keepLocal?: boolean } = {}) {
       const owner = syncOwnerSchema.parse(ownerId);
       const tx = db.transaction('rows', 'readwrite');
       const local = await tx.store.index('scope').getAll('local');
@@ -79,7 +79,7 @@ export async function openSyncStore(database = 'dsdweb-sync', clock = Date.now) 
         if (!existing || entry.row.updated_at > existing.row.updated_at) {
           await tx.store.put({ ...entry, key, scope: owner, pending: 1 });
         }
-        await tx.store.delete(entry.key);
+        if (!options.keepLocal) await tx.store.delete(entry.key);
       }
       await tx.done;
     },
