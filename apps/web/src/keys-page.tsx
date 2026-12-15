@@ -2,7 +2,10 @@
 import { openKeyStore, type KeyProfile } from '@dsdweb/keys';
 import { useCallback, useEffect, useState } from 'react';
 import { buildKey, database, kindLabel, loadSelectedProfile, saveSelectedProfile, simpleKinds, type SimpleKind } from './keys-store';
+import { buildStructured, emptyRow, isStructuredKind, maxRows, parseKeyCsv, structuredColumns, structuredKinds } from './keys-structured';
 import { Head, Outcome, Row, useRunner } from './ui';
+
+type Kind = SimpleKind | (typeof structuredKinds)[number];
 
 type Store = Awaited<ReturnType<typeof openKeyStore>>;
 
@@ -15,8 +18,14 @@ export function KeysPage() {
   const [profiles, setProfiles] = useState<KeyProfile[]>([]);
   const [selected, setSelected] = useState(loadSelectedProfile);
   const [name, setName] = useState('');
-  const [kind, setKind] = useState<SimpleKind>('aes');
+  const [kind, setKind] = useState<Kind>('aes');
   const [value, setValue] = useState('');
+  const [rows, setRows] = useState<string[][]>([emptyRow('dmr-talkgroup-map')]);
+  const structured = isStructuredKind(kind) ? kind : undefined;
+  function changeKind(next: Kind) {
+    setKind(next); setValue('');
+    if (isStructuredKind(next)) setRows([emptyRow(next)]);
+  }
   const [passphrase, setPassphrase] = useState('');
   const { busy, message, error, run } = useRunner();
 
@@ -55,19 +64,45 @@ export function KeysPage() {
         <form onSubmit={(event) => {
           event.preventDefault();
           void run(async () => {
-            const key = buildKey(kind, value);
+            const key = structured ? buildStructured(structured, rows) : buildKey(kind as SimpleKind, value);
             await withStore((store) => store.put({ name, keys: [key] }));
-            setName(''); setValue('');
+            setName(''); setValue(''); setRows(structured ? [emptyRow(structured)] : rows);
             await refresh();
           }, 'Saved key profile.');
         }}>
-          <Row label="Name"><input aria-label="Profile name" value={name} maxLength={200} onChange={(event) => setName(event.target.value)} /></Row>
-          <Row label="Kind"><select aria-label="Key kind" value={kind} onChange={(event) => setKind(event.target.value as SimpleKind)}>
-            {simpleKinds.map((id) => <option key={id} value={id}>{id}</option>)}
+          <Row label="Name"><input type="text" aria-label="Profile name" value={name} maxLength={200} onChange={(event) => setName(event.target.value)} /></Row>
+          <Row label="Kind"><select aria-label="Key kind" value={kind} onChange={(event) => changeKind(event.target.value as Kind)}>
+            {[...simpleKinds, ...structuredKinds].map((id) => <option key={id} value={id}>{id}</option>)}
           </select></Row>
-          <Row label="Value"><input type="password" aria-label="Key value" autoComplete="off" value={value}
-            onChange={(event) => setValue(event.target.value)} /></Row>
-          <div className="btns"><button className="btn go" type="submit" disabled={busy || !name.trim() || !value.trim()}>Save</button></div>
+          {structured ? <>
+            <table className="key-rows" aria-label="Key rows">
+              <colgroup>{structuredColumns[structured].map(({ label }) => <col key={label} />)}<col className="key-rows-end" /></colgroup>
+              <thead><tr>{structuredColumns[structured].map(({ label }) => <th key={label}>{label}</th>)}<th /></tr></thead>
+              <tbody>{rows.map((cells, index) => <tr key={index}>
+                {structuredColumns[structured].map(({ label, masked }, column) => <td key={label}>
+                  <input type={masked ? 'password' : 'text'} aria-label={`${label} ${index + 1}`} autoComplete="off" spellCheck={false}
+                    className="input" value={cells[column]}
+                    onChange={(event) => setRows(rows.map((old, at) => at === index ? old.map((cell, to) => to === column ? event.target.value : cell) : old))} />
+                </td>)}
+                <td><button type="button" className="btn" aria-label={`Remove row ${index + 1}`} disabled={rows.length < 2}
+                  onClick={() => setRows(rows.filter((_, at) => at !== index))}>×</button></td>
+              </tr>)}</tbody>
+            </table>
+            <div className="btns">
+              <button type="button" className="btn" disabled={rows.length >= maxRows[structured]}
+                onClick={() => setRows([...rows, emptyRow(structured)])}>Add row</button>
+            </div>
+            <Row label="CSV"><input type="file" aria-label="Import CSV rows" accept=".csv,text/csv,text/plain" className="filepick" disabled={busy}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file) return;
+                void run(async () => { setRows(parseKeyCsv(structured, await file.text())); }, `Loaded rows from ${file.name}.`);
+              }} /></Row>
+          </> : <Row label="Value"><input type="password" aria-label="Key value" autoComplete="off" value={value}
+            onChange={(event) => setValue(event.target.value)} /></Row>}
+          <div className="btns"><button className="btn go" type="submit"
+            disabled={busy || !name.trim() || (structured ? !rows.some((cells) => cells.some((cell) => cell.trim())) : !value.trim())}>Save</button></div>
         </form>
         <Head title="Key file" />
         <Row label="Passphrase"><input type="password" aria-label="File passphrase" autoComplete="off" value={passphrase}
