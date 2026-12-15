@@ -55,8 +55,9 @@ with a public IP address. The relay is deferred until remote access is released 
 | Part | State |
 | --- | --- |
 | Core package [`packages/remote`](packages/remote/README.md) | Done: versioned messages with size limits; built-in roles; a host-side filter that sends only allow-listed fields, never key material for any role, and refuses unlisted commands; host and device identity keys (P-256, non-extractable) with the host key pinned from the invite and a signed handshake bound to the connection; a safety number; LAN pairing by copy-paste or QR text; a WebRTC wrapper. Tested headless and in two browsers |
-| Host in the app | Next: share panel, invites with QR codes, LAN pairing, live data and control from the running decoder |
-| Audio streams, web client mode, membership, Android app | Planned (Phases 8–11) |
+| Host in the app | In progress: share panel, invites with QR codes, LAN pairing, live data and control from the running decoder |
+| Audio streams, internet signaling, membership and roles, web client mode, host extras | Planned: together with the host, the basic functionality, tested on the preview site before the Android app |
+| Android app, headless host, native Android | After the web version works |
 
 ## Roadmap
 

@@ -175,6 +175,10 @@ preview build, separate from the production site, and all live remote access tes
 Testing order: first on a LAN; then from a host with a public IP address, which needs no relay. The relay follows when
 remote access is released publicly.
 
+**Basic functionality** is everything in this plan except the relay. It is built and tested in the web app on the
+preview site first: Phases 8, 9, 10 and 12. The Android app (Phase 11) starts once that works. The headless host
+(Phase 13) and the native Android app (Phase 14) follow.
+
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | 8. Host and protocol | Identity keys, signaling adapters (Supabase and LAN QR), WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client receives live data and audio from a real dongle; denied streams and commands are refused by the host |
