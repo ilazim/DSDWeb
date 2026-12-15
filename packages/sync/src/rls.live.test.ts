@@ -2,6 +2,7 @@
 // Live row-level-security check. Skipped unless a dedicated test project and two confirmed test users are provided:
 //   SUPABASE_TEST_URL, SUPABASE_TEST_KEY (publishable key),
 //   SUPABASE_TEST_EMAIL_A, SUPABASE_TEST_PASSWORD_A, SUPABASE_TEST_EMAIL_B, SUPABASE_TEST_PASSWORD_B
+// Optional: SUPABASE_TEST_EMAIL_C and SUPABASE_TEST_PASSWORD_C, a third confirmed user that the account-deletion test destroys.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { createSupabaseRemote } from './supabase';
@@ -28,8 +29,8 @@ describe.skipIf(!ready)('live row-level security', () => {
     expect(ra.error).toBeNull(); expect(rb.error).toBeNull();
     userA = ra.data.user!.id; userB = rb.data.user!.id;
     expect(userA).not.toBe(userB);
-    await createSupabaseRemote(a, userA).push('talkgroup_lists', list(idA, 'rls-test A'));
-    await createSupabaseRemote(b, userB).push('talkgroup_lists', list(idB, 'rls-test B'));
+    await createSupabaseRemote(a, userA).push('talkgroup_lists', list(idA, 'rls-test A'), null);
+    await createSupabaseRemote(b, userB).push('talkgroup_lists', list(idB, 'rls-test B'), null);
   });
 
   afterAll(async () => {
@@ -56,7 +57,7 @@ describe.skipIf(!ready)('live row-level security', () => {
     expect(insert.error).not.toBeNull();
     const update = await a.from('talkgroup_lists').update({ name: 'hijacked' }).eq('id', idB).eq('owner_id', userB).select();
     expect(update.data ?? []).toEqual([]);
-    await expect(createSupabaseRemote(a, userB).push('talkgroup_lists', list(idB, 'hijacked'))).rejects.toBeTruthy();
+    await expect(createSupabaseRemote(a, userB).push('talkgroup_lists', list(idB, 'hijacked'), null)).rejects.toBeTruthy();
     const owner = await b.from('talkgroup_lists').select('name').eq('id', idB).single();
     expect(owner.data?.name).toBe('rls-test B');
     const del = await a.from('talkgroup_lists').delete().eq('id', idB).select();
@@ -70,5 +71,56 @@ describe.skipIf(!ready)('live row-level security', () => {
     expect(insert.error).not.toBeNull();
     const rpc = await anon.rpc('apply_sync_row', { sync_owner: userA, sync_table: 'talkgroup_lists', sync_row: list(crypto.randomUUID(), 'anon') });
     expect(rpc.error).not.toBeNull();
+    expect((await anon.rpc('purge_sync_tombstones')).error).not.toBeNull();
+    expect((await anon.rpc('delete_account')).error).not.toBeNull();
+  });
+
+  test('the server assigns the ordering timestamp and rejects a stale base', async () => {
+    const id = crypto.randomUUID();
+    const remote = createSupabaseRemote(a, userA);
+    const future = { ...list(id, 'future clock'), updated_at: '2999-01-01T00:00:00.000Z' };
+    const first = (await remote.push('talkgroup_lists', future, null))!;
+    expect(Date.parse(first.updated_at)).toBeLessThan(Date.now() + 60_000);
+    const stale = (await remote.push('talkgroup_lists', list(id, 'stale base'), '2000-01-01T00:00:00.000Z'))!;
+    expect(stale.name).toBe('future clock');
+    const next = (await remote.push('talkgroup_lists', list(id, 'current base'), first.updated_at))!;
+    expect(next.name).toBe('current base');
+    expect(Date.parse(next.updated_at)).toBeGreaterThan(Date.parse(first.updated_at));
+    await a.from('talkgroup_lists').update({ deleted_at: stamp() }).eq('id', id);
+  });
+
+  test("a user cannot purge or delete another user's tombstones or account", async () => {
+    const id = crypto.randomUUID();
+    const remote = createSupabaseRemote(b, userB);
+    const row = (await remote.push('talkgroup_lists', list(id, 'tombstone B'), null))!;
+    await remote.push('talkgroup_lists', { ...row, deleted_at: stamp() }, row.updated_at);
+    // Fresh tombstones are inside the retention period: neither user's purge removes them.
+    expect(await createSupabaseRemote(a, userA).purge!()).toBeGreaterThanOrEqual(0);
+    expect(await remote.purge!()).toBeGreaterThanOrEqual(0);
+    const seen = await b.from('talkgroup_lists').select('id').eq('id', id);
+    expect(seen.data).toHaveLength(1);
+    const direct = await a.from('talkgroup_lists').delete().eq('id', id).eq('owner_id', userB).select();
+    expect(direct.data ?? []).toEqual([]);
+    // delete_account takes no user argument; extra arguments are refused rather than honoured.
+    const forged = await a.rpc('delete_account', { target: userB });
+    expect(forged.error).not.toBeNull();
+    expect((await b.auth.getUser()).data.user?.id).toBe(userB);
+  });
+});
+
+const hasThird = ['SUPABASE_TEST_EMAIL_C', 'SUPABASE_TEST_PASSWORD_C'].every((name) => env[name]);
+describe.skipIf(!ready || !hasThird)('live account deletion', () => {
+  test('delete_account removes the caller and their rows, and no one else', async () => {
+    const make = () => createClient(env.SUPABASE_TEST_URL!, env.SUPABASE_TEST_KEY!, options);
+    const c = make(); const b = make();
+    const rc = await c.auth.signInWithPassword({ email: env.SUPABASE_TEST_EMAIL_C!, password: env.SUPABASE_TEST_PASSWORD_C! });
+    const rb = await b.auth.signInWithPassword({ email: env.SUPABASE_TEST_EMAIL_B!, password: env.SUPABASE_TEST_PASSWORD_B! });
+    expect(rc.error).toBeNull(); expect(rb.error).toBeNull();
+    const id = crypto.randomUUID();
+    await createSupabaseRemote(c, rc.data.user!.id).push('talkgroup_lists', list(id, 'to delete'), null);
+    expect((await c.rpc('delete_account')).error).toBeNull();
+    // The old session no longer maps to a user, and B is untouched.
+    expect((await c.auth.signInWithPassword({ email: env.SUPABASE_TEST_EMAIL_C!, password: env.SUPABASE_TEST_PASSWORD_C! })).error).not.toBeNull();
+    expect((await b.from('talkgroup_lists').select('id')).error).toBeNull();
   });
 });

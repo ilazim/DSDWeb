@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useEffect, useState } from 'react';
 
-export const themes = ['system', 'dark', 'light', 'amber', 'red'] as const;
+export const themes = ['system', 'dark', 'light', 'amber', 'red', 'oled', 'oled-red'] as const;
 export type Theme = (typeof themes)[number];
 export type ResolvedTheme = Exclude<Theme, 'system'>;
 
 const key = 'dsdweb.theme';
 const stampKey = 'dsdweb.theme.at';
-const labels: Record<Theme, string> = { system: 'System', dark: 'Dark', light: 'Light', amber: 'Amber', red: 'Red' };
+const labels: Record<Theme, string> = { system: 'System', dark: 'Dark', light: 'Light', amber: 'Amber', red: 'Red', oled: 'OLED dark', 'oled-red': 'OLED red' };
 
 export function loadTheme(): Theme {
   try {
