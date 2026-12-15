@@ -33,3 +33,11 @@ test('worker decodes P25 and DMR and can stop and restart', async ({ page }, tes
   expect(dmr.log).toContain('Color Code=02 | VC6');
   expect(dmr.messages).toContainEqual(expect.objectContaining({ type: 'status', available: true }));
 });
+
+test('allow-list policy silences a talkgroup that is not listed', async ({ page }) => {
+  await page.goto('/tests/e2e/worker.html');
+  await page.waitForFunction(() => typeof window.policyPcm === 'function');
+  const header = 'DEC,Mode,Name,Tag\n';
+  expect(await page.evaluate((csv) => window.policyPcm('p25p1_c4fm_vc', csv), header + '999,A,Other,X\n')).toBe(0);
+  expect(await page.evaluate((csv) => window.policyPcm('p25p1_c4fm_vc', csv), header + '1,A,One,X\n')).toBeGreaterThan(1000);
+});

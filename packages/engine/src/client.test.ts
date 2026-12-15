@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createEngine } from './index';
 import type { EngineTransport, StartOptions } from './client';
 import type { FromWorker, ToWorker } from './worker-messages';
@@ -58,6 +58,24 @@ describe('Engine client', () => {
     expect(workers[1].sent[0]).not.toHaveProperty('keys');
     workers[1].lines(welcome);
     await restarted;
+    workers[1].emit({ type: 'exit', code: 0 });
+  });
+
+  it('turns the encrypted-audio mute off once, before decoding, only when asked', async () => {
+    const { engine, workers } = setup();
+    const started = engine.start({ ...options, policy: { muteEncrypted: false } });
+    expect(workers[0].sent[0]).toEqual(expect.objectContaining({ type: 'start', policy: { muteEncrypted: false } }));
+    workers[0].lines(welcome);
+    await vi.waitFor(() => expect(workers[0].requests.map((request) => request.cmd)).toContain('all_mutes_toggle'));
+    const request = workers[0].requests.find((item) => item.cmd === 'all_mutes_toggle');
+    workers[0].lines({ id: request.id, ok: true, status: 'queued' });
+    await started;
+    expect(workers[0].sent.some((message) => message.type === 'decode')).toBe(true);
+    workers[0].emit({ type: 'exit', code: 0 });
+    const muted = engine.start({ ...options, policy: { muteEncrypted: true } });
+    workers[1].lines(welcome);
+    await muted;
+    expect(workers[1].requests.map((item) => item.cmd)).not.toContain('all_mutes_toggle');
     workers[1].emit({ type: 'exit', code: 0 });
   });
 

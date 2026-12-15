@@ -103,8 +103,8 @@ test('app connects RTL-SDR, updates live controls and recovers on retune', async
   const group = groups.getByRole('listitem').filter({ hasText: '100 Dispatch' });
   await group.getByRole('button', { name: 'Hold' }).click();
   await expect(groups.getByText('Hold queued for TG 100.')).toBeVisible();
-  await group.getByRole('button', { name: 'Lock out' }).click();
-  await expect(group.getByText(/Locked out/)).toBeVisible();
+  await group.getByRole('button', { name: 'Block 100' }).click();
+  await expect(group.getByText(/· Block/)).toBeVisible();
   await expect(groups.getByText('Saved list edit and queued it for the decoder.')).toBeVisible();
   await page.getByRole('tab', { name: 'Monitor' }).click();
   await monitorTrunking.getByRole('button', { name: 'Disable trunking' }).click();
@@ -130,5 +130,5 @@ test('app connects RTL-SDR, updates live controls and recovers on retune', async
   await expect(page.getByLabel('Bias tee')).toBeChecked();
   await page.getByRole('tab', { name: 'Talkgroups' }).click();
   await groups.getByLabel('Group list', { exact: true }).selectOption({ label: 'groups.csv' });
-  await expect(groups.getByText(/100 Dispatch · Locked out/)).toBeVisible();
+  await expect(groups.getByText(/100 Dispatch · Block/)).toBeVisible();
 });

@@ -104,6 +104,7 @@ export interface ApiCommandCatalogEntry {
 
 export interface ApiCommands {
   trunk_set: QueuedCommand<{ value: 0 | 1 }>;
+  all_mutes_toggle: QueuedCommand<undefined>;
   tg_hold_set: QueuedCommand<{ value: number }>;
   rtl_set_auto_ppm: QueuedCommand<{ value: 0 | 1 }>;
   skip_slot: QueuedCommand<{ value: 0 | 1 }>;

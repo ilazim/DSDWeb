@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { VoiceMode } from './index';
 import type { PcmRing } from './pcm-ring';
+import type { DecodePolicy } from './policy-args';
 import type { BridgeSource, BridgeSourceOptions, InputRing, LiveAudioSource, RadioKey, RtlSdrSource, RtlSdrSettings } from '@dsdweb/shared';
 
 export type EngineInput =
@@ -15,7 +16,7 @@ export type WorkerInput = Exclude<EngineInput, LiveAudioSource | RtlSdrSource | 
 export type ToWorker =
   | { type: 'start'; moduleUrl: string; input: WorkerInput; mode: VoiceMode; replayRate?: 'fast' | 'realtime';
       audioRing?: PcmRing; capturePcm?: boolean; visualBuffer?: SharedArrayBuffer; visuals?: boolean;
-      keys?: readonly RadioKey[] }
+      keys?: readonly RadioKey[]; policy?: DecodePolicy }
   | { type: 'visuals'; enabled: boolean }
   | { type: 'ndjson'; text: string }
   | { type: 'input-ready' }

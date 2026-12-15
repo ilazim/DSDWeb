@@ -9,7 +9,8 @@ import { channelCsv, groupCsv } from './trunking-lists';
 import { Head, Outcome, Row, mhz, useRunner } from './ui';
 
 const groupId = (selector: string) => /^\d+$/.test(selector) && Number(selector) <= 0xffffff ? Number(selector) : 0;
-const blocked = (row: SyncRow<'talkgroup_rows'>) => row.mode === 'B' || row.mode === 'DE';
+export const modeLabel = (row: SyncRow<'talkgroup_rows'>) =>
+  row.mode === 'B' ? 'Block' : row.mode === 'DE' ? 'Encrypted lockout' : 'Allow';
 
 function ImportField({ label, kind, busy, run }: {
   label: string; kind: 'channels' | 'groups'; busy: boolean; run: ReturnType<typeof useRunner>['run'];
@@ -86,9 +87,8 @@ export function TalkgroupsPage({ command, radioRunning, rigctl = false }: TrunkP
   const needle = query.trim().toLowerCase();
   const matches = group?.rows.filter((row) => `${row.selector} ${row.name}`.toLowerCase().includes(needle)) ?? [];
 
-  function editLockout(row: SyncRow<'talkgroup_rows'>) {
-    const off = blocked(row);
-    const edited = { ...row, mode: off ? 'A' : 'B', audio: off, record: off, stream: off };
+  function setMode(row: SyncRow<'talkgroup_rows'>, allow: boolean) {
+    const edited = { ...row, mode: allow ? 'A' : 'B', audio: allow, record: allow, stream: allow };
     const csv = group && groupCsv(group.rows.map((entry) => entry.id === row.id ? edited : entry));
     void run(async () => {
       await saveTalkgroup(edited);
@@ -124,13 +124,17 @@ export function TalkgroupsPage({ command, radioRunning, rigctl = false }: TrunkP
               const call = id ? calls.find((item) => item.kind === 2 && item.state === 2 && item.tg_id === id) : undefined;
               const slot = skip(call);
               return <li key={row.id}>
-                <span>{row.selector} {row.name}{blocked(row) ? ' · Locked out' : ''}</span>
+                <span>{row.selector} {row.name} · {modeLabel(row)}</span>
                 <span className="row-actions">
                   <button type="button" className="btn small" disabled={!enabled || !id || busy}
                     onClick={() => void run(() => queued(command('tg_hold_set', { value: id })), `Hold queued for TG ${id}.`)}>Hold</button>
                   <button type="button" className="btn small" disabled={!enabled || slot === undefined || busy}
                     onClick={() => { if (slot !== undefined) void run(() => queued(command('skip_slot', { value: slot })), 'Skip queued.'); }}>Skip</button>
-                  <button type="button" className="btn small" disabled={busy} onClick={() => editLockout(row)}>{blocked(row) ? 'Unlock' : 'Lock out'}</button>
+                  {([true, false] as const).map((allow) => {
+                    const on = allow ? row.mode === 'A' : row.mode === 'B';
+                    return <button key={String(allow)} type="button" className="tag" aria-pressed={on} data-on={on} disabled={busy}
+                      aria-label={`${allow ? 'Allow' : 'Block'} ${row.selector}`} onClick={() => { if (!on) setMode(row, allow); }}>{allow ? 'Allow' : 'Block'}</button>;
+                  })}
                 </span>
               </li>;
             })}

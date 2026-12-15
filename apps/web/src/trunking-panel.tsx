@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiCommand, ApiResponse } from '@dsdweb/shared';
 import { selectGroup, selectMap, selectedGroup, selectedMap, useLists } from './lists-store';
+import { setPolicy, usePolicy } from './follow-policy';
 import { useReceiver } from './receiver-store';
 import { channelCsv, groupCsv } from './trunking-lists';
 import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
@@ -31,6 +32,28 @@ export async function applySelectedLists(command: ApiCommand) {
   const group = selectedGroup();
   await queued(map ? command('import_channel_map', { csv: channelCsv(map) }) : command('import_channel_map_clear'));
   await queued(group ? command('import_group_list', { csv: groupCsv(group.rows) }) : command('import_group_list_clear'));
+}
+
+const policyRows = [
+  ['followListed', 'Follow listed', 'Follow only listed talkgroups'],
+  ['skipEncrypted', 'Skip encrypted', 'Skip encrypted calls without a key'],
+  ['muteEncrypted', 'Mute encrypted', 'Mute encrypted audio'],
+] as const;
+
+/** Follow and mute policy. The decoder reads it at start, so a change applies on the next start. */
+export function PolicyRows({ hasGroup }: { hasGroup: boolean }) {
+  const policy = usePolicy();
+  return <>
+    {policyRows.map(([key, label, name]) => <div className="kv" key={key}>
+      <span className="k">{label}</span>
+      <span className="pick">
+        <button type="button" className="tag" aria-label={name} aria-pressed={policy[key]} data-on={policy[key]}
+          onClick={() => setPolicy({ [key]: !policy[key] })}>{policy[key] ? 'On' : 'Off'}</button>
+        {key === 'followListed' && policy.followListed && !hasGroup && <span className="dim">Select a group list</span>}
+      </span>
+    </div>)}
+    <p className="note">Applies the next time the decoder starts.</p>
+  </>;
 }
 
 /** The Monitor's trunking block: follow state, tuner channels, the active lists and the main actions. */
@@ -64,6 +87,7 @@ export function TrunkingPanel({ command, radioRunning, rigctl = false }: TrunkPr
         <span className="dim">({group?.rows.length ?? 0})</span>
       </span>
     </Row>
+    <PolicyRows hasGroup={Boolean(group)} />
     <div className="btns">
       <button type="button" className="btn" disabled={!canTune || busy} onClick={() => void run(async () => {
         if (!enabled && (selectedMap() || selectedGroup())) await applySelectedLists(command);

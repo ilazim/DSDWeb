@@ -2,6 +2,7 @@
 import type { ApiCommand, ApiParams, ApiResponse, ApiTelemetry, ApiTopic, ApiWelcome, RadioKey } from '@dsdweb/shared';
 import type { VoiceMode } from './index';
 import type { EngineInput, FromWorker, ToWorker } from './worker-messages';
+import type { DecodePolicy } from './policy-args';
 import { createAudio, type EngineAudio } from './audio';
 import { channelsFor, pcmHeader, pcmRate, type PcmChannels, type PcmRing } from './pcm-ring';
 
@@ -13,6 +14,8 @@ export interface StartOptions {
   replayRate?: 'fast' | 'realtime';
   /** Keys for this worker session, loaded before decoding starts. */
   keys?: readonly RadioKey[];
+  /** Follow and encrypted-audio policy for this session. Changing it needs a restart. */
+  policy?: DecodePolicy;
   /** I/Q visual snapshot buffer from createVisualReader(). */
   visualBuffer?: SharedArrayBuffer;
   /** Whether the decoder captures visual snapshots from the start. Defaults to true. */
@@ -214,6 +217,11 @@ export function createEngine(options: EngineClientOptions): EngineClient {
         session.welcome = welcome;
         await syncTopics(session);
         if (active !== session) return;
+        if (startOptions.policy?.muteEncrypted === false) {
+          // The toggle starts from the decoder's known default (muted), so one call unmutes.
+          const reply = await session.request('all_mutes_toggle');
+          if (!reply.ok) throw new Error(reply.error.message);
+        }
         await beforeDecode?.(session.request as ApiCommand);
         while (active === session) {
           const revision = subscriptionRevision;
