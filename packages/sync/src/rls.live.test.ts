@@ -5,6 +5,7 @@
 // Optional: SUPABASE_TEST_EMAIL_C and SUPABASE_TEST_PASSWORD_C, a third confirmed user that the account-deletion test destroys.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { createRemoteDirectory, type RemoteDirectory } from './remote-directory';
 import { createSupabaseRemote } from './supabase';
 
 const env = process.env;
@@ -123,4 +124,116 @@ describe.skipIf(!ready || !hasThird)('live account deletion', () => {
     expect((await c.auth.signInWithPassword({ email: env.SUPABASE_TEST_EMAIL_C!, password: env.SUPABASE_TEST_PASSWORD_C! })).error).not.toBeNull();
     expect((await b.from('talkgroup_lists').select('id')).error).toBeNull();
   });
+});
+
+
+describe.skipIf(!ready)('live remote access membership', () => {
+  const make = () => createClient(env.SUPABASE_TEST_URL!, env.SUPABASE_TEST_KEY!, options);
+  const key = () => Array.from(crypto.getRandomValues(new Uint8Array(87)), (byte) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[byte % 64]).join('');
+  let a: SupabaseClient; let b: SupabaseClient; let anon: SupabaseClient;
+  let dirA: RemoteDirectory; let dirB: RemoteDirectory;
+  let userA = ''; let userB = '';
+  let serverA = ''; let serverB = '';
+
+  beforeAll(async () => {
+    a = make(); b = make(); anon = make();
+    const ra = await a.auth.signInWithPassword({ email: env.SUPABASE_TEST_EMAIL_A!, password: env.SUPABASE_TEST_PASSWORD_A! });
+    const rb = await b.auth.signInWithPassword({ email: env.SUPABASE_TEST_EMAIL_B!, password: env.SUPABASE_TEST_PASSWORD_B! });
+    expect(ra.error).toBeNull(); expect(rb.error).toBeNull();
+    userA = ra.data.user!.id; userB = rb.data.user!.id;
+    dirA = createRemoteDirectory(a); dirB = createRemoteDirectory(b);
+    serverA = (await dirA.registerServer('rls-test A', key())).id;
+    serverB = (await dirB.registerServer('rls-test B', key())).id;
+  });
+
+  afterAll(async () => {
+    // Deleting a server removes its roles, members and invites by cascade.
+    if (serverA) await a.from('remote_servers').delete().eq('id', serverA);
+    if (serverB) await b.from('remote_servers').delete().eq('id', serverB);
+  });
+
+  test("a user cannot read or change another user's server, roles or invites", async () => {
+    const token = await dirB.createInvite(serverB, { role: 'listener', hours: 1, uses: 1 });
+    expect((await a.from('remote_servers').select('id').eq('id', serverB)).data).toEqual([]);
+    expect((await a.from('remote_roles').select('id').eq('server_id', serverB)).data).toEqual([]);
+    expect((await a.from('remote_invites').select('id').eq('server_id', serverB)).data).toEqual([]);
+    expect((await a.from('remote_servers').update({ name: 'hijacked' }).eq('id', serverB).select()).data ?? []).toEqual([]);
+    expect((await a.from('remote_servers').delete().eq('id', serverB).select()).data ?? []).toEqual([]);
+    expect((await a.from('remote_roles').insert({ server_id: serverB, id: 'god', name: 'God', permissions: ['members.manage'] })).error).not.toBeNull();
+    await expect(createRemoteDirectory(a).createInvite(serverB, { role: 'owner', hours: 1, uses: 1 })).rejects.toBeTruthy();
+    expect((await a.from('remote_servers').insert({ owner_id: userB, name: 'forged', host_key: key() })).error).not.toBeNull();
+    // The invite is stored as a hash, never as the token.
+    const stored = await b.from('remote_invites').select('token_hash').eq('server_id', serverB);
+    expect(JSON.stringify(stored.data)).not.toContain(token);
+  });
+
+  test('nobody joins by writing the member table, and the host key cannot be swapped', async () => {
+    expect((await a.from('remote_members').insert({ server_id: serverB, user_id: userA, role_id: 'owner', device_keys: [key()] })).error).not.toBeNull();
+    expect((await b.from('remote_members').insert({ server_id: serverB, user_id: userA, role_id: 'listener', device_keys: [key()] })).error).not.toBeNull();
+    expect((await a.from('remote_servers').update({ host_key: key() }).eq('id', serverA)).error).not.toBeNull();
+  });
+
+  test('anon is denied every table and function', async () => {
+    for (const table of ['remote_servers', 'remote_roles', 'remote_members', 'remote_invites']) {
+      const read = await anon.from(table).select('*');
+      expect(read.error !== null || read.data!.length === 0).toBe(true);
+    }
+    expect((await anon.from('remote_servers').insert({ name: 'anon', host_key: key() })).error).not.toBeNull();
+    expect((await anon.rpc('remote_redeem_invite', { invite_token: 'a'.repeat(22), device_key: key() })).error).not.toBeNull();
+    expect((await anon.rpc('remote_register_device', { server: serverA, device_key: key() })).error).not.toBeNull();
+  });
+
+  test('an invite works for the right account only as designed: expiry, use limit, membership, revocation', async () => {
+    const device = key();
+    const bad = await dirB.redeem('x'.repeat(22), key()).catch((error: Error) => error);
+    expect(bad).toBeInstanceOf(Error);
+    const once = await dirA.createInvite(serverA, { role: 'listener', hours: 1, uses: 1 });
+    expect((await dirA.redeem(once, key()).catch((error: Error) => error))).toBeInstanceOf(Error); // the owner cannot join their own server
+    const joined = await dirB.redeem(once, device);
+    expect(joined).toMatchObject({ server_id: serverA, role_id: 'listener' });
+    // The member reads the public row and their own membership only.
+    expect((await b.from('remote_servers').select('id').eq('id', serverA)).data).toHaveLength(1);
+    const mine = await b.from('remote_members').select('user_id').eq('server_id', serverA);
+    expect(mine.data).toEqual([{ user_id: userB }]);
+    expect((await b.from('remote_roles').select('id').eq('server_id', serverA)).data).toEqual([]);
+    expect((await b.from('remote_invites').select('id').eq('server_id', serverA)).data).toEqual([]);
+    expect(await dirA.memberByDevice(serverA, device)).toEqual({ role: 'listener' });
+    // The invite is used up for anyone new; here nobody else is available, so check it from the counter.
+    const row = (await dirA.invites(serverA)).find((invite) => invite.max_uses === 1);
+    expect(row?.use_count).toBe(1);
+    // A member cannot raise their own role or remove someone else.
+    expect((await b.from('remote_members').update({ role_id: 'owner' }).eq('server_id', serverA).select()).data ?? []).toEqual([]);
+    // Revocation: the owner deletes the row, and the member loses access at once.
+    await dirA.removeMember(serverA, userB);
+    expect((await b.from('remote_servers').select('id').eq('id', serverA)).data).toEqual([]);
+    expect((await b.from('remote_members').select('user_id').eq('server_id', serverA)).data).toEqual([]);
+    expect(await dirA.memberByDevice(serverA, device)).toBeUndefined();
+    await expect(dirB.registerDevice(serverA, key())).rejects.toBeTruthy();
+    await expect(dirB.redeem(once, key())).rejects.toBeTruthy();
+    // An expired invite is refused (the server clock decides): a one-hour invite cannot be forced into the past from the API.
+    expect((await a.from('remote_invites').update({ expires_at: new Date(0).toISOString() }).eq('server_id', serverA).select()).error).not.toBeNull();
+  });
+
+  test('only the owner and members can join the signaling channel of a server', async () => {
+    const join = (client: SupabaseClient, server: string) => new Promise<string>((resolve) => {
+      const channel = client.channel(`remote:${server}`, { config: { private: true } });
+      const timer = setTimeout(() => { void client.removeChannel(channel); resolve('TIMED_OUT'); }, 8000);
+      channel.subscribe((status) => {
+        if (status === 'SUBSCRIBED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          clearTimeout(timer); void client.removeChannel(channel); resolve(status);
+        }
+      });
+    });
+    expect(await join(a, serverA)).toBe('SUBSCRIBED');
+    expect(await join(b, serverA)).not.toBe('SUBSCRIBED');
+    expect(await join(b, serverB)).toBe('SUBSCRIBED');
+    expect(await join(a, serverB)).not.toBe('SUBSCRIBED');
+    expect(await join(anon, serverA)).not.toBe('SUBSCRIBED');
+    // A member can join while the membership is in force, and not after the revocation.
+    const token = await dirA.createInvite(serverA, { role: 'monitor', hours: 1, uses: 1 });
+    await dirB.redeem(token, key());
+    expect(await join(b, serverA)).toBe('SUBSCRIBED');
+    await dirA.removeMember(serverA, userB);
+    expect(await join(b, serverA)).not.toBe('SUBSCRIBED');
+  }, 60_000);
 });

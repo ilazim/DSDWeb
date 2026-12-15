@@ -13,6 +13,10 @@ export {
   ManualSignaling, encodeSignal, decodeSignal, maxSignalText, deflateBytes, inflateBytes,
   type SignalDescription, type SignalingAdapter, type ManualClientIO,
 } from './signaling';
+export {
+  RealtimeSignaling, signalingTopic, type RealtimeChannelLike, type RealtimeClientLike, type RealtimeSignalingOptions, type PresenceEntry,
+} from './realtime-signaling';
+export type { SignalSender } from './signaling';
 export { createInvite, decodeInvite, inviteRoleIds, type Invite } from './invite';
 export { openHostDb, type HostDatabase, type MemberRecord, type InviteRecord, type AuditRecord } from './host-db';
 export { MembersStore, InviteStore } from './members';

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
   ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
-  type ClientOffer, type Invite, type RoleSummary,
+  type ClientOffer, type Identity, type Invite, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 
@@ -72,29 +72,56 @@ export async function createOffer(source: { invite: Invite } | { saved: SavedRec
   } catch (error) { await resetConnection(); fail(error); }
 }
 
+/** Opens the link with the host's answer and runs the signed handshake against the pinned host key. */
+async function establish(pending: ClientOffer, answer: SignalDescription, pinned: { host: string; label: string }, remember: boolean) {
+  const identity = await openIdentity('device');
+  const link = await pending.complete(answer);
+  const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name });
+  connection = next;
+  offer = undefined;
+  next.onLive(({ topic, data }) => receiveLive(topic, data));
+  next.onSpectrum((frame) => {
+    if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
+  });
+  next.onClose((reason) => {
+    if (connection !== next) return;
+    connection = undefined;
+    useRemote.setState({ phase: 'closed', error: reason === 'closed' ? '' : 'The receiver closed the connection.' });
+  });
+  const session = await next.connect();
+  if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
+  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] } });
+}
+
 export async function completeWithAnswer(answerCode: string) {
   const pending = offer;
   const pinned = target;
   if (!pending || !pinned) return;
   useRemote.setState({ phase: 'connecting', error: '' });
   try {
+    await establish(pending, await decodeSignal(answerCode), pinned, true);
+  } catch (error) {
+    await resetConnection();
+    fail(error);
+  }
+}
+
+/**
+ * Internet mode: the offer goes to the host through the signaling adapter and the answer comes back the same way. The host key
+ * is the one pinned from the invite link, so a signaling server that answers for someone else fails the handshake.
+ */
+export async function connectThrough(signaling: (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>, server: { host: string; label: string }, deviceName: string) {
+  await resetConnection();
+  name = deviceName.trim() || 'Browser';
+  target = { host: server.host, label: server.label };
+  useRemote.setState({ phase: 'connecting', error: '', offerCode: '', invite: undefined, role: undefined, safetyNumber: '' });
+  try {
     const identity = await openIdentity('device');
-    const link = await pending.complete(await decodeSignal(answerCode));
-    const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name });
-    connection = next;
-    offer = undefined;
-    next.onLive(({ topic, data }) => receiveLive(topic, data));
-    next.onSpectrum((frame) => {
-      if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
-    });
-    next.onClose((reason) => {
-      if (connection !== next) return;
-      connection = undefined;
-      useRemote.setState({ phase: 'closed', error: reason === 'closed' ? '' : 'The receiver closed the connection.' });
-    });
-    const session = await next.connect();
-    try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ }
-    useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] } });
+    const pending = await createClientOffer();
+    offer = pending;
+    const answer = await (await signaling(identity)).offer(pending.offer);
+    if (offer !== pending) { pending.cancel(); return; }
+    await establish(pending, answer, target, false);
   } catch (error) {
     await resetConnection();
     fail(error);

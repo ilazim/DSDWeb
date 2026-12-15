@@ -8,6 +8,7 @@ import { HostService } from './host-service';
 import { linkPair } from './testing';
 import { decodeSpectrum, downsampleSpectrum } from './spectrum';
 import type { BuiltinRoleId } from './permissions';
+import type { SignalDescription, SignalingAdapter } from './signaling';
 
 let counter = 0;
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -144,4 +145,52 @@ test('downsampling keeps the peak of each group', () => {
   expect(out).toHaveLength(256);
   expect(out[1]).toBe(5);
   expect(downsampleSpectrum([1, 2, 3])).toHaveLength(3);
+});
+
+
+const sdpWith = (seed: number) => ['v=0', 's=-', 't=0 0', `a=fingerprint:sha-256 ${Array.from({ length: 32 }, (_, i) => ((i * 7 + seed) % 256).toString(16).padStart(2, '0')).join(':')}`, 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', ''].join('\r\n');
+
+function fakePeer() {
+  const peer = {
+    iceGatheringState: 'complete', connectionState: 'new', localDescription: undefined as { sdp: string } | undefined, remoteDescription: undefined as { sdp: string } | undefined,
+    closed: false,
+    addEventListener() {}, removeEventListener() {},
+    async setRemoteDescription(description: { sdp: string }) { peer.remoteDescription = description; },
+    async createAnswer() { return { type: 'answer', sdp: sdpWith(9) }; },
+    async setLocalDescription(description: { sdp: string }) { peer.localDescription = description; },
+    close() { peer.closed = true; },
+  };
+  return peer;
+}
+
+async function signaled(role: BuiltinRoleId | undefined, sharing = true) {
+  const [hostId, clientId] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const service = new HostService({ identity: hostId, db: await openHostDb(`svc-${counter++}`), command: vi.fn(async () => ({})), peer: { createPeer: () => fakePeer() as unknown as RTCPeerConnection, timeoutMs: 20 } });
+  service.setEnabled(sharing);
+  let handler!: (offer: SignalDescription, from?: { clientKey: string; name: string }) => Promise<SignalDescription>;
+  const adapter: SignalingAdapter = { offer: async () => { throw new Error('host only'); }, listen: (next) => { handler = next; return () => {}; } };
+  const lookup = vi.fn(async () => role ? { role } : undefined);
+  service.serveSignaling(adapter, lookup);
+  return { service, clientId, handler: handler, lookup, offer: { type: 'offer', sdp: sdpWith(1) } as SignalDescription };
+}
+
+test('internet signaling: a member of the account directory is answered and added with the directory role', async () => {
+  const { service, clientId, handler, offer } = await signaled('operator');
+  const answer = await handler(offer, { clientKey: clientId.publicKey, name: 'Phone' });
+  expect(answer.type).toBe('answer');
+  expect(await service.members.get(clientId.publicKey)).toMatchObject({ role: 'operator', name: 'Phone' });
+});
+
+test('internet signaling: a device the directory does not list, an unsigned offer and sharing off are refused', async () => {
+  const stranger = await signaled(undefined);
+  await expect(stranger.handler(stranger.offer, { clientKey: stranger.clientId.publicKey, name: 'X' })).rejects.toThrow(/not a member/);
+  expect(await stranger.service.members.get(stranger.clientId.publicKey)).toBeUndefined();
+  const unsigned = await signaled('listener');
+  await expect(unsigned.handler(unsigned.offer)).rejects.toThrow(/not signed/);
+  expect(unsigned.lookup).not.toHaveBeenCalled();
+  const off = await signaled('listener', false);
+  await expect(off.handler(off.offer, { clientKey: off.clientId.publicKey, name: 'X' })).rejects.toThrow(/Sharing is off/);
+  expect(off.lookup).not.toHaveBeenCalled();
+  const rows = (await stranger.service.audit.recent()).map((row) => row.type);
+  expect(rows).toContain('pair_rejected');
 });

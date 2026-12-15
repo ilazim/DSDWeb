@@ -80,7 +80,8 @@ Each role also has two settings:
   - `remote_servers`: owner, name, host public key.
   - `remote_roles`.
   - `remote_members`: user, role, device public keys.
-  - `remote_invites`: hashed token, role, expiry, use count.
+  - `remote_invites`: hashed token, role, expiry, use limit and count, guest flag.
+  - Built in supabase/migrations/20261217000100_remote_access.sql; joining goes through the `remote_redeem_invite` function, and the signaling channel is authorized by policies on `realtime.messages`. See [supabase/README.md](../supabase/README.md).
 - **Invites:** links and QR codes, with an expiry, a use limit and a guest flag. A guest invite grants a time-limited membership that ends by itself.
 - **Online status:** from Realtime presence in internet mode, and from the live connection on a LAN.
 - **Removal:** removing a member closes their connection at once and blocks reconnects.

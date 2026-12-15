@@ -9,7 +9,7 @@ import { builtinRoles, hasPermission, type BuiltinRoleId, type Role } from './pe
 import { decodePairOffer, type PairOffer } from './pairing';
 import { acceptOffer, type PeerOptions } from './peer';
 import type { Topic } from './protocol';
-import { encodeSignal } from './signaling';
+import { encodeSignal, type SignalingAdapter } from './signaling';
 import { downsampleSpectrum, encodeSpectrum, spectrumBins } from './spectrum';
 
 export interface HostServiceOptions {
@@ -137,6 +137,38 @@ export class HostService {
     this.#changed();
     void link.then((open) => this.attach(open, review.clientKey), () => undefined);
     return encodeSignal(answer);
+  }
+
+  /**
+   * Answers offers that arrive through a signaling adapter (internet mode). The adapter checked that the offer was signed by the
+   * device key it names; `lookup` says whether that key is a member of this server right now and with which role (the account
+   * directory). The device is then in the local member store, and the connection still has to pass the signed handshake in
+   * `attach`. Returns a function that stops listening.
+   */
+  serveSignaling(
+    adapter: SignalingAdapter,
+    lookup: (clientKey: string) => Promise<{ role: BuiltinRoleId } | undefined>,
+  ): () => void {
+    return adapter.listen(async (offer, from) => {
+      const reject = (reason: string): never => {
+        this.#log({ type: 'pair_rejected', ...(from ? { clientKey: from.clientKey } : {}), reason });
+        throw new Error(reason);
+      };
+      if (!this.#enabled) return reject('Sharing is off.');
+      if (!from) return reject('The offer is not signed by a device.');
+      const entry = await lookup(from.clientKey).catch(() => undefined);
+      if (!entry || !Object.hasOwn(builtinRoles, entry.role)) return reject('This device is not a member of the server.');
+      const before = await this.members.get(from.clientKey);
+      const member = await this.members.put({ clientKey: from.clientKey, name: from.name, role: entry.role });
+      if (!before || before.role !== entry.role) {
+        this.#log({ type: before ? 'role_changed' : 'member_added', clientKey: member.clientKey, name: member.name, detail: builtinRoles[entry.role].name });
+      }
+      for (const live of this.#connections) if (live.info.clientKey === member.clientKey) live.connection.updateRole(builtinRoles[entry.role]);
+      this.#changed();
+      const { answer, link } = await acceptOffer(offer, this.#options.peer);
+      void link.then((open) => this.attach(open, from.clientKey), () => undefined);
+      return answer;
+    });
   }
 
   decline(review: PairReview) {

@@ -102,7 +102,7 @@ Account tokens are never part of the protocol.
 `SignalingAdapter` has `offer()` for the client and `listen()` for the host. `ManualSignaling` needs no network: connection
 codes are `dsdweb1.` followed by deflated JSON as base64url (at most 16 KiB, decompression capped). The client shows the offer code
 (text or QR code), the host's `accept(code)` returns the answer code to show back. ICE gathering is complete before the code is
-made, so no further messages are needed. A Supabase Realtime adapter will implement the same interface.
+made, so no further messages are needed. The Supabase Realtime adapter (internet mode) implements the same interface; see below.
 
 ## WebRTC
 
@@ -130,3 +130,9 @@ closes everything. Spectrum goes only to roles with `live.spectrum`, at most 10 
 `vitest run packages/remote` covers the protocol, filter, identity and session behavior (tampering, replay, wrong keys).
 `tests/e2e/remote.spec.ts` connects two browser contexts through the manual codes and checks that a Listener gets call frames
 but no control, and that the host refuses denied commands.
+
+## Internet signaling
+
+`RealtimeSignaling` (`realtime-signaling.ts`) implements `SignalingAdapter` over a Supabase Realtime **private** channel `remote:<server id>`. The client sends its signed pairing offer (the same `dsdweb-pair1.` text, bound to the pinned host key) as an `offer` broadcast and waits for an `answer` addressed to its device key. Only those two events are used, and they carry session descriptions with their ICE candidates: no radio data. Presence (`kind`, `name`, key) gives the host's online status and the online members; entries that do not match the schema are ignored.
+
+Nothing here trusts the channel. The host ignores offers that are malformed, repeated, for another host or altered; `HostService.serveSignaling` answers only a device that the account directory lists as a member, adds it to its local store with the directory's role, and the signed handshake in `attach` still has to pass. The client takes only the answer for its own request, and the handshake checks the host key pinned from the invite, so a signaling server cannot stand in for the host.

@@ -21,9 +21,12 @@ const descriptionSchema = z.strictObject({ type: z.enum(['offer', 'answer']), sd
 export interface SignalingAdapter {
   /** Client side: delivers an offer to the host and resolves with its answer. */
   offer(offer: SignalDescription): Promise<SignalDescription>;
-  /** Host side: handles incoming offers until the returned function is called. */
-  listen(handler: (offer: SignalDescription) => Promise<SignalDescription>): () => void;
+  /** Host side: handles incoming offers until the returned function is called. `from` is set by adapters whose offers are signed by a device key. */
+  listen(handler: (offer: SignalDescription, from?: SignalSender) => Promise<SignalDescription>): () => void;
 }
+
+/** The device that signed an offer, as far as the adapter could check (key and signature, not membership). */
+export interface SignalSender { clientKey: string; name: string }
 
 async function pipe(data: Uint8Array<ArrayBuffer>, stream: CompressionStream | DecompressionStream, limit: number) {
   const writer = stream.writable.getWriter();
