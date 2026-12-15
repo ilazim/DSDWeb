@@ -62,3 +62,15 @@ The sync schema is an explicit field allowlist, including nested channel entries
 Live RLS check (`packages/sync/src/rls.live.test.ts`) is skipped unless `SUPABASE_TEST_URL`, `SUPABASE_TEST_KEY`, `SUPABASE_TEST_EMAIL_A`, `SUPABASE_TEST_PASSWORD_A`, `SUPABASE_TEST_EMAIL_B` and `SUPABASE_TEST_PASSWORD_B` are set. Use a non-production project (or two dedicated confirmed users) with password sign-in enabled; the test writes and soft-deletes one `talkgroup_lists` row per user. It also covers server-assigned ordering, that neither user can purge or delete the other's data or account, and that anon cannot call `purge_sync_tombstones` or `delete_account`. A third confirmed user (`SUPABASE_TEST_EMAIL_C`, `SUPABASE_TEST_PASSWORD_C`) enables the deletion test; that user is destroyed by it.
 
 The unit suite applies the migration to embedded PostgreSQL (PGlite) with a stub for Supabase Auth's `auth.uid()`. Hosted Auth, redirects and PostgREST are not exercised by that test.
+
+## Remote access (internet mode)
+
+Migration `20261217000100_remote_access.sql` adds `remote_servers`, `remote_roles`, `remote_members` and `remote_invites` (all with row-level security, nothing granted to `anon`), the `remote_redeem_invite(invite_token, device_key)` and `remote_register_device(server, device_key)` functions, and two policies on `realtime.messages` for signaling. It uses plain SQL, RLS and RPC, with no Edge Functions.
+
+- **Servers:** the owner creates, renames and deletes them (at most 10 each). `owner_id` is the caller; the host key cannot be changed, because invites pin it. A member reads only the public row (name, host key).
+- **Roles:** seeded per server with the five built-in roles (a test compares them with `packages/remote/src/permissions.ts`); only the owner reads or edits them.
+- **Members:** a member reads only their own row, the owner reads all. Nobody inserts rows: joining goes through `remote_redeem_invite`. The owner changes `role_id`; deleting the row is the revocation (the owner, or the member leaving). Guest rows carry `expires_at` and stop counting after it.
+- **Invites:** only the SHA-256 of the token is stored. The owner creates (role, expiry up to 30 days, up to 100 uses, optional guest time), lists and deletes them; nobody edits `use_count`. `remote_redeem_invite` is `security definer`: it hashes the token, locks the row, checks expiry and use limit, and adds the caller. Unknown, expired and used-up invites fail alike; the owner cannot redeem their own invite; a device key is held by one member only.
+- **Realtime:** topic `remote:<server id>`. The two policies on `realtime.messages` (select and insert, `broadcast` and `presence` only) pass for the server's owner and for members whose membership is in force, and for no other topic. Turn off "Allow public access" in the project's Realtime settings so that only private channels work.
+
+The live RLS test covers these cases with the same two users, including joining the signaling channel. The migration is applied to the hosted project by the maintainer, not by a pull request.

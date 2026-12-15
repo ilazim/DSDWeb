@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { keyFingerprint } from '@dsdweb/remote';
+import { useEffect, useRef, useState } from 'react';
+import { InternetConnect } from './internet-connect';
+import { QrCode } from './qr-code';
+import { internetAvailable } from './remote-internet';
+import {
+  checkInvite, completeWithAnswer, createOffer, disconnect, forgetSavedReceiver, loadSavedReceiver, sendCommand, useRemote,
+  type SavedReceiver,
+} from './remote-client';
+import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
+
+const deviceKey = 'dsdweb.remote.device-name';
+const defaultName = () => { try { return localStorage.getItem(deviceKey) ?? 'Browser'; } catch { return 'Browser'; } };
+
+function Connect() {
+  const { phase, error, offerCode, invite } = useRemote();
+  const [text, setText] = useState('');
+  const [name, setName] = useState(defaultName);
+  const [answer, setAnswer] = useState('');
+  const [saved, setSaved] = useState<SavedReceiver | undefined>(loadSavedReceiver);
+  const [fingerprint, setFingerprint] = useState('');
+  const check = useRunner();
+  const hostKey = invite?.host ?? saved?.host;
+  useEffect(() => { setFingerprint(''); if (hostKey) void keyFingerprint(hostKey).then(setFingerprint); }, [hostKey]);
+  const begin = (source: Parameters<typeof createOffer>[0]) => {
+    try { localStorage.setItem(deviceKey, name); } catch { /* Storage may be disabled. */ }
+    return createOffer(source, name);
+  };
+
+  return <div className="page">
+    <div className="page-grid">
+      <section aria-labelledby="connect-title">
+        <Head title="Connect to a shared receiver" id="connect-title" />
+        {phase === 'closed' && <p className="alert" role="alert">{error || 'The connection ended.'}</p>}
+        {saved && phase !== 'offered' && <>
+          <Readout label="Saved receiver" items={[['Receiver', saved.label || 'Unnamed'], ['Key', fingerprint || '…']]} />
+          <div className="btns">
+            <button type="button" className="btn" onClick={() => void begin({ saved })}>Reconnect</button>
+            <button type="button" className="btn" onClick={() => { forgetSavedReceiver(); setSaved(undefined); }}>Forget</button>
+          </div>
+        </>}
+        {phase !== 'offered' && phase !== 'connecting' && <form onSubmit={(event) => {
+          event.preventDefault();
+          void check.run(async () => { await begin({ invite: await checkInvite(text) }); }, 'Offer created.');
+        }}>
+          <textarea className="code" aria-label="Invite" rows={4} value={text} spellCheck={false} placeholder="Paste the invite from the receiver's owner"
+            onChange={(event) => setText(event.target.value)} />
+          <Row label="Device name"><input type="text" aria-label="Device name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} /></Row>
+          <div className="btns single"><button className="btn go" type="submit" disabled={check.busy || !text.trim() || !name.trim()}>Create offer</button></div>
+        </form>}
+        <Outcome message="" error={check.error || (phase === 'idle' ? error : '')} />
+      </section>
+
+      {internetAvailable && <InternetConnect />}
+
+      <section aria-labelledby="offer-title">
+        <Head title="Offer and answer" id="offer-title" />
+        {(phase === 'offered' || phase === 'connecting') && invite && <Readout label="Receiver" items={[
+          ['Receiver', invite.label || 'Unnamed'], ['Key', fingerprint || '…'], ['Role', invite.role],
+        ]} />}
+        {phase === 'offered' || phase === 'connecting' ? <>
+          <p className="note">1. Give this offer code to the receiver's owner. 2. Paste the answer code they give back.</p>
+          <textarea className="code" aria-label="Offer code" readOnly rows={4} value={offerCode} onFocus={(event) => event.currentTarget.select()} />
+          <div className="btns single"><button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(offerCode)}>Copy offer</button></div>
+          <QrCode text={offerCode} label="Offer QR code" />
+          <textarea className="code" aria-label="Answer code" rows={4} value={answer} spellCheck={false} placeholder="Paste the answer code"
+            onChange={(event) => setAnswer(event.target.value)} />
+          <div className="btns">
+            <button type="button" className="btn go" disabled={phase === 'connecting' || !answer.trim()} onClick={() => void completeWithAnswer(answer)}>
+              {phase === 'connecting' ? 'Connecting…' : 'Connect'}</button>
+            <button type="button" className="btn" onClick={() => void disconnect()}>Cancel</button>
+          </div>
+          <Outcome message="" error={phase === 'offered' ? error : ''} />
+        </> : <p className="empty-row">No offer yet.</p>}
+      </section>
+    </div>
+  </div>;
+}
+
+const hex = (value: number, width = 1) => `0x${value.toString(16).toUpperCase().padStart(width, '0')}`;
+
+function SpectrumLine() {
+  const spectrum = useRemote((state) => state.live.spectrum);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const context = canvas.current?.getContext('2d');
+    if (!context || !spectrum) return;
+    const { width, height } = context.canvas;
+    const style = getComputedStyle(context.canvas);
+    context.clearRect(0, 0, width, height);
+    context.strokeStyle = style.getPropertyValue('--accent') || '#4ee6a6';
+    context.beginPath();
+    spectrum.forEach((db, index) => {
+      const x = (index / (spectrum.length - 1)) * width;
+      const y = height - Math.max(0, Math.min(1, (db + 100) / 130)) * height;
+      if (index) context.lineTo(x, y); else context.moveTo(x, y);
+    });
+    context.stroke();
+  }, [spectrum]);
+  return <canvas ref={canvas} className="spectrum" role="img" aria-label="Spectrum" width={512} height={96} />;
+}
+
+function Controls({ permissions }: { permissions: readonly string[] }) {
+  const [frequency, setFrequency] = useState('');
+  const { busy, message, error, run } = useRunner();
+  const tune = permissions.includes('control.tune');
+  const trunking = permissions.includes('control.trunking');
+  if (!tune && !trunking) return null;
+  return <section aria-labelledby="remote-controls-title">
+    <Head title="Controls" id="remote-controls-title" />
+    {tune && <form onSubmit={(event) => {
+      event.preventDefault();
+      const hz = Math.round(Number(frequency) * 1e6);
+      void run(async () => { await sendCommand('rtl_set_freq', { value: hz }); }, 'Tune sent.');
+    }}>
+      <Row label="Frequency"><input type="text" inputMode="decimal" aria-label="Frequency (MHz)" value={frequency} placeholder="MHz"
+        onChange={(event) => setFrequency(event.target.value)} /></Row>
+      <div className="btns single"><button className="btn" type="submit" disabled={busy || !Number(frequency)}>Tune</button></div>
+    </form>}
+    {trunking && <div className="btns">
+      <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => { await sendCommand('trunk_set', { value: 1 }); }, 'Trunking on.')}>Enable trunking</button>
+      <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => { await sendCommand('trunk_set', { value: 0 }); }, 'Trunking off.')}>Disable trunking</button>
+    </div>}
+    <Outcome message={message} error={error} />
+  </section>;
+}
+
+function View() {
+  const { role, safetyNumber, live } = useRemote();
+  const permissions = role?.permissions ?? [];
+  const seeLive = permissions.includes('live.view');
+  const system = live.system;
+  const identity = system?.identity as Record<string, number | string | null | undefined> | undefined;
+  const frequency = (system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz) as number | undefined;
+  const part = (key: string, value: string | undefined): [string, string][] => value ? [[key, value]] : [];
+  const ids: [string, string][] = [
+    ...part('Protocol', system?.protocol as string | undefined),
+    ...part('NAC', typeof identity?.nac === 'number' ? hex(identity.nac, 3) : undefined),
+    ...part('WACN', typeof identity?.wacn === 'number' ? identity.wacn.toString(16).toUpperCase() : undefined),
+    ...part('System ID', typeof identity?.sysid === 'number' ? hex(identity.sysid) : undefined),
+    ...part('RFSS', typeof identity?.rfss === 'number' ? String(identity.rfss) : undefined),
+    ...part('Site', typeof identity?.site === 'number' ? String(identity.site) : undefined),
+  ];
+  return <div className="page">
+    <div className="page-grid">
+      <section aria-labelledby="remote-system-title">
+        <Head title="Remote receiver" id="remote-system-title">
+          <span className="muted">{role?.name}</span>
+          <button type="button" className="btn small" onClick={() => void disconnect()}>Disconnect</button>
+        </Head>
+        <Readout label="Connection" items={[['Role', role?.name ?? '—'], ['Safety number', safetyNumber]]} />
+        {seeLive ? <>
+          <div className="freq" aria-label="Frequency">{frequency ? mhz(frequency, 6) : '———.———'}</div>
+          <Readout label="System" items={ids.length ? ids : [['System', 'Waiting for data']]} />
+        </> : <p className="empty-row">This role has no live view.</p>}
+        {permissions.includes('live.spectrum') && <SpectrumLine />}
+        <Controls permissions={permissions} />
+      </section>
+      <section aria-labelledby="remote-calls-title">
+        <Head title="Calls" id="remote-calls-title" />
+        {live.calls.length ? <table className="grid" aria-label="Calls">
+          <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>
+          <tbody>{live.calls.map((call) => <tr key={String(call.slot)} aria-label={`Slot ${Number(call.slot) + 1} call`} data-live={call.state === 2}>
+            <td>{String(Number(call.slot) + 1).padStart(2, '0')}</td><td>{call.protocol_label || '—'}</td>
+            <td>{call.tg_id ? `TG ${call.tg_id}` : call.tg_text || '—'}</td><td>{call.src_id || call.src_text || '—'}</td>
+            <td className="wrap">{call.src_label || '—'}</td><td className={call.state === 2 ? 'ok' : 'muted'}>{call.state === 2 ? 'Receiving' : 'Last heard'}</td>
+          </tr>)}</tbody>
+        </table> : <p className="empty-row">No calls yet.</p>}
+        <Head title="Events" id="remote-events-title">{live.events.length}</Head>
+        {live.events.length ? <table className="grid" aria-label="Events">
+          <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
+          <tbody>{live.events.slice(0, 50).map((row) => <tr key={`${row.ring}:${row.slot}:${row.push}`}>
+            <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
+            <td className="wrap">{row.event || 'Decoder event'}</td>
+            <td className="wrap muted">{[row.src_str || (row.source_id ? `Source ${row.source_id}` : ''), row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.text].filter(Boolean).join(' · ') || '—'}</td>
+          </tr>)}</tbody>
+        </table> : <p className="empty-row">{seeLive ? 'No events yet.' : 'This role has no events.'}</p>}
+      </section>
+    </div>
+  </div>;
+}
+
+export function RemotePage() {
+  const phase = useRemote((state) => state.phase);
+  return phase === 'connected' ? <View /> : <Connect />;
+}

@@ -80,7 +80,8 @@ Each role also has two settings:
   - `remote_servers`: owner, name, host public key.
   - `remote_roles`.
   - `remote_members`: user, role, device public keys.
-  - `remote_invites`: hashed token, role, expiry, use count.
+  - `remote_invites`: hashed token, role, expiry, use limit and count, guest flag.
+  - Built in supabase/migrations/20261217000100_remote_access.sql; joining goes through the `remote_redeem_invite` function, and the signaling channel is authorized by policies on `realtime.messages`. See [supabase/README.md](../supabase/README.md).
 - **Invites:** links and QR codes, with an expiry, a use limit and a guest flag. A guest invite grants a time-limited membership that ends by itself.
 - **Online status:** from Realtime presence in internet mode, and from the live connection on a LAN.
 - **Removal:** removing a member closes their connection at once and blocks reconnects.
@@ -174,6 +175,10 @@ preview build, separate from the production site, and all live remote access tes
 
 Testing order: first on a LAN; then from a host with a public IP address, which needs no relay. The relay follows when
 remote access is released publicly.
+
+**Basic functionality** is everything in this plan except the relay. It is built and tested in the web app on the
+preview site first: Phases 8, 9, 10 and 12. The Android app (Phase 11) starts once that works. The headless host
+(Phase 13) and the native Android app (Phase 14) follow.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |

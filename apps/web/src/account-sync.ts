@@ -58,4 +58,6 @@ export const accountOps: AccountOps = {
 const client = createSyncClient({
   VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
 });
+/** Undefined without a Supabase configuration, which is also what hides accounts and internet mode. */
+export const syncClient = client;
 export const defaultAdapter = client && createSupabaseAccount(client, `${location.origin}${location.pathname}`);

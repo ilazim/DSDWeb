@@ -103,7 +103,7 @@ Account tokens are never part of the protocol.
 `SignalingAdapter` has `offer()` for the client and `listen()` for the host. `ManualSignaling` needs no network: connection
 codes are `dsdweb1.` followed by deflated JSON as base64url (at most 16 KiB, decompression capped). The client shows the offer code
 (text or QR code), the host's `accept(code)` returns the answer code to show back. ICE gathering is complete before the code is
-made, so no further messages are needed. A Supabase Realtime adapter will implement the same interface.
+made, so no further messages are needed. The Supabase Realtime adapter (internet mode) implements the same interface; see below.
 
 ## WebRTC
 
@@ -138,8 +138,28 @@ Gating (`audio/gate.ts`, applied in `ClientMix`, which only the host runs; the c
 The `audible` message tells the client which calls are in the audio it hears now. The host sends it when the matching audio leaves
 (after the delay), and `HostConnection.publishAudible` refuses calls the role may not hear.
 
+## Host service and pairing (LAN mode)
+
+| File | Purpose |
+| --- | --- |
+| `invite.ts` | `dsdweb-invite1.` text: host key, role, name, id, expiry, signed by the host key. Edits are rejected; the signature detects damage, it does not prove who handed the invite over, so hand it over in person or by QR |
+| `pairing.ts` | `dsdweb-pair1.` offer code: WebRTC offer plus device key, name and invite id, signed by the device key and bound to one host key |
+| `host-db.ts`, `members.ts`, `audit.ts` | IndexedDB stores for members, invites (one use, expiry) and the audit log (capped at 2000 rows) |
+| `host-service.ts` | `HostService`: review and approve pairings, attach links, publish telemetry and spectrum, remove or disconnect members |
+| `spectrum.ts` | 256-bin peak downsampling and one-byte-per-bin encoding |
+
+What is checked where: the host reads a device's role from the member store when the device proves its key (`authorize`), and only the
+key that was approved for that link is let in. Removing a member closes its connections first and then deletes the record. Sharing off
+closes everything. Spectrum goes only to roles with `live.spectrum`, at most 10 frames a second.
+
 ## Tests
 
 `vitest run packages/remote` covers the protocol, filter, identity and session behavior (tampering, replay, wrong keys).
 `tests/e2e/remote.spec.ts` connects two browser contexts through the manual codes and checks that a Listener gets call frames
 but no control, and that the host refuses denied commands.
+
+## Internet signaling
+
+`RealtimeSignaling` (`realtime-signaling.ts`) implements `SignalingAdapter` over a Supabase Realtime **private** channel `remote:<server id>`. The client sends its signed pairing offer (the same `dsdweb-pair1.` text, bound to the pinned host key) as an `offer` broadcast and waits for an `answer` addressed to its device key. Only those two events are used, and they carry session descriptions with their ICE candidates: no radio data. Presence (`kind`, `name`, key) gives the host's online status and the online members; entries that do not match the schema are ignored.
+
+Nothing here trusts the channel. The host ignores offers that are malformed, repeated, for another host or altered; `HostService.serveSignaling` answers only a device that the account directory lists as a member, adds it to its local store with the directory's role, and the signed handshake in `attach` still has to pass. The client takes only the answer for its own request, and the handshake checks the host key pinned from the invite, so a signaling server cannot stand in for the host.
