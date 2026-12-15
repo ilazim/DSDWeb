@@ -4,7 +4,7 @@ name: Build and test
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, remote-access]
 
 permissions:
   contents: read
@@ -138,7 +138,7 @@ jobs:
         run: pnpm test:e2e 2>&1 | tee build/test-results/playwright.log
       # Account sign-in ships only when the repository variable DSDWEB_ACCOUNTS is "on".
       - name: Build the site for deploy
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push'
         env:
           DSDWEB_ACCOUNTS: ${{ vars.DSDWEB_ACCOUNTS }}
         run: |
@@ -150,7 +150,7 @@ jobs:
             exit 1
           fi
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push'
         with:
           name: site
           path: apps/web/dist
@@ -168,15 +168,19 @@ jobs:
             test-results/
           if-no-files-found: ignore
 
+  # main deploys the production site; remote-access deploys a separate preview Worker at
+  # dsdweb-preview.<account>.workers.dev, which never touches production.
   deploy:
     needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      ${{ github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/remote-access') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
     concurrency:
-      group: deploy-production
+      group: deploy-${{ github.ref_name }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -194,12 +198,13 @@ jobs:
         env:
           TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER: ${{ github.ref == 'refs/heads/main' && 'dsdweb' || 'dsdweb-preview' }}
         # Secrets pasted into the GitHub form can carry a trailing newline or spaces; wrangler rejects them.
         run: |
           CLOUDFLARE_API_TOKEN=$(printf '%s' "$TOKEN" | tr -d '[:space:]')
           CLOUDFLARE_ACCOUNT_ID=$(printf '%s' "$ACCOUNT" | tr -d '[:space:]')
           export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
-          npx --yes wrangler@4.173.1 deploy
+          npx --yes wrangler@4.173.1 deploy --name "$WORKER"
 
   report:
     needs: verify

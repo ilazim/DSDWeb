@@ -88,6 +88,9 @@ Each role also has two settings:
 
 ## Relay (TURN on a dedicated VM)
 
+**Deferred.** The relay is built when remote access is released publicly. Until then remote access is tested on a LAN
+and then from a host with a public IP address, which needs no relay.
+
 - A coturn server on a Linux VM, separate from the web hosting. The relay forwards only encrypted WebRTC traffic and can't read it.
 - **Access is limited to an allow-list of accounts while the relay is tested.** Short-lived TURN credentials are issued only to those accounts. Everyone else gets direct and LAN connections only.
 - The credential service signs TURN usernames with a shared secret (the TURN REST API scheme). It runs on the same VM, so the web hosting stays static.
@@ -166,14 +169,19 @@ Each role also has two settings:
 
 ## Milestones
 
-Phase 7 (long hardware runs and hardening) stays first.
+Phase 7 (hardening) comes first. Remote access is developed on the `remote-access` branch. Each push to it deploys a
+preview build, separate from the production site, and all live remote access tests run on that preview.
+
+Testing order: first on a LAN; then from a host with a public IP address, which needs no relay. The relay follows when
+remote access is released publicly.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
-| 8. Host and protocol | Identity keys, signaling adapters (Supabase and LAN QR), WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet: a client receives live data and audio from a real dongle; denied streams and commands are refused by the host |
-| 9. Membership, roles and relay | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation; TURN VM with credentials for allow-listed accounts | A removed member is cut off immediately; each built-in role sees exactly its permissions; an allow-listed account connects through the relay from a mobile network |
+| 8. Host and protocol | Identity keys, signaling adapters (Supabase and LAN QR), WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client receives live data and audio from a real dongle; denied streams and commands are refused by the host |
+| 9. Membership and roles | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation | A removed member is cut off immediately; each built-in role sees exactly its permissions |
 | 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
 | 11. Android app (Capacitor) | Background audio, persistent activity notification (toggle), notification controls, alerts, reconnect, LAN QR pairing, signed APK packaging (sideload) | The app stays connected with the screen off for 30 minutes, and the notification follows the active call |
 | 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
-| 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet through the relay |
+| 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet |
 | 14. Native Android (Kotlin) | Native rewrite with the same protocol: media session, widgets, Android Auto | Matches the Capacitor app's tests; the Capacitor app is retired |
+| Relay, at public release | TURN VM with credentials for allow-listed accounts (see [Relay](#relay-turn-on-a-dedicated-vm)) | An allow-listed account connects through the relay from a mobile network |
