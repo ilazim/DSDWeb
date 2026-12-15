@@ -39,7 +39,7 @@ export const syncDataSchemas = {
   channel_maps: z.object({ name, entries: z.array(channelEntrySchema) }),
   talkgroup_lists: z.object({ name }),
   talkgroup_rows: talkgroupEntrySchema.extend({ list_id: z.uuid(), position: integer(0, 2147483647) }),
-  settings: z.object({ theme: z.enum(['system', 'light', 'dark', 'amber', 'red']), volume: z.number().min(0).max(1),
+  settings: z.object({ theme: z.enum(['system', 'light', 'dark', 'amber', 'red', 'oled', 'oled-red']), volume: z.number().min(0).max(1),
     muted: z.boolean(), polarity_inverted: z.boolean() }),
 } as const;
 

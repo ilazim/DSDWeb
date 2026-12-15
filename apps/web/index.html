@@ -6,10 +6,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>DSDWeb</title>
     <link rel="icon" href="data:," />
+    <link rel="preload" href="/fonts/cascadia-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
     <script>
       try {
         const saved = localStorage.getItem('dsdweb.theme');
-        const named = ['dark', 'light', 'amber', 'red'].includes(saved) ? saved : null;
+        const named = ['dark', 'light', 'amber', 'red', 'oled', 'oled-red'].includes(saved) ? saved : null;
         document.documentElement.dataset.theme = named ?? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
       } catch { document.documentElement.dataset.theme = 'dark'; }
     </script>

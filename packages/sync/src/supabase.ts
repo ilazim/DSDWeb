@@ -9,6 +9,18 @@ export function createSyncClient(env: { VITE_SUPABASE_URL?: string; VITE_SUPABAS
   return url && key ? createClient(url, key) : undefined;
 }
 
+/** Turn a refused or rate-limited sign-in mail request into a message the user can act on. */
+export function describeMailError(error: { message?: string; status?: number; code?: string }): string {
+  const text = `${error.code ?? ''} ${error.message ?? ''}`.toLowerCase();
+  if (error.status === 429 || /rate.?limit|too many|over_email_send_rate_limit|security purposes/.test(text)) {
+    return 'Too many sign-in emails were requested. Wait a few minutes before trying again.';
+  }
+  if (/not authorized|not allowed|email_address_not_authorized|invalid.*email|sending.*(disabled|failed)|smtp|error sending/.test(text)) {
+    return 'The sign-in email could not be sent. This service may only email approved addresses until it has its own mail server. Try again later or contact the operator.';
+  }
+  return error.message || 'The sign-in email could not be sent.';
+}
+
 export function createSupabaseAccount(client: SupabaseClient, redirectTo?: string): AccountAdapter {
   const toSession = (session: Session | null | undefined) =>
     session?.user ? { userId: session.user.id, email: session.user.email ?? '' } : undefined;
@@ -20,7 +32,7 @@ export function createSupabaseAccount(client: SupabaseClient, redirectTo?: strin
     },
     async sendLink(email) {
       const { error } = await client.auth.signInWithOtp({ email, options: { emailRedirectTo: redirectTo } });
-      if (error) throw error;
+      if (error) throw new Error(describeMailError(error), { cause: error });
     },
     async verifyCode(email, token) {
       const { error } = await client.auth.verifyOtp({ email, token, type: 'email' });
@@ -29,6 +41,11 @@ export function createSupabaseAccount(client: SupabaseClient, redirectTo?: strin
     async signOut() {
       const { error } = await client.auth.signOut({ scope: 'local' });
       if (error) throw error;
+    },
+    async deleteAccount() {
+      const { error } = await client.rpc('delete_account');
+      if (error) throw error;
+      await client.auth.signOut({ scope: 'local' }).catch(() => {});
     },
     remote: (userId) => createSupabaseRemote(client, userId),
   };
@@ -53,12 +70,17 @@ export function createSupabaseRemote(client: SupabaseClient, userId: string): Sy
         }
       }
     },
-    async push<T extends SyncTable>(table: T, row: SyncRow<T>) {
+    async push<T extends SyncTable>(table: T, row: SyncRow<T>, base: string | null) {
       const { data, error } = await client.rpc('apply_sync_row', {
-        sync_owner: ownerId, sync_table: table, sync_row: parseSyncRow(table, row),
+        sync_owner: ownerId, sync_table: table, sync_row: parseSyncRow(table, row), sync_base: base,
       });
       if (error) throw error;
-      return parseSyncRow(table, data);
+      return data === null ? null : parseSyncRow(table, data);
+    },
+    async purge() {
+      const { data, error } = await client.rpc('purge_sync_tombstones');
+      if (error) throw error;
+      return typeof data === 'number' ? data : 0;
     },
   };
 }
