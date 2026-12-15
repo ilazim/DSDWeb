@@ -20,6 +20,8 @@ export interface HostServiceOptions {
   /** The latest frame of each topic, sent to a client when it joins. Filtered per role like every other frame. */
   snapshot?(): [Topic, unknown][];
   peer?: PeerOptions;
+  /** A `HostAudio`: every connection is attached to it, so each client gets the audio its role allows. */
+  audio?: { attach(connection: HostConnection): () => void };
   maxClients?: number;
   /** The shortest time between spectrum frames, in ms (default 100, i.e. 10 fps). */
   spectrumIntervalMs?: number;
@@ -200,6 +202,7 @@ export class HostService {
     });
     entry.connection = connection;
     this.#connections.add(entry);
+    this.#options.audio?.attach(connection);
     connection.onReady(() => {
       entry.info.role = connection.role ?? entry.info.role;
       entry.info.since = this.#now();

@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { describe, expect, test } from 'vitest';
+import { builtinRoles, type Role } from '../permissions';
+import { CallTracker, clampDelayMs, compileGate, DelayLine, type CallInfo } from './gate';
+import { ClientMix } from './mix';
+import { Resampler } from './resample';
+import { frameSamples, type TrackSink } from './sink';
+
+const call = (tg: number, extra: Partial<CallInfo> = {}): CallInfo => ({ slot: 0, tg_id: tg, enc: false, ...extra });
+const role = (extra: Partial<Role> & Pick<Role, 'permissions'>): Role => ({ name: 'Test', ...extra });
+const listen = ['audio.listen'] as const;
+
+describe('gating rules', () => {
+  test('no audio.listen means nothing passes, whatever else the role has', () => {
+    for (const r of [builtinRoles.monitor, role({ permissions: ['audio.talkgroups', 'audio.decrypted'], talkgroups: [1] }), undefined]) {
+      expect(compileGate(r)([call(1)]).pass).toBe(false);
+    }
+  });
+
+  test('a listener without a limit hears every talkgroup', () => {
+    const gate = compileGate(builtinRoles.listener);
+    expect(gate([call(1)]).pass).toBe(true);
+    expect(gate([call(0xffffff)]).pass).toBe(true);
+  });
+
+  test('audio.talkgroups passes only the listed talkgroups, and nothing without a list', () => {
+    const limited = compileGate(role({ permissions: [...listen, 'audio.talkgroups'], talkgroups: [100, 200] }));
+    expect(limited([call(100)]).pass).toBe(true);
+    expect(limited([call(200)]).pass).toBe(true);
+    expect(limited([call(300)]).pass).toBe(false);
+    expect(compileGate(role({ permissions: [...listen, 'audio.talkgroups'] }))([call(100)]).pass).toBe(false);
+    expect(compileGate(builtinRoles.feed)([call(100)]).pass).toBe(false);
+  });
+
+  test('one disallowed call in the block silences it, because DMR slots share the channels', () => {
+    const gate = compileGate(role({ permissions: [...listen, 'audio.talkgroups'], talkgroups: [100] }));
+    expect(gate([call(100, { slot: 0 }), call(100, { slot: 1 })]).pass).toBe(true);
+    expect(gate([call(100, { slot: 0 }), call(300, { slot: 1 })]).pass).toBe(false);
+  });
+
+  test('encrypted calls pass only with audio.decrypted', () => {
+    expect(compileGate(builtinRoles.listener)([call(1, { enc: true })]).pass).toBe(false);
+    expect(compileGate(builtinRoles.owner)([call(1, { enc: true })]).pass).toBe(false);
+    expect(compileGate(role({ permissions: [...listen, 'audio.decrypted'] }))([call(1, { enc: true })]).pass).toBe(true);
+    // audio.decrypted does not widen a talkgroup limit.
+    expect(compileGate(role({ permissions: [...listen, 'audio.talkgroups', 'audio.decrypted'], talkgroups: [2] }))([call(1, { enc: true })]).pass).toBe(false);
+  });
+
+  test('muted talkgroups are silent even inside the limit', () => {
+    const gate = compileGate(role({ permissions: [...listen], mutedTalkgroups: [5] }));
+    expect(gate([call(5)]).pass).toBe(false);
+    expect(gate([call(6)]).pass).toBe(true);
+  });
+
+  test('audio with no known call is not passed', () => {
+    expect(compileGate(builtinRoles.listener)([]).pass).toBe(false);
+  });
+
+  test('the delay is clamped to 0 to 120 s and bad values mean none', () => {
+    expect(clampDelayMs(undefined)).toBe(0);
+    expect(clampDelayMs(-5)).toBe(0);
+    expect(clampDelayMs(Number.NaN)).toBe(0);
+    expect(clampDelayMs(30)).toBe(30_000);
+    expect(clampDelayMs(3600)).toBe(120_000);
+  });
+});
+
+describe('call tracker', () => {
+  const frame = (...slots: Record<string, unknown>[]) => ({ type: 'call', slots });
+  test('follows the active call per slot and holds an ended one briefly for trailing audio', () => {
+    const tracker = new CallTracker(500);
+    tracker.update(frame({ slot: 0, state: 2, tg_id: 7, enc: false, tg_text: 'Dispatch' }), 0);
+    expect(tracker.current(10)).toEqual([{ slot: 0, tg_id: 7, enc: false, tg_text: 'Dispatch' }]);
+    tracker.update(frame({ slot: 0, state: 3, tg_id: 7 }), 100);
+    expect(tracker.current(300)).toHaveLength(1);
+    expect(tracker.current(700)).toEqual([]);
+  });
+
+  test('takes encryption from the decoder and ignores malformed slots', () => {
+    const tracker = new CallTracker();
+    tracker.update(frame({ slot: 0, state: 2, tg_id: 1, enc: true }, { slot: 99, state: 2, tg_id: 2 }, { slot: 1, state: 2, tg_id: -1 }, null as never), 0);
+    expect(tracker.current(0)).toEqual([{ slot: 0, tg_id: 1, enc: true }]);
+  });
+
+  test('an idle slot never labels audio', () => {
+    const tracker = new CallTracker();
+    tracker.update(frame({ slot: 0, state: 1, tg_id: 9 }), 0);
+    expect(tracker.current(0)).toEqual([]);
+  });
+});
+
+describe('delay line bounds', () => {
+  test('releases nothing before the delay and everything after', () => {
+    const line = new DelayLine<number>(1000);
+    line.push(1, 0, 20);
+    line.push(2, 20, 20);
+    expect(line.release(999)).toEqual([]);
+    expect(line.release(1000)).toEqual([1]);
+    expect(line.release(1020)).toEqual([2]);
+    expect(line.size).toBe(0);
+  });
+
+  test('queued audio never exceeds the delay plus the slack, oldest dropped first', () => {
+    const line = new DelayLine<number>(1000, { slackMs: 100 });
+    for (let i = 0; i < 1000; i++) line.push(i, i * 20, 20);
+    expect(line.queuedMs).toBeLessThanOrEqual(1100);
+    expect(line.size).toBeLessThanOrEqual(55);
+    expect(line.overflowed).toBe(1000 - line.size);
+    expect(line.release(1000 * 20 + 1000).at(-1)).toBe(999);
+  });
+
+  test('120 s of audio stays bounded and the item count is capped', () => {
+    const line = new DelayLine<number>(120_000, { slackMs: 0, maxItems: 100 });
+    for (let i = 0; i < 10_000; i++) line.push(i, i * 20, 20);
+    expect(line.size).toBe(100);
+  });
+
+  test('a delay beyond the maximum is clamped', () => {
+    expect(new DelayLine(10 * 3600_000).delayMs).toBe(120_000);
+    expect(new DelayLine(-1).delayMs).toBe(0);
+  });
+
+  test('shortening the delay skips frames that are far overdue instead of flooding', () => {
+    const line = new DelayLine<number>(60_000, { maxLateMs: 1000 });
+    for (let i = 0; i < 100; i++) line.push(i, i * 20, 20);
+    line.setDelay(0);
+    expect(line.release(60_000)).toEqual([]);
+    expect(line.skipped).toBe(100);
+  });
+});
+
+const fakeSink = () => {
+  const writes: { frame: Float32Array; at: number }[] = [];
+  const sink: TrackSink = { track: {} as MediaStreamTrack, write: (frame, at) => { writes.push({ frame, at }); return true; }, close: () => undefined };
+  return { sink, writes };
+};
+const tone = () => Float32Array.from({ length: frameSamples }, () => 0.5);
+const peak = (frame: Float32Array) => frame.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
+
+function mixFor(r: Role) {
+  const { sink, writes } = fakeSink();
+  const tracks: (MediaStreamTrack | undefined)[] = [];
+  const audible: { delayMs: number; tgs: number[] }[] = [];
+  const mix = new ClientMix({
+    createSink: () => sink, onTrack: (track) => tracks.push(track),
+    onAudible: (delayMs, calls) => audible.push({ delayMs, tgs: calls.map((c) => c.tg_id) }),
+  });
+  mix.setRole(r);
+  return { mix, writes, tracks, audible };
+}
+
+describe('per-client mix', () => {
+  test('no track and no audio for a role without audio.listen', () => {
+    const { mix, tracks } = mixFor(builtinRoles.monitor);
+    expect(tracks).toEqual([]);
+    mix.offer(tone(), [call(1)], 0);
+    mix.tick(100);
+    expect(mix.hasTrack).toBe(false);
+  });
+
+  test('passes an allowed call and writes silence for a disallowed one, keeping the stream continuous', () => {
+    const { mix, writes } = mixFor(role({ permissions: [...listen, 'audio.talkgroups'], talkgroups: [100] }));
+    mix.tick(0);
+    mix.offer(tone(), [call(100)], 0);
+    mix.offer(tone(), [call(999)], 0);
+    mix.tick(60);
+    const loud = writes.filter(({ frame }) => peak(frame) > 0);
+    expect(loud).toHaveLength(1);
+    expect(mix.stats.gated).toBe(1);
+    expect(writes.length).toBeGreaterThanOrEqual(3);
+  });
+
+  test('applies the listener delay and reports the audible call with it', () => {
+    const { mix, writes, audible } = mixFor(role({ permissions: [...listen], delaySeconds: 30 }));
+    mix.tick(0);
+    mix.offer(tone(), [call(42, { tg_text: 'Fire' })], 0);
+    mix.tick(29_000);
+    expect(writes.every(({ frame }) => peak(frame) === 0)).toBe(true);
+    expect(audible).toEqual([]);
+    mix.tick(30_100);
+    expect(writes.some(({ frame }) => peak(frame) > 0)).toBe(true);
+    expect(audible[0]).toEqual({ delayMs: 30_000, tgs: [42] });
+  });
+
+  test('a role change to a narrower limit also silences audio that is already queued', () => {
+    const { mix, writes } = mixFor(role({ permissions: [...listen], delaySeconds: 10 }));
+    mix.tick(0);
+    mix.offer(tone(), [call(100)], 0);
+    mix.setRole(role({ permissions: [...listen, 'audio.talkgroups'], talkgroups: [5], delaySeconds: 10 }));
+    mix.tick(10_100);
+    expect(writes.every(({ frame }) => peak(frame) === 0)).toBe(true);
+  });
+
+  test('losing audio.listen removes the track and drops the queue', () => {
+    const { mix, tracks } = mixFor(builtinRoles.listener);
+    mix.offer(tone(), [call(1)], 0);
+    mix.setRole(builtinRoles.monitor);
+    expect(tracks.at(-1)).toBeUndefined();
+    expect(mix.hasTrack).toBe(false);
+    expect(mix.queuedMs).toBe(0);
+  });
+
+  test('the audible call clears after silence', () => {
+    const { mix, audible } = mixFor(builtinRoles.listener);
+    mix.tick(0);
+    mix.offer(tone(), [call(7)], 0);
+    mix.tick(40);
+    mix.tick(2000);
+    expect(audible.map((entry) => entry.tgs)).toEqual([[7], []]);
+  });
+
+  test('a stalled clock does not write a burst of frames', () => {
+    const { mix, writes } = mixFor(builtinRoles.listener);
+    mix.tick(0);
+    writes.length = 0;
+    mix.tick(60_000);
+    expect(writes.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('resampler', () => {
+  const pcm = (...values: number[]) => new Uint8Array(Int16Array.from(values).buffer);
+  test('turns 8 kHz into six times as many 48 kHz samples without clipping', () => {
+    const out = new Resampler().process(pcm(0, 16384, 32767, -32768), 1);
+    expect(out).toHaveLength(24);
+    expect(out[11]).toBeCloseTo(0.5, 5);
+    expect(Math.max(...out)).toBeLessThanOrEqual(1);
+    expect(Math.min(...out)).toBeGreaterThanOrEqual(-1);
+  });
+
+  test('averages stereo to mono and carries the last sample across blocks', () => {
+    const resampler = new Resampler();
+    expect(resampler.process(pcm(1000, 3000), 2)[5]).toBeCloseTo(2000 / 32768, 6);
+    const next = resampler.process(pcm(4000, 4000), 2);
+    expect(next[0]).toBeGreaterThan(2000 / 32768);
+  });
+});

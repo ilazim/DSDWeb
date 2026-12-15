@@ -13,6 +13,7 @@ export {
   ManualSignaling, encodeSignal, decodeSignal, maxSignalText, deflateBytes, inflateBytes,
   type SignalDescription, type SignalingAdapter, type ManualClientIO,
 } from './signaling';
+export * from './audio';
 export {
   RealtimeSignaling, signalingTopic, type RealtimeChannelLike, type RealtimeClientLike, type RealtimeSignalingOptions, type PresenceEntry,
 } from './realtime-signaling';

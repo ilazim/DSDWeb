@@ -16,6 +16,7 @@ and in Node for tests.
 | `host.ts`, `client.ts` | `HostConnection` and `ClientConnection`: handshake, enforcement, requests |
 | `signaling.ts` | `SignalingAdapter` interface and the manual (QR / copy-paste) adapter |
 | `peer.ts`, `channel.ts` | `RTCPeerConnection` wrapper (`createClientOffer`, `acceptOffer`) and the `Channel`/`Link` abstraction |
+| `audio/` | Per-client audio mix, gating, delay line, Opus track negotiation, client playback |
 | `testing.ts` | In-memory link pair for tests |
 
 ## Message types
@@ -109,7 +110,33 @@ made, so no further messages are needed. The Supabase Realtime adapter (internet
 `createClientOffer()` opens a reliable ordered channel `live` (live data, control, history) and an unreliable `spectrum` channel.
 `acceptOffer(offer)` accepts only those two labels and closes others. Both return a `Link` for `HostConnection` and
 `ClientConnection`; `createPeer` can replace `RTCPeerConnection`, and `testing.ts` gives an in-memory pair for unit tests.
-Audio tracks are not part of this package yet.
+Audio tracks are added after the handshake (see Audio below), so the first offer carries only data channels.
+
+## Audio
+
+`src/audio/` mixes the decoder's PCM per client and sends it as an Opus WebRTC track. No UI.
+
+Host: `const audio = new HostAudio()`, then `const { onPcm } = bindEngineAudio(engine, audio)` and `engine.start({ ..., onPcm })`,
+then `audio.attach(connection)` for each `HostConnection` (it returns a detach function; closing the connection detaches too).
+Client: `new ClientAudio(connection)`, `resume()` from a gesture, `volume`, `muted`, `await stats()`, `onPlaying(...)`.
+
+Path: engine `onPcm` (8 kHz s16, mono or stereo) → one resample to 48 kHz mono float and 20 ms framing for everybody →
+per client: gate check, delay line, one `AudioData` write into a `MediaStreamTrackGenerator` track (an `AudioContext` destination
+where the generator does not exist) → the browser's Opus encoder (mono, DTX, 32 kb/s cap). The track is added by in-band
+renegotiation (`rtc` messages) once the role is known; a role without `audio.listen` never gets an audio m-line.
+
+Cost per extra client: one gate check and a shared reference per frame, a bounded queue, one 20 ms write and one Opus encoder
+(about 32 kb/s while speaking, near zero with DTX in silence). The samples are not copied per client.
+
+Gating (`audio/gate.ts`, applied in `ClientMix`, which only the host runs; the client cannot ask for more):
+- no `audio.listen`: no track, nothing queued;
+- `audio.talkgroups`: only listed talkgroups (no list means none), judged by the call the decoder reports per slot when the block arrives;
+- encrypted calls need `audio.decrypted`; `mutedTalkgroups` of the role are silent;
+- audio with no known call is not passed; one disallowed slot silences the whole block, since stereo output can repeat one slot on both channels;
+- the role's `delaySeconds` (0 to 120) is a bounded delay line: queued audio never exceeds the delay plus 2 s, at most 20 000 frames; the gate is checked again when a frame leaves, so a role change applies to queued audio.
+
+The `audible` message tells the client which calls are in the audio it hears now. The host sends it when the matching audio leaves
+(after the delay), and `HostConnection.publishAudible` refuses calls the role may not hear.
 
 ## Host service and pairing (LAN mode)
 
