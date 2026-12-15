@@ -217,11 +217,18 @@ describe.skipIf(!ready)('live remote access membership', () => {
   test('only the owner and members can join the signaling channel of a server', async () => {
     const join = (client: SupabaseClient, server: string) => new Promise<string>((resolve) => {
       const channel = client.channel(`remote:${server}`, { config: { private: true } });
-      const timer = setTimeout(() => { void client.removeChannel(channel); resolve('TIMED_OUT'); }, 8000);
+      let settled = false;
+      // Removing the channel reports CLOSED again, so settle once and remove it outside the callback.
+      const settle = (status: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        setTimeout(() => { void client.removeChannel(channel); }, 0);
+        resolve(status);
+      };
+      const timer = setTimeout(() => settle('TIMED_OUT'), 8000);
       channel.subscribe((status) => {
-        if (status === 'SUBSCRIBED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-          clearTimeout(timer); void client.removeChannel(channel); resolve(status);
-        }
+        if (status === 'SUBSCRIBED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') settle(status);
       });
     });
     expect(await join(a, serverA)).toBe('SUBSCRIBED');
