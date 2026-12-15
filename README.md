@@ -11,6 +11,10 @@ Linux, Android, Firefox and Safari come later.
 
 Planned: an instance with a radio can share it with other users. See the [Roadmap](#roadmap).
 
+> **This is the `remote-access` development branch.** Its preview build is at
+> <https://dsdweb-preview.lazim99.workers.dev>, and every push that passes the checks deploys there. The production
+> site follows `main`. See [Remote access progress](#remote-access-progress) for what this branch adds.
+
 ![The Monitor view after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-dark.png)
 
 | Light | Amber | Red |
@@ -43,6 +47,17 @@ recorded.
 Phase 0 feasibility results: [engine](spikes/engine/RESULTS.md), [codec2 and WAV](spikes/deps/RESULTS.md),
 [RTL-SDR over WebUSB](spikes/rtl/RESULTS.md), [performance](spikes/perf/RESULTS.md).
 
+## Remote access progress
+
+Design and milestones: [docs/remote-access.md](docs/remote-access.md). Testing runs on a LAN first, then from a host
+with a public IP address. The relay is deferred until remote access is released publicly.
+
+| Part | State |
+| --- | --- |
+| Core package [`packages/remote`](packages/remote/README.md) | Done: versioned messages with size limits; built-in roles; a host-side filter that sends only allow-listed fields, never key material for any role, and refuses unlisted commands; host and device identity keys (P-256, non-extractable) with the host key pinned from the invite and a signed handshake bound to the connection; a safety number; LAN pairing by copy-paste or QR text; a WebRTC wrapper. Tested headless and in two browsers |
+| Host in the app | Next: share panel, invites with QR codes, LAN pairing, live data and control from the running decoder |
+| Audio streams, web client mode, membership, Android app | Planned (Phases 8–11) |
+
 ## Roadmap
 
 | Next | Scope |
@@ -66,6 +81,7 @@ talkgroups and radio IDs heard, with clear, encrypted or mixed flags
 | `packages/inputs/` | WAV/PCM reader, microphone and RTL-SDR (WebUSB) inputs, capability checks |
 | `packages/shared/` | Engine API types, sync row schemas and dsd-neo CSV formats |
 | `packages/sync/` | Local IndexedDB store and Supabase sync adapter |
+| `packages/remote/` | Remote access protocol, host filter, identity keys, signaling and WebRTC sessions |
 | `supabase/` | Database migrations and account setup |
 | `bridge/` | Local network bridge (Go) for rtl_tcp and SDR++ audio |
 | `third_party/`, `patches/dsd-neo/` | Pinned upstream submodules and the dsd-neo patch series |
