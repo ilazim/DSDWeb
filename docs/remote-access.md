@@ -1,0 +1,179 @@
+# Remote access and client apps
+
+This is the plan for sharing a receiver with other users and for the client apps. It is a roadmap: none of it is built yet.
+
+## Goal
+
+A DSDWeb instance with a radio (the **host**) can be shared with registered users (**clients**). Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. When no direct route exists, they go through a TURN relay on a separate VM, never through the DSDWeb web servers. The DSDWeb site only serves the app and helps the two sides find each other.
+
+Client apps never decode:
+- an Android app, first built with Capacitor and later rewritten natively in Kotlin;
+- a client mode in the web app.
+
+## How it works
+
+1. **Host.** The full web app runs in desktop Chrome or Edge with an RTL-SDR or a network bridge. "Share this receiver" creates a server entry with a name, invite links and a **host identity key**. The key is generated in the browser, can't be exported, and stays in IndexedDB.
+   - Later: a headless host (Phase 13).
+2. **Finding each other (signaling).** Host and client exchange connection offers through a replaceable signaling adapter (new package `@dsdweb/remote`):
+   - **Internet mode:** Supabase Realtime private channels, which only members can join. Needs accounts.
+   - **LAN mode:** no accounts and no internet. Pairing works by QR code or copy-paste, and a host can be found on the LAN when the platform supports it (the native app or the headless host).
+   - Signaling carries no radio data.
+3. **Connection.** WebRTC, with DTLS/SRTP encryption.
+   - Public STUN finds routes through home routers.
+   - When no direct route exists, the DSDWeb relay (TURN on a dedicated VM) carries the encrypted traffic. It can't read it.
+   - On the same LAN, a direct connection always works.
+4. **Trust, without trusting our servers.**
+   - The host signs its connection fingerprint with its identity key. Clients pin that key from the invite, which shows a short code and a QR code. A tampered signaling server can't impersonate the host.
+   - Each client device gets its own key when it joins and signs a challenge bound to the connection.
+   - Account tokens are never sent to a host.
+5. **Enforcement on the host.** Every message is filtered by the client's role before it leaves the host, and every command is checked against the role's permissions. The client UI hides what a user can't do, but the host decides.
+
+## What is streamed
+
+| Stream | Content | Transport |
+| --- | --- | --- |
+| Live data | Status, system identity, calls, events, metrics, quality, positions (the existing decoder topics), filtered per role | Reliable data channel |
+| Audio | Decoded voice as Opus, mixed per client so talkgroup limits, mutes and listener delay apply to each client separately | WebRTC audio track |
+| Spectrum | Downsampled spectrum, waterfall rows and constellation (e.g. 256 bins at 5–10 fps), optional | Unreliable data channel |
+| History | Event history and recordings from the host's local store, paged on request | Reliable data channel |
+| Control | Requests with an ID; the host replies with the result and writes an audit entry | Reliable data channel |
+
+## Permissions
+
+Permissions are enforced by the host. Roles are sets of these:
+
+| Permission | Allows |
+| --- | --- |
+| `live.view` | Current frequency, system identity, active calls and live events |
+| `live.spectrum` | Spectrum, waterfall, constellation, eye |
+| `audio.listen` | Receive audio |
+| `audio.talkgroups` | Audio limited to a list of talkgroups (on top of `audio.listen`) |
+| `audio.decrypted` | Decrypted audio of encrypted calls (decrypted on the host with its keys) |
+| `audio.record` | Record received audio on the client device |
+| `history.events` | Events from before the client connected |
+| `history.recordings` | List, play and download the host's recordings |
+| `control.tune` | Frequency, gain, PPM |
+| `control.trunking` | Trunking on/off, hold, skip, lock out |
+| `control.lists` | Edit the host's channel maps and talkgroup lists |
+| `control.session` | Start or stop the decoder, change the decode mode, switch receivers |
+| `members.manage` | Invite, change roles, remove members |
+
+Each role also has two settings:
+- **Listener delay:** 0 s by default, e.g. 30 s for a feed.
+- **Receivers:** which receivers the role can use, on hosts with several.
+
+**Never shareable:** decryption key material (keys never leave the host) and the host's account. Owners may share *decrypted audio* through `audio.decrypted`. It's off in the built-in roles until the owner turns it on.
+
+**Built-in roles** (the owner can add custom ones):
+- **Owner:** everything.
+- **Operator:** live, spectrum, audio, history, tune, trunking.
+- **Listener:** live and audio.
+- **Monitor:** live and spectrum, no audio, no history.
+- **Feed:** audio only, for chosen talkgroups, optionally delayed.
+
+**Control lock.** One controller at a time holds the lock. Others can request it, the owner can take it over, and the lock expires after inactivity.
+
+## Accounts, membership and invites
+
+- **Internet mode** needs accounts for the owner and for each client. **LAN mode** needs neither accounts nor internet: the host keeps its LAN members (device keys and roles) in its own local store.
+- New Postgres tables for internet mode, all protected by row-level security:
+  - `remote_servers`: owner, name, host public key.
+  - `remote_roles`.
+  - `remote_members`: user, role, device public keys.
+  - `remote_invites`: hashed token, role, expiry, use count.
+- **Invites:** links and QR codes, with an expiry, a use limit and a guest flag. A guest invite grants a time-limited membership that ends by itself.
+- **Online status:** from Realtime presence in internet mode, and from the live connection on a LAN.
+- **Removal:** removing a member closes their connection at once and blocks reconnects.
+- **Audit log:** control actions, connections and permission denials. It stays on the host and can be exported.
+
+## Relay (TURN on a dedicated VM)
+
+- A coturn server on a Linux VM, separate from the web hosting. The relay forwards only encrypted WebRTC traffic and can't read it.
+- **Access is limited to an allow-list of accounts while the relay is tested.** Short-lived TURN credentials are issued only to those accounts. Everyone else gets direct and LAN connections only.
+- The credential service signs TURN usernames with a shared secret (the TURN REST API scheme). It runs on the same VM, so the web hosting stays static.
+- **Hardening:**
+  - TLS on 443 (TURNS) and UDP 3478;
+  - relay ports limited to a fixed range;
+  - private and loopback addresses denied;
+  - per-user quotas and bandwidth caps;
+  - fail2ban;
+  - automatic security updates;
+  - firewall: only the TURN ports plus SSH by key.
+- **Monitoring:** active sessions and bandwidth, with no payload logging.
+- **Setup:** the main agent sets the VM up with the access the maintainer provides, using scripts kept in the repo (`relay/`) so it can be rebuilt. Addresses and secrets stay out of the repo.
+
+### Relay VM requirements
+
+| Item | Requirement |
+| --- | --- |
+| OS | Debian 12 (bookworm) cloud image or netinstall, minimal, no desktop |
+| CPU / RAM / disk | 2 vCPU (type `host`), 2 GB RAM, 20 GB disk (VirtIO SCSI, thin provisioned) |
+| Network | One VirtIO NIC. Best is a public IPv4 directly on the VM (bridged or routed). Behind NAT, forward the ports below to it and give the VM a fixed private address |
+| Ports in | UDP and TCP 3478 (TURN), TCP 443 (TURNS over TLS), TCP 80 (only for certificate renewal), UDP 49160–49359 (relay range, 200 ports), TCP 22 (SSH, ideally limited to the owner's address or a VPN) |
+| IPv6 | Optional; if available, a routed /64 or one static address |
+| DNS | A subdomain (e.g. `relay.<your-domain>`) pointing at the public IPv4, for a Let's Encrypt certificate |
+| Access | A sudo user with SSH key login only (password login off), QEMU guest agent enabled |
+| Hypervisor | Firewall on the VM allowing only the ports above, a snapshot before setup, and a backup schedule |
+| Bandwidth | Low while access is restricted (about 50–150 kb/s per relayed client); set a monthly cap with the provider or uplink if possible |
+
+## Clients
+
+- **Web client.** Client mode runs in any modern browser, because it needs no WebUSB or SharedArrayBuffer. So Firefox, Safari and iPhone browsers work as clients.
+- **Android app, Capacitor first.** Built from the same React client code. Sideload only (signed APK from the project's releases, no Play Store). Minimum Android 8 (API 26).
+  - **Background audio** through a foreground service.
+  - **Persistent notification** while connected in the background. It shows live activity (current talkgroup or alias, the system, the last event time) and has buttons for mute, next talkgroup and disconnect. It can be turned off in the app's settings, in which case the app still keeps the minimal notification Android requires for background audio.
+  - **Alerts** and **automatic reconnect**.
+  - **LAN pairing** by scanning a QR code.
+  - **No third-party push notifications.**
+- **Android app, native Kotlin later.** Same protocol and features, written natively for battery life, Android Auto and widgets, with media-session controls. The Capacitor app stays until the native one matches it.
+
+## Extras
+
+- **Alerts:** per-user rules for emergency flags, talkgroups, radio IDs or text keywords, with sound and a system notification.
+- **Shared names:** clients see the host's talkgroup and radio names, read-only unless they have `control.lists`.
+- **Bandwidth modes:** full, low (audio and events) or text only. Opus bitrate and spectrum rate adapt per client.
+- **Host dashboard:**
+  - connected clients, with role, connection type (LAN, direct or relayed), bandwidth and latency;
+  - kick and ban;
+  - the control-lock holder;
+  - the audit log.
+- **Guest and limited invites:** time-limited guests, use-count limits and invite QR codes.
+- **Client-side recording:** `audio.record`.
+- **Listener delay** per role.
+- **Host health:**
+  - Wake Lock keeps the host awake;
+  - warnings when the tab may be throttled or the PC may sleep;
+  - automatic decoder restart after USB faults;
+  - a health line shown to clients (receiver up or down, last decode time).
+- **Multiple receivers:** one host with several dongles or bridges. Each runs its own decoder, and clients choose a receiver if their role allows it.
+
+## Headless host and Linux server
+
+- **Headless host:** a host with no UI that only feeds clients. It runs native dsd-neo and the receivers, and speaks the same remote protocol and roles.
+- **Linux server instance:** a packaged service for Linux (x86-64 and arm64, e.g. Raspberry Pi), set up with a systemd unit and a container image.
+  - Built on the Go bridge plus native dsd-neo, with WebRTC from Pion.
+  - Configured from a small admin page reached through the web client as Owner, or from a config file.
+  - Starts at boot, reconnects to USB, rotates logs.
+  - Supports LAN mode with no internet as well as internet mode.
+- **Windows:** the same service later.
+
+## Limits and risks
+
+- A browser host's tab must stay open and awake. The headless host removes this limit.
+- Capacity per browser host is an estimate to verify: around 10 clients. Each needs about 32 kb/s of audio plus live data upload, and a per-client audio mix. A headless host should scale further.
+- **Relay costs** bandwidth on the VM, which is why it's limited to the owner while it's tested.
+- Laws on monitoring and on sharing what was received, decrypted audio included, differ by country. The host owner is responsible for what they share.
+
+## Milestones
+
+Phase 7 (long hardware runs and hardening) stays first.
+
+| Phase | Scope | Done when |
+| --- | --- | --- |
+| 8. Host and protocol | Identity keys, signaling adapters (Supabase and LAN QR), WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet: a client receives live data and audio from a real dongle; denied streams and commands are refused by the host |
+| 9. Membership, roles and relay | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation; TURN VM with credentials for allow-listed accounts | A removed member is cut off immediately; each built-in role sees exactly its permissions; an allow-listed account connects through the relay from a mobile network |
+| 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
+| 11. Android app (Capacitor) | Background audio, persistent activity notification (toggle), notification controls, alerts, reconnect, LAN QR pairing, signed APK packaging (sideload) | The app stays connected with the screen off for 30 minutes, and the notification follows the active call |
+| 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
+| 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet through the relay |
+| 14. Native Android (Kotlin) | Native rewrite with the same protocol: media session, widgets, Android Auto | Matches the Capacitor app's tests; the Capacitor app is retired |
