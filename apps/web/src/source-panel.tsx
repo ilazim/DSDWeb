@@ -50,7 +50,7 @@ function FileField({ label, short, accept, file, disabled, onChange }: {
 
 /** What the top and status bars show about the selected input. */
 export interface SourceInfo {
-  input: string; device?: string; frequencyHz?: number; sampleRate?: number; gainDb?: number | null; ppm?: number; sampleRateKnown: boolean;
+  input: string; device?: string; frequencyHz?: number; sampleRate?: number; gainDb?: number | null; ppm?: number; autoPpm?: boolean; sampleRateKnown: boolean;
 }
 
 export function SourcePanel({ busy, stopping, running = false, live, onStart, onStop, onInfo }: {
@@ -119,8 +119,9 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
     onInfo?.({ input: sources.find((item) => item.id === source)?.label ?? source, device: deviceName, frequencyHz: tuneHz,
       sampleRate: source === 'rtl-sdr' ? settings.sampleRate : undefined, sampleRateKnown: source === 'rtl-sdr',
       gainDb: source === 'rtl-sdr' || source === 'bridge' ? settings.gainDb : undefined,
-      ppm: source === 'rtl-sdr' || source === 'bridge' ? settings.ppm : undefined });
-  }, [onInfo, source, deviceName, tuneHz, settings.sampleRate, settings.gainDb, settings.ppm]);
+      ppm: source === 'rtl-sdr' || source === 'bridge' ? settings.ppm : undefined,
+      autoPpm: source === 'rtl-sdr' || source === 'bridge' ? settings.autoPpm : undefined });
+  }, [onInfo, source, deviceName, tuneHz, settings.sampleRate, settings.gainDb, settings.ppm, settings.autoPpm]);
 
   async function connect(): Promise<LiveInput> {
     if (source === 'bridge') return BridgeInput.connect(bridgeToken, { url: bridgeUrl.trim(),
