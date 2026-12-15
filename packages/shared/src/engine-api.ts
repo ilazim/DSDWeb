@@ -94,6 +94,7 @@ export interface ApiCommandCatalogEntry {
 export interface ApiCommands {
   trunk_set: QueuedCommand<{ value: 0 | 1 }>;
   tg_hold_set: QueuedCommand<{ value: number }>;
+  rtl_set_auto_ppm: QueuedCommand<{ value: 0 | 1 }>;
   skip_slot: QueuedCommand<{ value: 0 | 1 }>;
   lockout_slot: QueuedCommand<{ value: 0 | 1 }>;
   import_group_list: QueuedCommand<{ value: string } | { csv: string }>;
