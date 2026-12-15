@@ -31,7 +31,10 @@ export function ActivityPanel() {
       </Head>
       {decoder ? (log.length === 0 ? <p className="empty-row">Decoder output will appear here.</p>
         : <pre className="decoder-log" aria-label="Decoder log" tabIndex={0}>{log.slice().reverse().join('\n')}</pre>
-      ) : visible.length === 0 ? <p className="empty-row">{events.length ? 'No events match this filter.' : 'Decoded events will appear here.'}</p> : (
+      ) : visible.length === 0 ? (events.length === 0 && log.length > 0
+        ? <p className="empty-row">No call events yet · {log.length} control messages in Decoder log{' '}
+          <button type="button" className="btn small" onClick={() => setFilter('decoder')}>Show decoder log</button></p>
+        : <p className="empty-row">{events.length ? 'No events match this filter.' : 'Decoded events will appear here.'}</p>) : (
         <table className="grid" aria-label="Event history">
           <thead><tr><th>Time</th><th>Type</th><th>System</th><th>Event</th><th>Detail</th></tr></thead>
           <tbody>

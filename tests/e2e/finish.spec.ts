@@ -106,7 +106,32 @@ test('shows map, quality and activity from worker telemetry and supports shortcu
   const screenshot = info.outputPath('phase4-finish-1280.png');
   await page.screenshot({ path: screenshot, fullPage: true });
   await info.attach('Phase 4 console at 1280 px', { path: screenshot, contentType: 'image/png' });
-  await page.setViewportSize({ width: 1024, height: 768 });
+  const idsInsideBand = () => page.evaluate(() => {
+    const band = document.querySelector('.readout-band')!.getBoundingClientRect();
+    const boxes = [...document.querySelectorAll('.ids > div')].map((el) => el.getBoundingClientRect());
+    return { count: boxes.length, inside: boxes.every((b) => b.top >= band.top - 0.5 && b.bottom <= band.bottom + 0.5
+      && b.left >= band.left - 0.5 && b.right <= band.right + 0.5) };
+  });
+  for (const width of [1280, 1024]) {
+    await page.setViewportSize({ width, height: 768 });
+    const result = await idsInsideBand();
+    expect(result.count).toBeGreaterThan(0);
+    expect(result.inside).toBe(true);
+    const clipped = await page.evaluate(() => {
+      const ids = document.querySelector('.ids')!;
+      const long: [string, string][] = [['Type', 'DMR Tier III · Capacity Max'], ['Vendor', 'Motorola'], ['CC', '8'],
+        ['Net', '1'], ['Site', '48'], ['SYS', '0x2130'], ['Sync', '+DMR']];
+      ids.innerHTML = long.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
+      const band = document.querySelector('.readout-band')!.getBoundingClientRect();
+      const last = ids.getBoundingClientRect();
+      return { clipped: [...ids.querySelectorAll('dd')].some((dd) => dd.scrollWidth > dd.clientWidth),
+        inside: last.bottom <= band.bottom + 0.5 && last.right <= band.right + 0.5, height: band.height,
+        box: [last.top, last.bottom, last.left, last.right, band.top, band.bottom, band.left, band.right] };
+    });
+    expect(clipped.clipped).toBe(false);
+    expect(clipped.inside, `${width}: ${JSON.stringify(clipped)}`).toBe(true);
+    expect(clipped.height).toBeLessThanOrEqual(100);
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
   await checkGrid();

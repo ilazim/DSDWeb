@@ -120,7 +120,7 @@ export function App() {
         </main>
         <aside className="rail right">
           <ScopePlots plots={signal} visible={plots} />
-          <QualityPanel />
+          <QualityPanel ppmApplied={radio && info.autoPpm && link.status && link.status.ppm !== info.ppm ? link.status.ppm : undefined} />
           <RecordingCapture files={files} recording={recording} setRecording={setRecording} captureError={captureError} />
         </aside>
       </div>
