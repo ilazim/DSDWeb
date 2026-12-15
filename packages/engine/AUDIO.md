@@ -25,7 +25,10 @@ output, then emits silence when starved. The shared ring holds just over
 eight seconds at 8 kHz; an overrun drops the oldest frames. `engine.audio.stats`
 reports frames written and dropped at 8 kHz, and frames played and undersupplied
 at the context rate. Initial buffering and silence after the last sample do not
-count as underruns. `drained` indicates the final PCM has played; decoder exit
+count as underruns. Neither does idle time between calls on a trunked or live
+session, when the decoder writes no PCM: an underrun is only starvation inside a
+stream, counted when PCM resumes after a break of up to 3 seconds. Longer
+silences are treated as idle. `drained` indicates the final PCM has played; decoder exit
 can arrive first. Starting again replaces the ring; `detach()` disconnects the
 audio nodes without closing the caller's context.
 

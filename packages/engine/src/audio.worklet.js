@@ -6,6 +6,8 @@ const ENDED = 2;
 const UNDERRUN = 4;
 const PLAYED = 5;
 const DRAINED = 6;
+// Silences longer than this many seconds are idle time between calls, not starvation.
+const IDLE_SECONDS = 3;
 
 class DsdPcmPlayer extends AudioWorkletProcessor {
   constructor() {
@@ -15,6 +17,7 @@ class DsdPcmPlayer extends AudioWorkletProcessor {
     this.primed = false;
     this.started = false;
     this.cursor = 0;
+    this.gap = 0;
     this.port.onmessage = ({ data }) => {
       this.ring = data.ring;
       this.sourceRate = data.sourceRate;
@@ -23,6 +26,7 @@ class DsdPcmPlayer extends AudioWorkletProcessor {
       this.primed = false;
       this.started = false;
       this.cursor = 0;
+      this.gap = 0;
     };
   }
 
@@ -35,10 +39,13 @@ class DsdPcmPlayer extends AudioWorkletProcessor {
     const write = Atomics.load(header, WRITE);
     const available = (write - read) | 0;
     if (!this.primed && !ended && available < this.prebuffer) {
-      if (this.started) Atomics.add(header, UNDERRUN, output[0].length);
+      if (this.started) this.gap += output[0].length;
       return true;
     }
     this.primed = true;
+    // A break that ended within the limit was starvation inside a stream; a longer one was idle time between calls.
+    if (this.gap > 0 && this.gap <= IDLE_SECONDS * sampleRate) Atomics.add(header, UNDERRUN, this.gap);
+    this.gap = 0;
     let phase = this.cursor === read ? this.phase : 0;
     let offset = 0;
     let rendered = 0;
@@ -76,7 +83,7 @@ class DsdPcmPlayer extends AudioWorkletProcessor {
     if (ended && offset === available) {
       Atomics.store(header, DRAINED, 1);
     } else if (rendered < left.length) {
-      Atomics.add(header, UNDERRUN, left.length - rendered);
+      this.gap += left.length - rendered;
       this.primed = false;
     }
     return true;
