@@ -2,13 +2,14 @@
 
 DSDWeb is a browser-based digital voice decoder, in the spirit of DSDPlus and DSD-FME, that works on any operating
 system. The [dsd-neo](https://github.com/arancormonk/dsd-neo) decoder is compiled to WebAssembly and runs in the
-browser. Signals come from an RTL-SDR over WebUSB, line-in or a virtual audio cable, a WAV file, or a network stream
-through a small local bridge. Accounts sync settings, radio profiles, talkgroup lists and trunking systems.
+browser. Signals come from an RTL-SDR over WebUSB, line-in or a virtual audio cable, a WAV or I/Q file, or a network
+stream through a small local bridge. The app works without an account and keeps its data in the browser. An optional
+account backs up and syncs channel maps and talkgroup lists. Decryption keys and recordings never leave the device.
 
-The first target is Windows 10/11 with desktop Chrome and Edge. macOS, Linux, Android, Firefox and Safari come later.
+Try it at <https://dsdweb.lazim99.workers.dev> in desktop Chrome or Edge. The first target is Windows 10/11; macOS,
+Linux, Android, Firefox and Safari come later.
 
-Planned: an instance with a radio can share it with other users, who connect directly to it from a browser or the
-Android app, over the internet or on a LAN without an account. See the [Roadmap](#roadmap).
+Planned: an instance with a radio can share it with other users. See the [Roadmap](#roadmap).
 
 ![The Monitor view after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-dark.png)
 
@@ -21,37 +22,39 @@ or choose System to follow the operating system's light or dark setting.
 
 ## Status
 
-**Phase 1: repository and toolchain.** The React app shows browser isolation status. The separate
-WebAssembly engine build and its tests exercise decoding in Node, Chromium and Edge. The decoder is not yet connected to the app UI.
+Phases 0–6 are complete and the app is in **Phase 7: hardening**. It decodes live P25 Phase 1 and DMR Tier III
+trunked systems from an RTL-SDR in Chrome and Edge, and follows voice grants on real systems.
 
-Feasibility and implementation results:
+| Area | What works |
+| --- | --- |
+| Decoder | dsd-neo in a Web Worker: P25 Phase 1 and 2, DMR, NXDN, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA presets, with the upstream I/Q fixtures passing in Node, Chrome and Edge |
+| Inputs | RTL-SDR over WebUSB (frequency, gain, PPM with automatic correction, bias tee, sample rate, recovery from dongle faults); microphone or virtual audio cable; WAV and I/Q files; the [local bridge](bridge/README.md) for rtl_tcp and SDR++ audio with rigctl |
+| Monitor | Readout with the exact system name (for example "DMR Tier III · Capacity Max") and site identity, calls with hold, skip and lock out, event and decoder logs, spectrum and waterfall with control and voice channel markers, constellation, eye diagram, signal quality, UTC and local clock, dark, light, amber and red themes |
+| Trunking | Follows voice grants with channel maps (edited in the app or imported as dsd-neo CSV) and talkgroup lists; follows only listed talkgroups, skips or mutes encrypted calls. **In-band follow** moves to voice channels inside the captured span without retuning the dongle; a span planner picks the tuner center and sample rate from the channel map and the grants heard |
+| Audio and recording | AudioWorklet playback with volume and mute; decoded calls recorded as WAV files in browser storage, with playback and download |
+| Keys and privacy | Decryption key profiles stay in this browser and move between devices only as a passphrase-protected key file; positions from decoded traffic on a map; everything works without an account |
+| Accounts | Optional email sign-in with backup and sync of channel maps and talkgroup lists (Supabase, owner-only row-level security). Hidden on the live site until the hosted access test passes |
 
-| Milestone | State | Results |
-| --- | --- | --- |
-| 0.1 dsd-neo built to WebAssembly, decoding in Node and the browser | Working: 18/18 upstream I/Q fixture tests pass; output matches the official Windows build | [spikes/engine/RESULTS.md](spikes/engine/RESULTS.md) |
-| 0.1 codec2 (M17 voice) and WAV input | Working: P25 Phase 1 and DMR voice decode from WAV in Chrome and Edge; M17 voice with codec2 1.2.0 | [spikes/deps/RESULTS.md](spikes/deps/RESULTS.md) |
-| 0.2 RTL-SDR over WebUSB | Working: live P25 Phase 1 control channel decoded in Chrome and Edge with no transfer errors or overruns; 20/20 retunes in each browser (about 180 ms, about 1.4 s when the dongle's -9 fault forces a reopen). 10-minute runs deferred to Phase 7; the libusb approach is not pursued | [spikes/rtl/RESULTS.md](spikes/rtl/RESULTS.md) |
-| 0.3 Threads, performance and CPU budget | Measured: full-rate replay at 10–21× real time in Chrome and Edge; paced decode uses 14–27% of one CPU thread | [spikes/perf/RESULTS.md](spikes/perf/RESULTS.md) |
-| 2. Engine worker and control/telemetry | Dedicated worker and typed client for file replay, dsd-neo commands and telemetry | [packages/engine/API-TRANSPORT.md](packages/engine/API-TRANSPORT.md) |
-| 2. Voice playback | Decoded voice plays through an AudioWorklet with volume, mute and underrun/overrun counters | [packages/engine/AUDIO.md](packages/engine/AUDIO.md) |
-| 3. Live inputs | Microphone or virtual cable input with level and polarity; RTL-SDR over WebUSB with live retune, gain, PPM and recovery from dongle control faults. The controls are not in the app yet | [AGENTS.md](AGENTS.md#live-inputs) |
-| 4. Decoder console | Source, call cards, system and site, activity history, audio, spectrum, waterfall, constellation and eye diagram | `apps/web/` |
-| 5. Accounts and sync | Local IndexedDB store with an offline queue, last-write-wins sync and dsd-neo CSV import/export; Supabase migration with owner-only access. Not connected to a hosted project yet | [supabase/README.md](supabase/README.md) |
+Live check on a DMR Tier III Capacity Max site: 5 minutes with in-band follow at 1.92 MS/s, 15 moves between the
+control channel and four voice channels with no hardware retune, no dropped samples, automatic PPM locked, 21 calls
+recorded.
+
+Phase 0 feasibility results: [engine](spikes/engine/RESULTS.md), [codec2 and WAV](spikes/deps/RESULTS.md),
+[RTL-SDR over WebUSB](spikes/rtl/RESULTS.md), [performance](spikes/perf/RESULTS.md).
 
 ## Roadmap
 
-| Phase | Scope |
+| Next | Scope |
 | --- | --- |
-| 7. Hardening | Long live runs in Chrome and Edge, voice following on real systems, in-band trunking, performance |
-| 8. Host and protocol | Share a receiver: direct WebRTC streams of live data and audio, with permissions enforced by the host |
-| 9. Membership, roles and relay | Invites, built-in and custom roles, control lock, audit log; a TURN relay for connections that can't go direct |
-| 10. Web client mode | Connect to a shared receiver from any modern browser, including Firefox and Safari |
-| 11. Android app | Client-only app (sideloaded APK, Android 8+) with background audio and an optional activity notification |
-| 12. Host extras | Several receivers per host, listener delay, host dashboard, host health |
-| 13. Headless host | A Linux service (x86-64 and Raspberry Pi) that runs the decoder and only feeds clients |
-| 14. Native Android | A native Kotlin client with the same protocol |
+| Phase 7: hardening | In-band follow on P25 and in Edge, audio counter accuracy, network bridge settings, structured keys (keyrings, DMR key maps, keystreams), self-hosted fonts and contrast, account hardening, hosted sign-in, automatic deploys |
+| Remote access (Phase 8 onward) | Share a receiver with other users over direct encrypted connections, with roles enforced by the host; a web client and a client-only Android app. Developed on the `remote-access` branch |
 
-The design, permissions and milestones are in [docs/remote-access.md](docs/remote-access.md).
+Planned for later, tracked as issues: 10-minute live runs in Chrome and Edge
+([#37](https://github.com/ilazim/DSDWeb/issues/37), high priority); decoding the control channel and several voice
+channels at once inside one span ([#34](https://github.com/ilazim/DSDWeb/issues/34), medium); a tab of systems,
+talkgroups and radio IDs heard, with clear, encrypted or mixed flags
+([#36](https://github.com/ilazim/DSDWeb/issues/36), low); measuring CPU with plots on and off
+([#31](https://github.com/ilazim/DSDWeb/issues/31), low).
 
 ## Layout
 
@@ -63,7 +66,7 @@ The design, permissions and milestones are in [docs/remote-access.md](docs/remot
 | `packages/shared/` | Engine API types, sync row schemas and dsd-neo CSV formats |
 | `packages/sync/` | Local IndexedDB store and Supabase sync adapter |
 | `supabase/` | Database migrations and account setup |
-| `bridge/` | Placeholder for the local network bridge |
+| `bridge/` | Local network bridge (Go) for rtl_tcp and SDR++ audio |
 | `third_party/`, `patches/dsd-neo/` | Pinned upstream submodules and the dsd-neo patch series |
 | `tests/`, `spikes/` | Regression tests and Phase 0 experiments |
 | `tools/` | Portable Windows setup and the emsdk version pin |
@@ -90,7 +93,7 @@ commands. Run `corepack pnpm exec playwright install --with-deps chromium msedge
 On Windows the browser tests use installed Google Chrome and Microsoft Edge. They generate the P25 and DMR
 discriminator WAVs from the submodule I/Q fixtures with the Node WebAssembly CLI.
 
-Run `corepack pnpm --filter @dsdweb/web dev` for the web skeleton. Both Vite dev and preview set COOP and COEP.
+Run `corepack pnpm --filter @dsdweb/web dev` for the app. Both Vite dev and preview set COOP and COEP.
 The Node CLI and browser ES module are under `packages/engine/dist/{node,browser}/`, with a `.wasm` next to
 each JavaScript entry point. See [AGENTS.md](AGENTS.md) for patch maintenance and shared-machine job scheduling.
 
