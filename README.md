@@ -47,7 +47,7 @@ Phase 0 feasibility results: [engine](spikes/engine/RESULTS.md), [codec2 and WAV
 | Next | Scope |
 | --- | --- |
 | Phase 7: hardening | In-band follow on P25 and in Edge, audio counter accuracy, network bridge settings, structured keys (keyrings, DMR key maps, keystreams), self-hosted fonts and contrast, account hardening, hosted sign-in, automatic deploys |
-| Remote access (Phase 8 onward) | Share a receiver with other users over direct encrypted connections, with roles enforced by the host; a web client and a client-only Android app. Developed on the `remote-access` branch |
+| Remote access (Phase 8 onward) | Share a receiver with other users over direct encrypted connections, with roles enforced by the host; a web client and a client-only Android app. Developed on the `remote-access` branch, with a preview build at <https://dsdweb-preview.lazim99.workers.dev> |
 
 Planned for later, tracked as issues: 10-minute live runs in Chrome and Edge
 ([#37](https://github.com/ilazim/DSDWeb/issues/37), high priority); decoding the control channel and several voice
