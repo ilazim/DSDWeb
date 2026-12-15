@@ -212,10 +212,21 @@ it('shows DMR Tier III identity without P25 fields', () => {
       site_text: 'TIII Small · Net 5 · Site 3' } }));
   expect(field('Type')).toBe('DMR Tier III');
   expect(field('Colour code')).toBe('1');
-  expect(field('Site')).toBe('TIII Small · Net 5 · Site 3');
+  expect(field('Site')).toBe('2');
   expect(screen.queryByText('NAC')).toBeNull();
   expect(screen.queryByText('RFSS')).toBeNull();
   expect(screen.queryByText('Vendor')).toBeNull();
+});
+
+it('shows Net and Site numbers and the long site text once under the frequency', () => {
+  render(<SystemPanel />);
+  const text = 'TIII Large · Capacity Max · Net 1 · Site 48 · SYS 2130';
+  act(() => receive({ type: 'system', seq: 1, protocol: 'DMR', synctype: 10,
+    identity: { family: 1, system_type: 'dmr_tier3', capacity_max: true, color_code: 1, dmr_net: 1, dmr_site: 48,
+      dmr_t3_syscode: 0x2130, site_text: text } }));
+  expect(screen.getByText('Site').nextElementSibling?.textContent).toBe('48');
+  expect(screen.getAllByText(text)).toHaveLength(1);
+  expect(screen.getByText(text).getAttribute('title')).toBe(text);
 });
 
 it('names the exact DMR trunking system and vendor', () => {
@@ -293,6 +304,20 @@ it('keeps the newest 500 decoder log lines and shows them in the decoder view', 
   expect(view.textContent).not.toContain('\x1b');
   act(startReceiver);
   expect(useReceiver.getState().log).toHaveLength(0);
+});
+
+it('shows Tracking instead of Acquiring once auto-PPM has moved the tuner', () => {
+  render(<QualityPanel ppmApplied={45} />);
+  act(() => receive({ type: 'metrics', seq: 1, snr_db: 7, auto_ppm_enabled: true, auto_ppm_locked: false }));
+  expect(screen.getByText('Tracking · +45 ppm')).toBeTruthy();
+});
+
+it('hints at the decoder log when only control traffic exists', async () => {
+  render(<ActivityPanel />);
+  act(() => appendLog(['TSBK IDEN', 'Network Status']));
+  expect(screen.getByText(/No call events yet · 2 control messages in Decoder log/)).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Show decoder log' }));
+  expect(screen.getByLabelText('Decoder log')).toBeTruthy();
 });
 
 it('keeps the plots setting on by default and remembers turning it off', async () => {

@@ -3,12 +3,13 @@ import type { ReactNode } from 'react';
 import { useReceiver } from './receiver-store';
 import { Head, Readout } from './ui';
 
-export function QualityPanel() {
+/** `ppmApplied` is the tuner's current PPM when auto-PPM has moved it off the starting value. */
+export function QualityPanel({ ppmApplied }: { ppmApplied?: number }) {
   const metrics = useReceiver((state) => state.metrics);
   const quality = useReceiver((state) => state.quality);
   const health = metrics?.decode_health;
   const ppm = metrics?.auto_ppm_enabled === undefined ? '—' : !metrics.auto_ppm_enabled ? 'Off'
-    : !metrics.auto_ppm_locked ? 'Acquiring' : `Locked${metrics.auto_ppm_locked_ppm == null ? '' : ` · ${metrics.auto_ppm_locked_ppm} ppm`}`;
+    : !metrics.auto_ppm_locked ? (ppmApplied ? `Tracking · ${ppmApplied > 0 ? '+' : ''}${ppmApplied} ppm` : 'Acquiring') : `Locked${metrics.auto_ppm_locked_ppm == null ? '' : ` · ${metrics.auto_ppm_locked_ppm} ppm`}`;
   const items: [string, ReactNode][] = [
     ['SNR', metrics?.snr_db == null ? '—' : `${metrics.snr_db.toFixed(1)} dB`],
     ['Auto-PPM', ppm],
