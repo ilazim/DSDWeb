@@ -19,9 +19,14 @@ export interface CallSlot {
   src_id: number;
   kind?: number;
   tg_text?: string;
+  tg_label?: string;
+  name?: string;
   src_text?: string;
   src_label?: string;
   enc?: boolean;
+  algid?: number;
+  kid?: number;
+  frequency_hz?: number;
   emergency?: boolean;
   receive_kind?: number;
   receive_known?: boolean;
@@ -45,7 +50,12 @@ export interface ApiEventRow {
   alias: string;
   text: string;
   gps: string;
+  enc?: number;
+  enc_alg?: number;
+  enc_key?: number;
+  mi?: string;
   pos?: { lat: number; lon: number };
+  site?: { family?: number; dmr_t3_model?: number; dmr_brand?: string };
   event: string;
   internal: string;
 }

@@ -4,6 +4,8 @@ import { Account } from './account-panel';
 import { defaultAdapter } from './account-sync';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
+import { HeardPage } from './heard-page';
+import { loadHeard } from './heard-store';
 import { KeysPage } from './keys-page';
 import { ChannelMapsPage, TalkgroupsPage } from './list-pages';
 import { RadioLink, useRadioStatus } from './live-source-controls';
@@ -27,6 +29,7 @@ const tabs = [
   { id: 'monitor', label: 'Monitor' },
   { id: 'channel-maps', label: 'Channel maps' },
   { id: 'talkgroups', label: 'Talkgroups' },
+  { id: 'heard', label: 'Heard' },
   { id: 'map', label: 'Map' },
   { id: 'recordings', label: 'Recordings' },
   { id: 'keys', label: 'Keys' },
@@ -71,6 +74,7 @@ export function App() {
   const signal = usePlots(visuals, busy, resolved, plots, centerHz, markers);
 
   useEffect(() => { void refreshLists().catch(() => {}); }, []);
+  useEffect(() => { void loadHeard().catch(() => {}); }, []);
 
   const frequency = system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz || info.frequencyHz;
   const sync = (status?.synctype ?? system?.synctype ?? -1) >= 0 && phase === 'Decoding';
@@ -129,6 +133,7 @@ export function App() {
       <div role="tabpanel" id="panel-talkgroups" aria-labelledby="tab-talkgroups" hidden={tab !== 'talkgroups'} className="pane">
         <TalkgroupsPage command={command} radioRunning={trunkRunning} rigctl={rigctl} />
       </div>
+      <div role="tabpanel" id="panel-heard" aria-labelledby="tab-heard" hidden={tab !== 'heard'} className="pane"><HeardPage /></div>
       <div role="tabpanel" id="panel-map" aria-labelledby="tab-map" hidden={tab !== 'map'} className="pane"><PositionMap /></div>
       <div role="tabpanel" id="panel-recordings" aria-labelledby="tab-recordings" hidden={tab !== 'recordings'} className="pane"><RecordingsPage files={files} /></div>
       <div role="tabpanel" id="panel-keys" aria-labelledby="tab-keys" hidden={tab !== 'keys'} className="pane"><KeysPage /></div>

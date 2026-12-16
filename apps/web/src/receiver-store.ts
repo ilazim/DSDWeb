@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiEventRow, ApiTelemetry, CallSlot, RadioPosition } from '@dsdweb/shared';
 import { create } from 'zustand';
+import { hear, resetHeardSession } from './heard-store';
 
 type ReceiverMessage = ApiTelemetry<'call' | 'event' | 'status' | 'system' | 'metrics' | 'quality' | 'positions'>;
 export type ReplayState = 'Ready' | 'Starting' | 'Decoding' | 'Stopping' | 'Stopped' | 'Replay complete' | 'Failed';
@@ -27,6 +28,7 @@ export const LOG_LIMIT = 500;
 export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [], log: [], grantedHz: [] }));
 
 export function startReceiver() {
+  resetHeardSession();
   useReceiver.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
     lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [] });
 }
@@ -44,6 +46,7 @@ export function grantedFrequencies(known: readonly number[], vc?: number) {
 }
 
 export function receive(message: ReceiverMessage) {
+  if (message.type === 'system' || message.type === 'call' || message.type === 'event') hear(message);
   switch (message.type) {
     case 'metrics':
       useReceiver.setState({ metrics: message });
