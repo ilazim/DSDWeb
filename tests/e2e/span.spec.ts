@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test } from '@playwright/test';
+import { resolve } from 'node:path';
+import { mockRadioWorker } from './fake-radio';
 import type {} from './worker-page';
 
 test('selected RTL-SDR control grants drive two WASM voice lanes without retuning and preserve both TDMA slots', async ({ page }, info) => {
@@ -25,4 +27,44 @@ test('selected RTL-SDR control grants drive two WASM voice lanes without retunin
   for (const hz of [600_000_000, 600_150_000, 600_400_000]) {
     expect(result.peakFrequencies.some(peak => Math.abs(peak - hz) < 12_500)).toBe(true);
   }
+});
+
+test('Monitor plays and records span calls from a fake RTL-SDR when opted in', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const device = { productName: 'Fake RTL-SDR', serialNumber: 'span-fixture', vendorId: 0x0bda, productId: 0x2838 };
+    const usb = Object.assign(new EventTarget(), { getDevices: async () => [device], requestDevice: async () => device });
+    Object.defineProperty(navigator, 'usb', { value: usb });
+    localStorage.setItem('dsdweb.rtl-settings', JSON.stringify({ frequencyHz: 600_000_000, ppm: 0, sampleRate: 1_152_000 }));
+  });
+  await mockRadioWorker(page);
+  await page.route('**/fixture-span.cu8', route => route.fulfill({ path: resolve('build/test-results/wav/dmr-span.cu8') }));
+  await page.goto(String(info.config.metadata.previewURL));
+  await page.getByRole('tab', { name: 'Channel maps' }).click();
+  await page.getByLabel('Import channel map CSV').setInputFiles({ name: 'fixture.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('channel_number,frequency_hz,name,mode\n3,600150000,A,dmr\n5,600400000,B,dmr\n') });
+  await expect(page.getByText('Saved fixture.csv in this browser.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Monitor' }).click();
+  await page.getByLabel('Input source').selectOption('rtl-sdr');
+  await page.getByLabel('Decode mode').selectOption('dmr');
+  const optIn = page.getByLabel('Simultaneous trunking');
+  await expect(optIn).not.toBeChecked();
+  await optIn.check();
+  await page.getByLabel('Record decoded calls').check();
+  await page.getByRole('button', { name: 'Connect' }).click();
+  const lanes = page.getByRole('list', { name: 'Voice decoders' });
+  await expect(lanes.getByText('600.150000 MHz')).toBeVisible();
+  await expect(lanes.getByText('600.400000 MHz')).toBeVisible();
+  const playback = page.getByLabel('Voice playback');
+  await expect(playback).toHaveValue('priority');
+  await playback.selectOption('mix');
+  await expect(playback).toHaveValue('mix');
+  await expect(lanes.getByText(/Slot 2 · TG 101 · Source 1002/)).toBeVisible();
+  await expect(lanes.getByText(/Slot 1 · TG 102 · Source 1003/)).toBeVisible();
+  await expect(page.getByText('Playing', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Stopped');
+  await page.getByRole('tab', { name: 'Recordings' }).click();
+  const recordings = page.getByRole('list', { name: 'Saved recordings' });
+  await expect(recordings.getByText(/slot2_TG101_src1002_/)).toBeVisible();
+  await expect(recordings.getByText(/slot1_TG102_src1003_/)).toBeVisible();
 });
