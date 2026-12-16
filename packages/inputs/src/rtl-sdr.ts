@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { InputRing, RtlSdrSettings, RtlSdrSource } from '@dsdweb/shared';
+import { closeRing, type RingDescriptor } from '@dsdweb/channelizer/ring';
 import { rtlFilter, usbApi } from './rtl-device';
 import type { RtlMessage, RtlSetting, RtlStatus, RtlWorkerStart } from './rtl-runtime';
 import { rtlTransport } from './rtl-transport';
@@ -30,6 +31,7 @@ export class RtlSdrInput implements RtlSdrSource {
   #error?: string;
   #nextId = 0;
   #pending = new Map<number, (error?: string) => void>();
+  #rawTap?: RingDescriptor<'cu8'>;
   readonly #errors = new Set<(message: string) => void>();
 
   static async connect(settings?: Partial<RtlSdrSettings>) {
@@ -110,12 +112,20 @@ export class RtlSdrInput implements RtlSdrSource {
   setAutoPpm(on: boolean) { return this.#set('autoPpm', on); }
   setSampleRate(rate: number) { return this.#set('sampleRate', rate); }
 
+  /** Supply a fresh unrotated CU8 tap for the next attach, before starting the engine. */
+  setRawTap(tap: RingDescriptor<'cu8'> | undefined) {
+    if (this.#worker) throw new Error('Stop the RTL-SDR session before changing its raw tap');
+    this.#rawTap = tap;
+  }
+
   async attach(ring: InputRing, command: (name: string, value: number) => Promise<void>) {
     if (this.#worker) throw new Error('RTL-SDR is already attached or still closing');
     const serialNumber = this.device.serialNumber;
     if (usbOwners.has(serialNumber)) throw new Error('RTL-SDR is already owned by another session');
     const transport = rtlTransport(ring);
     const worker = this.workerFactory();
+    const rawTap = this.#rawTap;
+    this.#rawTap = undefined;
     usbOwners.add(serialNumber);
     this.#worker = worker;
     this.#command = command;
@@ -129,6 +139,7 @@ export class RtlSdrInput implements RtlSdrSource {
         if (this.#worker !== worker) return;
         clearTimeout(timer);
         transport.close();
+        if (rawTap) closeRing(rawTap);
         worker.terminate();
         usbOwners.delete(serialNumber);
         this.#worker = undefined;
@@ -160,7 +171,7 @@ export class RtlSdrInput implements RtlSdrSource {
       worker.onerror = event => { fail(event.message || 'RTL-SDR worker failed'); finish(); };
       worker.onmessageerror = () => { fail('RTL-SDR worker message could not be decoded'); finish(); };
       try { worker.postMessage({ ...ring, serialNumber, sampleRate: this.#settings.sampleRate,
-        autoPpm: this.#settings.autoPpm, ppm: this.#settings.ppm } satisfies RtlWorkerStart); }
+        autoPpm: this.#settings.autoPpm, ppm: this.#settings.ppm, rawTap } satisfies RtlWorkerStart); }
       catch (error) { fail(String(error)); finish(); }
     });
   }

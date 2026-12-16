@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildInbandFixture, inband } from './inband-fixture.mjs';
 import { replay, results, runDecoder } from './node-engine.mjs';
+import { cu8ToComplex, feedVoice, iqFixture, loadReplay, startDecoder } from './multi-decoder.mjs';
 
 // Same modes, regexes and minimum matches as spikes/engine/run-fixtures.mjs.
 const cases = [
@@ -58,6 +59,99 @@ test('M17 Codec2 produces nonzero PCM', () => {
 });
 
 const cryptoTools = fileURLToPath(new URL('../packages/engine/dist/test/', import.meta.url));
+
+test('parse-only P25 control replay publishes typed grants at the mapped frequency', { timeout: 20_000 }, async () => {
+  const session = await startDecoder('@dsdweb/engine/browser', {}, ['grant']);
+  session.engine.FS.writeFile('/bandplan.csv', inband.bandPlan);
+  session.run(['-f1', '-mq', '--p25-bandplan', '/bandplan.csv', ...loadReplay(session.engine, 'p25p1_cqpsk_cc')]);
+  assert.equal(await session.exited, 0, session.logs.join('\n'));
+  const grants = session.messages.filter(row => row.type === 'grant').map(row => row.grant);
+  assert.ok(grants.some(grant => grant.protocol === 'p25p1' && grant.kind === 'group' && grant.slot === null
+    && grant.update && grant.tg === 20182 && grant.freqHz === inband.voiceHz), JSON.stringify(grants));
+  assert.equal(new Set(grants.map(grant => grant.id)).size, grants.length);
+});
+
+function dmrFixture(file, args) {
+  mkdirSync(results, { recursive: true });
+  const cwd = mkdtempSync(join(results, 'multi-decoder-dmr-'));
+  execFileSync(process.execPath, [join(cryptoTools, 'dsd-web-dmr-fixture.cjs'), ...args], { cwd, timeout: 10_000 });
+  return readFileSync(join(cwd, file));
+}
+
+test('parse-only DMR control replay publishes Tier III and Connect Plus grants', { timeout: 20_000 }, async () => {
+  const wav = dmrFixture('control.wav', ['control']);
+  const session = await startDecoder('@dsdweb/engine/browser', {}, ['grant']);
+  session.engine.FS.writeFile('/channels.csv', 'channel,frequency_hz\n3,454600000\n5,454625000\n');
+  session.engine.FS.writeFile('/control.wav', wav);
+  session.run(['-fs', '-C', '/channels.csv', '-i', '/control.wav']);
+  assert.equal(await session.exited, 0, session.logs.join('\n'));
+  const grants = session.messages.filter(row => row.type === 'grant').map(row => row.grant);
+  for (const [slot, tg, src, freqHz] of [[1, 100, 1001, 454600000], [0, 300, 2001, 454625000]]) {
+    assert.ok(grants.some(grant => grant.protocol === 'dmr' && grant.kind === 'group'
+      && grant.slot === slot && grant.tg === tg && grant.src === src && grant.freqHz === freqHz), session.logs.join('\n'));
+  }
+});
+
+const voiceCaptureStart = 6 * 2 ** 32; // Exercise both words of the ring's capture position.
+
+async function voiceReplay(args, samples) {
+  const events = [];
+  const session = await startDecoder('@dsdweb/engine/browser/voice', {
+    voiceOutput(slot, id, generation, tg, src, enc, reason, samplePos, pcm) {
+      events.push({ slot, id, generation, tg, src, enc, reason, samplePos, pcm: pcm?.slice() });
+    },
+  });
+  const ring = session.openVoice();
+  ring.request(7);
+  session.run([...args, '-i', 'web-complex']);
+  try {
+    await feedVoice(ring, samples, 7, voiceCaptureStart);
+  } catch (error) {
+    throw new Error(`${error.message}\n${session.logs.join('\n')}`, { cause: error });
+  } finally {
+    session.close();
+  }
+  assert.equal(await session.exited, 0, session.logs.join('\n'));
+  return { events, log: session.logs.join('\n') };
+}
+
+for (const [modulation, flag, tg, src] of [['c4fm', '-mc', 1, 1], ['cqpsk', '-mq', 10384, 41183]]) {
+  test(`live CF32 P25 ${modulation} voice yields tagged mono PCM and an ordered end`, { timeout: 25_000 }, async () => {
+    const { events, log } = await voiceReplay(['-f1', flag], cu8ToComplex(iqFixture(`p25p1_${modulation}_vc`)));
+    const first = events.find(event => event.pcm?.some(sample => sample !== 0));
+    assert.ok(first, log);
+    assert.equal(first.slot, -1);
+    assert.equal(first.tg, tg);
+    assert.equal(first.src, src);
+    assert.equal(first.enc, 0);
+    assert.equal(first.generation, 7);
+    assert.ok(first.id > 0);
+    assert.equal(first.pcm.length, 160);
+    assert.ok(first.samplePos >= voiceCaptureStart / 6 && first.samplePos < voiceCaptureStart / 6 + 24_000);
+    assert.ok(events.slice(events.indexOf(first) + 1).some(event => event.id === first.id && event.reason > 0));
+  });
+}
+
+test('live CF32 DMR keeps distinct tagged PCM in both slots', { timeout: 25_000 }, async () => {
+  const wav = dmrFixture('dual.wav', ['-t', '3', '-o', 'dual.wav', '--s1', 'voice', '--s2', 'voice', '--pulse', 'rc']);
+  const data = wav.indexOf('data', 12) + 8; // generator writes mono PCM16 with a standard RIFF data chunk
+  assert.equal(wav.readUInt32LE(24), 48_000);
+  const samples = new Float32Array(wav.readUInt32LE(data - 4));
+  let phase = 0;
+  for (let offset = 0; offset < samples.length; offset += 2) {
+    phase += 2 * Math.PI * 1944 / 48_000 * wav.readInt16LE(data + offset) / 9000;
+    samples[offset] = 0.8 * Math.cos(phase);
+    samples[offset + 1] = 0.8 * Math.sin(phase);
+  }
+  const { events, log } = await voiceReplay(['-fs'], samples);
+  const frames = [0, 1].map(slot => events.find(event => event.slot === slot && event.pcm?.some(sample => sample !== 0)));
+  assert.ok(frames[0] && frames[1], log);
+  // The native call epoch is per slot; the worker includes the slot in the public callId.
+  assert.notEqual(`${frames[0].slot}:${frames[0].id}`, `${frames[1].slot}:${frames[1].id}`);
+  assert.deepEqual(frames.map(frame => frame.tg), [100, 101]);
+  assert.deepEqual(frames.map(frame => frame.src), [1001, 1002]);
+  for (const frame of frames) assert.ok(frame.samplePos >= voiceCaptureStart / 6);
+});
 for (const cipher of ['aes_ofb', 'des', 'rc4']) {
   test(`wasm ${cipher} matches upstream known-answer vectors`, () => {
     execFileSync(process.execPath, [join(cryptoTools, `dsd-web-test-${cipher}.cjs`)], { timeout: 10_000 });

@@ -14,7 +14,7 @@ import { linkPair } from './testing';
 test('radio labels follow the selected receiver in snapshots, get and event history and stay out of audio mode', async () => {
   const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
   const db = await openHostDb('scoped-radio-names');
-  const call = { type: 'call', seq: 0, slots: [{ slot: 0, state: 2, src_id: 42, tg_id: 100, radio_scope: 'System A' }] };
+  const call = { type: 'call', seq: 0, slots: [{ slot: 0, state: 2, src_id: 42, tg_id: 100, enc: false, radio_scope: 'System A' }] };
   const row = { source_id: 42, target_id: 100, radio_scope: 'System A' };
   const service = new HostService({ db, identity, snapshot: () => [['call', call]],
     command: async () => ({ what: 'call', data: call }), history: async () => ({ items: [row] }),
@@ -30,13 +30,13 @@ test('radio labels follow the selected receiver in snapshots, get and event hist
     connection.onLive(({ topic, data }) => { if (topic === 'call') snapshots.push(data.slots); });
     await connection.connect();
     await connection.chooseReceiver('spare');
-    expect(snapshots).toEqual([[{ slot: 0, state: 2, src_id: 42, tg_id: 100, src_label: 'main unit' }],
-      [{ slot: 0, state: 2, src_id: 42, tg_id: 100, src_label: 'spare unit' }]]);
+    expect(snapshots).toEqual([[{ slot: 0, state: 2, src_id: 42, tg_id: 100, enc: false, src_label: 'main unit' }],
+      [{ slot: 0, state: 2, src_id: 42, tg_id: 100, enc: false, src_label: 'spare unit' }]]);
     expect(JSON.stringify(await connection.request('get', { what: 'call' }))).toContain('spare unit');
     expect((await connection.history('events')).items).toEqual([{ source_id: 42, target_id: 100, src_label: 'spare unit' }]);
     connection.setMode('audio');
-    expect(JSON.stringify(await connection.request('get', { what: 'call' }))).not.toContain('spare unit');
-    expect((await connection.history('events')).items).toEqual([{ source_id: 42, target_id: 100 }]);
+    await expect(connection.request('get', { what: 'call' })).rejects.toMatchObject({ code: 'denied' });
+    await expect(connection.history('events')).rejects.toMatchObject({ code: 'denied' });
     expect(host.reliable.sent.join('\n')).not.toContain('System A');
   } finally { service.setEnabled(false); db.close(); }
 });

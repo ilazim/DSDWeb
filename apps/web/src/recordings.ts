@@ -47,7 +47,7 @@ export function wavHeader(rate: number, bytes: number) {
 
 type Capture = {
   call: CallSlot; start: string; rate?: number; bytes: number; chunks: Uint8Array<ArrayBuffer>[];
-  protectedAudio: boolean; ambiguous: boolean;
+  protectedAudio: boolean; ambiguous: boolean; nextSample?: number;
 };
 
 async function save(capture: Capture, receiver: string) {
@@ -85,7 +85,7 @@ export async function writeWav(name: string, rate: number, bytes: number, chunks
 }
 
 export function createCallRecorder(changed: () => void, failed: (error: unknown) => void, receiver: string) {
-  const captures = new Map<number, Capture>();
+  const captures = new Map<number | string, Capture>();
   let queue = Promise.resolve();
   let queuedBytes = 0;
   let activeBytes = 0;
@@ -93,9 +93,9 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
   let enabled = false;
   let keysLoaded = false;
   let activeSlots = 0;
-  function finish(slot: number) {
-    const capture = captures.get(slot);
-    captures.delete(slot);
+  function finish(id: number | string) {
+    const capture = captures.get(id);
+    captures.delete(id);
     if (!capture?.bytes) return;
     activeBytes -= capture.bytes;
     queuedBytes += capture.bytes;
@@ -107,6 +107,7 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
     const active = slots.filter((call) => call.state === 2);
     activeSlots = active.length;
     for (const [slot, capture] of captures) {
+      if (typeof slot !== 'number') continue;
       const next = slots.find((call) => call.slot === slot);
       const same = next && next.tg_id === capture.call.tg_id && next.kind === capture.call.kind && next.protocol_label === capture.call.protocol_label
         && (!next.src_id || !capture.call.src_id || next.src_id === capture.call.src_id)
@@ -123,6 +124,28 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
     }
   }
 
+  function append(capture: Capture, bytes: Uint8Array, sampleRate: number, channels: number, slot: number, ambiguous = false) {
+    const frameBytes = channels * 2;
+    const frames = Math.floor(bytes.length / frameBytes);
+    const length = Math.min(frames, Math.floor((maxPendingBytes - queuedBytes - activeBytes) / 2)) * 2;
+    if (length < frames * 2 && !reportedFull) {
+      reportedFull = true;
+      failed(new Error('Recording buffer is full. This call may be truncated.'));
+    }
+    if (!length) return;
+    const mono = new Uint8Array(length);
+    for (let i = 0; i < length; i += 2) {
+      const offset = (i / 2) * frameBytes + slot * 2;
+      mono[i] = bytes[offset]; mono[i + 1] = bytes[offset + 1];
+    }
+    if (!capture.bytes && !mono.some(Boolean)) return;
+    capture.ambiguous ||= ambiguous;
+    capture.rate = sampleRate;
+    capture.bytes += length;
+    activeBytes += length;
+    capture.chunks.push(mono);
+  }
+
   return {
     setEnabled(value: boolean) {
       enabled = value;
@@ -131,31 +154,24 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
     },
     begin(hasKeys: boolean) { keysLoaded = hasKeys; },
     calls,
+    taggedPcm(id: string, call: CallSlot, samples: Int16Array, samplePos: number) {
+      if (!enabled || call.enc !== false) { finish(id); return; }
+      const capture: Capture = captures.get(id) ?? { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [],
+        protectedAudio: false, ambiguous: false };
+      captures.set(id, capture);
+      capture.call = call;
+      // Decoder position has up to a frame of timing granularity. Preserve larger gaps inside a call.
+      const gap = capture.nextSample === undefined ? 0 : samplePos - capture.nextSample;
+      if (capture.bytes && gap >= 160) append(capture, new Uint8Array(Math.min(gap, 8_000) * 2), 8_000, 1, 0);
+      append(capture, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), 8_000, 1, 0);
+      capture.nextSample = samplePos + samples.length;
+    },
+    endCall: (id: string) => finish(id),
     pcm(bytes: Uint8Array, { sampleRate, channels }: { sampleRate: number; channels: number }) {
       for (const [slot, capture] of captures) {
         // The decoder outputs mono for FDMA and interleaved slots for TDMA. A sole FDMA call uses the left channel in Auto.
-        if (slot >= channels) continue;
-        const frameBytes = channels * 2;
-        const frames = Math.floor(bytes.length / frameBytes);
-        const length = Math.min(frames, Math.floor((maxPendingBytes - queuedBytes - activeBytes) / 2)) * 2;
-        if (length < frames * 2 && !reportedFull) {
-          reportedFull = true;
-          failed(new Error('Recording buffer is full. This call may be truncated.'));
-        }
-        if (!length) continue;
-        const mono = new Uint8Array(length);
-        for (let i = 0; i < length; i += 2) {
-          const offset = (i / 2) * frameBytes + slot * 2;
-          mono[i] = bytes[offset]; mono[i + 1] = bytes[offset + 1];
-        }
-        // Discard silent output preceding the first decoded voice samples.
-        if (!capture.bytes && !mono.some(Boolean)) continue;
         // Decoder output can duplicate a slot. With multiple active slots, attribution is not safe for sharing.
-        capture.ambiguous ||= activeSlots > 1;
-        capture.rate = sampleRate;
-        capture.bytes += length;
-        activeBytes += length;
-        capture.chunks.push(mono);
+        if (typeof slot === 'number' && slot < channels) append(capture, bytes, sampleRate, channels, slot, activeSlots > 1);
       }
     },
     end() {

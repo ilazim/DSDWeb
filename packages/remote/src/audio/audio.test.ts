@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, test } from 'vitest';
+import type { TaggedPcmBlock } from '@dsdweb/shared';
 import { builtinRoles, type Role } from '../permissions';
+import type { ReceivePreferences } from '../protocol';
 import { CallTracker, clampDelayMs, compileGate, DelayLine, type CallInfo } from './gate';
 import { ClientMix } from './mix';
+import { HostAudio, type AudioClient, type TaggedAudioSource } from './host-audio';
 import { Resampler } from './resample';
 import { frameSamples, type TrackSink } from './sink';
 
-const call = (tg: number, extra: Partial<CallInfo> = {}): CallInfo => ({ slot: 0, tg_id: tg, enc: false, ...extra });
+const call = (tg: number, extra: Partial<CallInfo> = {}): CallInfo => ({ slot: 0, tg_id: tg, enc: false, kind: 'group', ...extra });
 const role = (extra: Partial<Role> & Pick<Role, 'permissions'>): Role => ({ name: 'Test', ...extra });
 const listen = ['audio.listen'] as const;
 
@@ -69,8 +72,8 @@ describe('call tracker', () => {
   const frame = (...slots: Record<string, unknown>[]) => ({ type: 'call', slots });
   test('follows the active call per slot and holds an ended one briefly for trailing audio', () => {
     const tracker = new CallTracker(500);
-    tracker.update(frame({ slot: 0, state: 2, tg_id: 7, enc: false, tg_text: 'Dispatch' }), 0);
-    expect(tracker.current(10)).toEqual([{ slot: 0, tg_id: 7, enc: false, tg_text: 'Dispatch' }]);
+    tracker.update(frame({ slot: 0, state: 2, tg_id: 7, kind: 2, enc: false, tg_text: 'Dispatch' }), 0);
+    expect(tracker.current(10)).toEqual([call(7, { tg_text: 'Dispatch' })]);
     tracker.update(frame({ slot: 0, state: 3, tg_id: 7 }), 100);
     expect(tracker.current(300)).toHaveLength(1);
     expect(tracker.current(700)).toEqual([]);
@@ -79,7 +82,7 @@ describe('call tracker', () => {
   test('takes encryption from the decoder and ignores malformed slots', () => {
     const tracker = new CallTracker();
     tracker.update(frame({ slot: 0, state: 2, tg_id: 1, enc: true }, { slot: 99, state: 2, tg_id: 2 }, { slot: 1, state: 2, tg_id: -1 }, null as never), 0);
-    expect(tracker.current(0)).toEqual([{ slot: 0, tg_id: 1, enc: true }]);
+    expect(tracker.current(0)).toEqual([call(1, { enc: true, kind: 'other' }), call(-1, { slot: 1, enc: null, kind: 'other' })]);
   });
 
   test('an idle slot never labels audio', () => {
@@ -113,6 +116,16 @@ describe('delay line bounds', () => {
     const line = new DelayLine<number>(120_000, { slackMs: 0, maxItems: 100 });
     for (let i = 0; i < 10_000; i++) line.push(i, i * 20, 20);
     expect(line.size).toBe(100);
+  });
+
+  test('the source-reference budget drops the oldest ticks and accounts for partial revocations', () => {
+    const line = new DelayLine<number[]>(1000, { maxWeight: 3 });
+    line.push([1, 2], 0, 20, 2);
+    line.push([3, 4], 20, 20, 2);
+    expect(line.overflowed).toBe(1);
+    line.discard((sources) => { sources.pop(); return false; }, (sources) => sources.length);
+    line.push([5, 6], 40, 20, 2);
+    expect(line.release(1050)).toEqual([[3], [5, 6]]);
   });
 
   test('a delay beyond the maximum is clamped', () => {
@@ -270,3 +283,106 @@ describe('resampler', () => {
     expect(next[0]).toBeGreaterThan(2000 / 32768);
   });
 });
+
+test('tagged lanes align once and each listener receives only its own group', () => {
+  const { audio, feed, listener, tick } = taggedHost();
+  const a = listener({ selection: { kind: 'only', ids: [100] }, audioMode: 'mix' });
+  const b = listener({ selection: { kind: 'only', ids: [200] }, audioMode: 'priority' });
+  feed(100, 8192);
+  feed(200, -16384);
+  tick(100);
+  expect(a.writes.at(-1)?.frame.at(-1)).toBe(0.25);
+  expect(b.writes.at(-1)?.frame.at(-1)).toBe(-0.5);
+  expect(a.audible.at(-1)).toEqual([100]);
+  expect(b.audible.at(-1)).toEqual([200]);
+  audio.close();
+});
+
+test('revoking one delayed source preserves the other and never replays the revoked contribution', () => {
+  const { audio, feed, listener, tick } = taggedHost();
+  const a = listener({ selection: { kind: 'allAllowed' }, audioMode: 'mix' }, 1);
+  feed(100, 8192);
+  feed(200, -16384);
+  tick(60);
+  audio.revokeTaggedSource('100');
+  tick(1060);
+  expect(a.writes.at(-1)?.frame.at(-1)).toBe(-0.5);
+  expect(a.audible.at(-1)).toEqual([200]);
+  audio.close();
+});
+
+test('editing selection during alignment or delay permanently removes ineligible samples', () => {
+  for (const editAt of [20, 60]) {
+    const { audio, feed, listener, tick } = taggedHost();
+    const all = { selection: { kind: 'allAllowed' }, audioMode: 'mix' } as const;
+    const a = listener(all, 1);
+    feed(100, 8192);
+    feed(200, -16384);
+    tick(editAt);
+    a.update({ selection: { kind: 'only', ids: [200] }, audioMode: 'priority' });
+    a.update(all);
+    tick(1060);
+    expect(a.writes.at(-1)?.frame.at(-1)).toBe(-0.5);
+    audio.close();
+  }
+});
+
+test('mix averages contributors and priority picks the highest ranked permitted source', () => {
+  const { audio, feed, listener, tick } = taggedHost();
+  const a = listener({ selection: { kind: 'allAllowed' }, audioMode: 'mix' });
+  const b = listener({ selection: { kind: 'allAllowed' }, audioMode: 'priority' });
+  feed(100, 8192, { priority: 2 });
+  feed(200, -16384, { priority: 1 });
+  feed(300, 32767, { priority: 3, enc: true });
+  feed(400, 32767, { priority: 4, streamAllowed: false });
+  tick(60);
+  expect(a.writes.at(-1)?.frame.at(-1)).toBe(-0.125);
+  expect(b.writes.at(-1)?.frame.at(-1)).toBe(0.25);
+  expect(a.audible.at(-1)).toEqual([100, 200]);
+  expect(b.audible.at(-1)).toEqual([100]);
+  audio.close();
+});
+
+test('legacy PCM does not release a queued call after its encryption classification changes', () => {
+  const { audio, listener, tick } = taggedHost();
+  const a = listener({ selection: { kind: 'only', ids: [100] }, audioMode: 'priority' }, 1);
+  const update = (enc: boolean) => audio.pushCall({ slots: [{ slot: 0, state: 2, kind: 2, tg_id: 100, call_epoch: '1', enc }] });
+  update(false);
+  audio.pushPcm(new Uint8Array(new Int16Array(160).fill(8192).buffer), { sampleRate: 8000, channels: 1 });
+  expect(audio.stats()[0]?.gated).toBe(0);
+  update(true);
+  tick(1000);
+  expect(a.writes.every(({ frame }) => peak(frame) === 0)).toBe(true);
+  audio.close();
+});
+
+function taggedHost() {
+  let now = 0;
+  const sinks: TrackSink[] = [];
+  const audio = new HostAudio({ now: () => now, manualTick: true, createSink: () => sinks.shift()! });
+  return {
+    audio,
+    tick(at: number) { now = at; audio.tick(); },
+    feed(tg: number, value: number, extra: Partial<TaggedAudioSource> = {}) {
+      const block: TaggedPcmBlock = { lane: `lane-${tg}`, generation: 1, callId: String(tg), slot: 0,
+        samplePos: 0, samples: new Int16Array(160).fill(value) };
+      const { lane, generation, callId, slot } = block;
+      audio.setTaggedSource({ lane, generation, callId, slot, tg, src: 123, enc: false, kind: 'group', streamAllowed: true, ...extra });
+      audio.pushTaggedPcm(block);
+    },
+    listener(preferences: ReceivePreferences, delaySeconds = 0) {
+      const { sink, writes } = fakeSink();
+      sinks.push(sink);
+      const audible: number[][] = [];
+      let update!: (preferences: ReceivePreferences) => void;
+      const client: AudioClient = {
+        ready: true, peer: undefined, role: { ...builtinRoles.listener, delaySeconds }, receivePreferences: preferences,
+        onReady() {}, onClose() {}, onRoleChange() {}, onRtc() {}, sendRtc: () => false,
+        onReceivePreferences(listener) { update = listener; },
+        publishAudible(_delay, calls) { audible.push(calls.map((entry) => entry.tg_id)); return true; },
+      };
+      audio.attach(client);
+      return { writes, audible, update };
+    },
+  };
+}

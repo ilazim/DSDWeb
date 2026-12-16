@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { channelsFor, createPcmRing, pcmHeader, pcmRate, type PcmRing } from './pcm-ring';
-import type { VoiceMode } from './index';
+import { createPcmRing, pcmHeader, pcmRate, type PcmChannels, type PcmRing } from './pcm-ring';
 
 export interface EngineAudioStats {
   /** Decoder-rate frames written to the ring, including frames later dropped. */
@@ -106,9 +105,9 @@ export function createAudio(isActive: () => boolean) {
 
   return {
     audio,
-    begin(mode: VoiceMode) {
-      ring = graph ? createPcmRing(channelsFor(mode)) : undefined;
-      if (ring) graph?.player.port.postMessage({ ring, sourceRate: pcmRate, prebuffer: prebufferFrames });
+    begin(channels: PcmChannels, external = false) {
+      ring = graph ? createPcmRing(channels) : undefined;
+      if (ring) graph?.player.port.postMessage({ ring, sourceRate: pcmRate, prebuffer: external ? pcmRate * 0.12 : prebufferFrames });
       return ring;
     },
   };

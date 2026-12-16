@@ -41,3 +41,24 @@ test('allow-list policy silences a talkgroup that is not listed', async ({ page 
   expect(await page.evaluate((csv) => window.policyPcm('p25p1_c4fm_vc', csv), header + '999,A,Other,X\n')).toBe(0);
   expect(await page.evaluate((csv) => window.policyPcm('p25p1_c4fm_vc', csv), header + '1,A,One,X\n')).toBeGreaterThan(1000);
 });
+
+test('voice worker reassigns the complex ring and keeps tagged call events ordered', async ({ page }) => {
+  await page.goto('/tests/e2e/worker.html');
+  await page.waitForFunction(() => typeof window.playComplexVoice === 'function');
+  const { exit, timeline } = await page.evaluate(() => window.playComplexVoice());
+  expect(exit).toEqual({ code: 0, stopped: false });
+  const ids = new Set<string>();
+  for (const generation of [1, 2]) {
+    const audio = timeline.findIndex(event => event.generation === generation && event.state === 'pcm');
+    expect(audio).toBeGreaterThan(0);
+    const { callId, slot, samplePos } = timeline[audio];
+    expect(slot).toBeNull();
+    expect(samplePos).toBeGreaterThanOrEqual(generation * 80_000);
+    const start = timeline.findIndex(event => event.callId === callId && event.state === 'start');
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(start).toBeLessThan(audio);
+    expect(timeline.findIndex(event => event.callId === callId && event.state === 'end')).toBeGreaterThan(audio);
+    ids.add(callId);
+  }
+  expect(ids.size).toBe(2);
+});

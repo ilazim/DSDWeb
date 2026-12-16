@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { InputRing } from '@dsdweb/shared';
+import { ringWriter, type RingDescriptor } from '@dsdweb/channelizer/ring';
 import { createBulkReader, describeUsbError, openRadio, retryableControlError, sleep } from './rtl-device';
 import { rtlTransport } from './rtl-transport';
 
@@ -24,6 +25,7 @@ export interface RtlWorkerStart extends InputRing {
   sampleRate: number;
   autoPpm?: boolean;
   ppm?: number;
+  rawTap?: RingDescriptor<'cu8'>;
 }
 
 export async function runRadio(
@@ -32,6 +34,10 @@ export async function runRadio(
 ) {
   const transport = rtlTransport(start);
   const bulk = createBulkReader(device);
+  const tap = start.rawTap && ringWriter(start.rawTap);
+  let epoch = 1;
+  let samplePos = 0;
+  let gap = true;
   let handle: Awaited<ReturnType<typeof openRadio>> | undefined;
   const status: RtlStatus = { requestedFrequencyHz: 0, frequencyHz: 0, sampleRate: 0, bytesRead: 0, droppedBytes: 0, recoveries: 0, ppm: start.ppm ?? 0 };
   let auto = start.autoPpm === true;
@@ -48,11 +54,49 @@ export async function runRadio(
   // While auto-PPM is on, the decoder's 0x05 commands are its measurements and always apply.
   const overrides = new Set<RtlSetting['key']>();
 
+  function resetCapture() {
+    epoch++;
+    samplePos = 0;
+    gap = true;
+  }
+
+  async function drain() {
+    const discarded = await bulk.drain();
+    if (!tap || !discarded.length) return;
+    for (const transfer of discarded) {
+      if (transfer instanceof Error || transfer.status !== 'ok' || !transfer.data || transfer.data.byteLength % 2) {
+        resetCapture();
+        return;
+      }
+      samplePos += transfer.data.byteLength / 2;
+    }
+    gap = true;
+  }
+
+  async function resetBuffer(radio: NonNullable<typeof handle>['radio']) {
+    if (tap) resetCapture();
+    await radio.resetBuffer();
+  }
+
+  async function applyPpm(radio: NonNullable<typeof handle>['radio'], value: number) {
+    await radio.setFrequencyCorrection(value);
+    if (tap) {
+      // WebRTLSDR reprograms both values internally on PPM changes but discards their returns.
+      // Refresh the applied values before publishing a new capture epoch.
+      if (requestedRate) status.sampleRate = await radio.setSampleRate(requestedRate);
+      if (status.requestedFrequencyHz) status.frequencyHz = await radio.setCenterFrequency(status.requestedFrequencyHz);
+    }
+    await resetBuffer(radio);
+    ppm = status.ppm = value;
+  }
+
   async function reopen() {
+    if (tap) resetCapture();
     if (device.opened) await device.close(); // The failed control pipe is not safe for tuner power-down writes.
     handle = await open(device);
+    if (tap) await handle.radio.setFrequencyCorrection(ppm);
     if (requestedRate) status.sampleRate = await handle.radio.setSampleRate(requestedRate);
-    await handle.radio.setFrequencyCorrection(ppm);
+    if (!tap) await handle.radio.setFrequencyCorrection(ppm);
     await handle.radio.setGain(manual ? gain : null);
     await handle.radio.setDirectSamplingMethod(direct);
     await handle.setDigitalAgc(agc);
@@ -88,20 +132,20 @@ export async function runRadio(
       let command;
       while (transport.running && (command = transport.command())) {
         // Drain all submitted transfers before writes to tuner/demodulator registers.
-        await bulk.drain();
+        await drain();
         if (!transport.running) break;
         const { code, value } = command;
         await withRecovery(async ({ radio, setDigitalAgc }) => {
           switch (code) {
             case 1:
               status.frequencyHz = await radio.setCenterFrequency(value);
-              await radio.resetBuffer();
+              await resetBuffer(radio);
               status.requestedFrequencyHz = value;
               break;
             case 2:
               if (value !== requestedRate) {
                 status.sampleRate = await radio.setSampleRate(value);
-                await radio.resetBuffer();
+                await resetBuffer(radio);
                 requestedRate = value;
               }
               break;
@@ -117,9 +161,7 @@ export async function runRadio(
               break;
             case 5:
               if (!auto && overrides.has('ppm')) break;
-              await radio.setFrequencyCorrection(value);
-              await radio.resetBuffer();
-              ppm = status.ppm = value;
+              await applyPpm(radio, value);
               break;
             case 8:
               await setDigitalAgc(value !== 0);
@@ -127,7 +169,10 @@ export async function runRadio(
               break;
             case 9:
               await radio.setDirectSamplingMethod(value);
-              await radio.resetBuffer();
+              if (tap && status.requestedFrequencyHz && value !== direct) {
+                status.frequencyHz = await radio.setCenterFrequency(status.requestedFrequencyHz);
+              }
+              await resetBuffer(radio);
               direct = value;
               break;
             case 14:
@@ -140,7 +185,7 @@ export async function runRadio(
         if (code === 1 || code === 2 || code === 5) post({ type: 'status', status: { ...status } });
       }
       for (const setting of settings.splice(0)) {
-        await bulk.drain();
+        await drain();
         if (!transport.running) break;
         if (setting.key === 'autoPpm') {
           auto = Boolean(setting.value);
@@ -156,9 +201,7 @@ export async function runRadio(
               manual = value !== null;
               gain = value ?? 0;
             } else if (setting.key === 'ppm') {
-              await radio.setFrequencyCorrection(Number(setting.value));
-              await radio.resetBuffer();
-              ppm = status.ppm = Number(setting.value);
+              await applyPpm(radio, Number(setting.value));
               auto = false;
             } else {
               await radio.enableBiasTee(Boolean(setting.value));
@@ -176,6 +219,16 @@ export async function runRadio(
       const bytes = await bulk.read();
       status.bytesRead += bytes.length;
       if (!transport.write(bytes)) status.droppedBytes += bytes.length;
+      // Bulk endpoint bytes are unchanged, before the native widening/Fs/4 path.
+      if (tap && bytes.length) {
+        const step = start.rawTap!.blockSamples * 2;
+        for (let i = 0; i < bytes.length; i += step) {
+          const data = bytes.subarray(i, i + step);
+          tap.write(data, { samplePos, epoch, gap, rateHz: status.sampleRate, centerHz: status.frequencyHz });
+          samplePos += data.length / 2;
+          gap = false;
+        }
+      }
       if (performance.now() >= nextStatus) {
         post({ type: 'status', status: { ...status } });
         nextStatus = performance.now() + 250;
@@ -185,6 +238,7 @@ export async function runRadio(
     post({ type: 'error', message: describeUsbError(error) });
   } finally {
     transport.close();
+    tap?.close();
     await bulk.drain();
     try { if (device.opened) await handle?.radio.close(); }
     finally { if (device.opened) await device.close(); }

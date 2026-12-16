@@ -65,7 +65,7 @@ export function ReceiverPanel({ command }: { command?: ApiCommand }) {
       <Head title="Calls" id="receiver-title">{calls.length ? `${live} / ${calls.length}` : ''}</Head>
       {calls.length ? <table className="grid">
         <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>Voice</th><th>State</th></tr></thead>
-        <tbody>{calls.map((call) => <CallRow key={`${call.slot}:${call.tg_id}`} call={call} decoding={decoding}
+        <tbody>{calls.map((call) => <CallRow key={call.callId ?? `${call.slot}:${call.tg_id}`} call={call} decoding={decoding}
           command={trunking ? command : undefined} />)}</tbody>
       </table> : <p className="empty-row">{decoding ? 'Listening for digital voice…' : 'No calls decoded yet.'}</p>}
     </section>
