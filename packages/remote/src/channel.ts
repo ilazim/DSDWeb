@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { limits } from './protocol';
 
 /** The part of a data channel the session code uses, so tests can run without WebRTC. */
 export interface Channel {
@@ -37,10 +38,16 @@ export function wrapDataChannel(channel: RTCDataChannel): Channel {
   if (known) return known;
   const messages: ((data: unknown) => void)[] = [];
   const closers: (() => void)[] = [];
-  const early: unknown[] = [];
+  const early: string[] = [];
+  // Cap both the number of frames and the total retained text before the session can validate it.
+  let earlyLength = 0;
   channel.addEventListener('message', (event) => {
-    if (messages.length) messages.forEach((listener) => listener(event.data));
-    else if (early.length < maxEarly) early.push(event.data);
+    const data: unknown = event.data;
+    if (messages.length && !early.length) messages.forEach((listener) => listener(data));
+    else if (typeof data === 'string' && early.length < maxEarly && earlyLength + data.length <= limits.reliableBytes) {
+      early.push(data);
+      earlyLength += data.length;
+    }
   });
   channel.addEventListener('close', () => closers.forEach((listener) => listener()));
   const result: Channel = {
@@ -50,7 +57,10 @@ export function wrapDataChannel(channel: RTCDataChannel): Channel {
     close: () => channel.close(),
     onMessage: (listener) => {
       messages.push(listener);
-      if (early.length) queueMicrotask(() => { for (const data of early.splice(0)) messages.forEach((each) => each(data)); });
+      if (early.length) queueMicrotask(() => {
+        earlyLength = 0;
+        for (const data of early.splice(0)) messages.forEach((each) => each(data));
+      });
     },
     onClose: (listener) => { closers.push(listener); },
   };

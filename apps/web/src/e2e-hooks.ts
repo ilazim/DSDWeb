@@ -21,8 +21,16 @@ function install() {
       /** Password sign-in for the live internet test (no email is sent). The app's own session handling takes over from there. */
       signIn: async (email: string, password: string) => {
         if (!syncClient) return { ok: false, error: 'accounts are not configured in this build' };
-        const { error } = await syncClient.auth.signInWithPassword({ email, password });
-        return error ? { ok: false, error: error.message } : { ok: true };
+        const { data, error } = await syncClient.auth.signInWithPassword({ email, password });
+        return error ? { ok: false, error: error.code ?? 'sign-in failed' } : { ok: true, userId: data.user.id };
+      },
+      /** Uses the host's existing account session; the database still enforces owner-only deletion. */
+      deleteTestReceiver: async (name: string, ownerId: string) => {
+        if (!syncClient || !/^e2e-internet-[\da-f-]{36}$/.test(name)) throw new Error('Invalid test receiver.');
+        const { data, error } = await syncClient.from('remote_servers').delete()
+          .eq('owner_id', ownerId).eq('name', name).select('id');
+        if (error) throw new Error(`Test receiver cleanup failed (${error.code}).`);
+        return data.length;
       },
     },
   });

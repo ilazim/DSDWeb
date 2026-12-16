@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 const port = Number(process.env.DSDWEB_TEST_PORT ?? 8791);
 const previewPort = port + 1;
 const previewURL = `http://127.0.0.1:${previewPort}`;
+const { SUPABASE_TEST_URL, SUPABASE_TEST_KEY } = process.env;
 const captureArgs = [
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   `--use-file-for-fake-audio-capture=${resolve('build/test-results/wav/p25p1_c4fm_vc.wav')}`,
@@ -30,6 +31,12 @@ export default defineConfig({
     command: `corepack pnpm --filter @dsdweb/web exec vite build --outDir out/e2e --emptyOutDir && corepack pnpm --filter @dsdweb/web exec vite preview --outDir out/e2e --host 127.0.0.1 --port ${previewPort} --strictPort`,
     url: previewURL,
     timeout: 240_000,
-    env: { DSDWEB_E2E: '1' },
+    env: {
+      DSDWEB_E2E: '1',
+      ...(SUPABASE_TEST_URL && SUPABASE_TEST_KEY && {
+        VITE_SUPABASE_URL: SUPABASE_TEST_URL,
+        VITE_SUPABASE_ANON_KEY: SUPABASE_TEST_KEY,
+      }),
+    },
   }],
 });

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, test } from 'vitest';
 import { wrapDataChannel } from './channel';
+import { acceptOffer, reliableLabel, spectrumLabel } from './peer';
+import { limits } from './protocol';
 
 class FakeChannel extends EventTarget {
   readyState = 'open';
@@ -41,11 +43,36 @@ describe('wrapDataChannel', () => {
   test('the buffer of early messages is bounded', async () => {
     const channel = fake();
     const wrapper = wrap(channel);
-    for (let i = 0; i < 1000; i++) channel.receive(i);
+    channel.receive('x'.repeat(limits.reliableBytes + 1));
+    for (let i = 0; i < 1000; i++) channel.receive(String(i));
     const seen: unknown[] = [];
     wrapper.onMessage((data) => seen.push(data));
     await Promise.resolve();
     expect(seen.length).toBe(64);
-    expect(seen[0]).toBe(0);
+    expect(seen[0]).toBe('0');
   });
+});
+
+test('the host receives hello even when it arrives before the second WebRTC channel', async () => {
+  const sdp = `a=fingerprint:sha-256 ${'AB:'.repeat(31)}AB\r\n`;
+  const peer = Object.assign(new EventTarget(), {
+    iceGatheringState: 'complete', localDescription: { sdp }, remoteDescription: { sdp },
+    async createAnswer() { return { type: 'answer', sdp }; },
+    async setRemoteDescription() {},
+    async setLocalDescription() {},
+    close() {},
+  });
+  const open = (label: string) => {
+    const channel = Object.assign(fake(), { label });
+    peer.dispatchEvent(Object.assign(new Event('datachannel'), { channel }));
+    return channel;
+  };
+  const { link } = await acceptOffer({ type: 'offer', sdp }, { createPeer: () => peer as unknown as RTCPeerConnection });
+  open(reliableLabel).receive('hello');
+  open(spectrumLabel);
+  const { reliable } = await link;
+  const received: unknown[] = [];
+  reliable.onMessage((data) => received.push(data));
+  await Promise.resolve();
+  expect(received).toEqual(['hello']);
 });
