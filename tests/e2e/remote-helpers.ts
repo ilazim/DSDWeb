@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { expect, type Browser, type Page } from '@playwright/test';
+import { expect, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
 import { join, resolve } from 'node:path';
 
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
 
-export async function openApp(browser: Browser, url: string, remoteDebug = false, lockIdleMs?: number) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+export async function openApp(browser: Browser, url: string, remoteDebug = false, lockIdleMs?: number, options?: BrowserContextOptions) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options });
   await context.addInitScript(({ debug, idle }) => {
     localStorage.setItem('dsdweb.theme', 'dark');
     if (debug) localStorage.setItem('dsdweb.remote.debug', '1');
@@ -78,7 +78,9 @@ export async function pair(host: Page, client: Page, role: string, name: string)
   expect(invite).toMatch(/^dsdweb-invite1\./);
   await expect(host.getByRole('img', { name: 'Invite QR code' })).toBeVisible();
 
-  await client.getByRole('tab', { name: 'Remote' }).click();
+  if (await client.getByRole('tab', { name: 'Remote' }).isVisible()) {
+    await client.getByRole('tab', { name: 'Remote' }).click();
+  }
   await client.getByLabel('Invite', { exact: true }).fill(invite);
   await client.getByLabel('Device name').fill(name);
   await client.getByRole('button', { name: 'Create offer' }).click();
