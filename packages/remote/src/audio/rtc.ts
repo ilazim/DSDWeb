@@ -3,10 +3,10 @@
 export const opusBitrate = 32_000;
 
 /** Asks the Opus encoder for mono, DTX (silence costs almost nothing) and a 32 kb/s cap. Other lines are untouched. */
-export function withOpusParams(sdp: string): string {
+export function withOpusParams(sdp: string, bitrate = opusBitrate): string {
   const opus = /^a=rtpmap:(\d+) opus\/48000/im.exec(sdp)?.[1];
   if (!opus) return sdp;
-  const wanted = ['stereo=0', 'sprop-stereo=0', 'usedtx=1', `maxaveragebitrate=${opusBitrate}`];
+  const wanted = ['stereo=0', 'sprop-stereo=0', 'usedtx=1', `maxaveragebitrate=${bitrate}`];
   return sdp.replace(new RegExp(`^a=fmtp:${opus} (.*)$`, 'im'), (_line, params: string) => {
     const kept = params.split(';').map((item) => item.trim()).filter((item) => item && !wanted.some((name) => item.startsWith(`${name.split('=')[0]}=`)));
     return `a=fmtp:${opus} ${[...kept, ...wanted].join(';')}`;
@@ -16,6 +16,7 @@ export function withOpusParams(sdp: string): string {
 export interface Negotiator {
   /** Adds, swaps or removes the audio track and renegotiates in-band. One negotiation at a time. */
   setTrack(track: MediaStreamTrack | undefined): Promise<void>;
+  setBitrate(bitrate: number): Promise<void>;
   answer(sdp: string): void;
   close(): void;
 }
@@ -31,6 +32,7 @@ export function negotiator(pc: RTCPeerConnection, send: (sdp: string) => boolean
   let running = false;
   let dirty = false;
   let closed = false;
+  let bitrate = opusBitrate;
 
   async function apply() {
     const want = wanted;
@@ -46,7 +48,8 @@ export function negotiator(pc: RTCPeerConnection, send: (sdp: string) => boolean
       transceiver.direction = 'inactive';
     } else return;
     const offer = await pc.createOffer();
-    const sdp = withOpusParams(offer.sdp ?? '');
+    const targetBitrate = bitrate;
+    const sdp = withOpusParams(offer.sdp ?? '', targetBitrate);
     await pc.setLocalDescription({ type: 'offer', sdp });
     const answered = new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => { waiting = undefined; reject(new Error('audio negotiation timed out')); }, timeoutMs);
@@ -59,7 +62,7 @@ export function negotiator(pc: RTCPeerConnection, send: (sdp: string) => boolean
       const sender = transceiver!.sender;
       const parameters = sender.getParameters();
       if (parameters.encodings?.[0]) {
-        parameters.encodings[0].maxBitrate = opusBitrate;
+        parameters.encodings[0].maxBitrate = targetBitrate;
         await sender.setParameters(parameters).catch(() => undefined);
       }
     }
@@ -75,6 +78,11 @@ export function negotiator(pc: RTCPeerConnection, send: (sdp: string) => boolean
 
   return {
     setTrack(track) { wanted = track; return run(); },
+    async setBitrate(next) {
+      if (next === bitrate) return;
+      bitrate = next;
+      if (wanted) await run();
+    },
     answer(sdp) { waiting?.(sdp); },
     close() { closed = true; wanted = undefined; waiting = undefined; },
   };

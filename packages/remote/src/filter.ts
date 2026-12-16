@@ -104,6 +104,7 @@ export function filterHistoryItem(role: Role, kind: 'events' | 'recordings', ite
   }
   if (!hasPermission(role, 'history.recordings')) return undefined;
   if (item.enc === true && !hasPermission(role, 'audio.decrypted')) return undefined;
+  if (typeof item.tg_id === 'number' && role.mutedTalkgroups?.includes(item.tg_id)) return undefined;
   const entry = pick(item, set('id', 'start', 'durationMs', 'tg_id', 'src_id', 'tg_text', 'src_text', 'protocol_label', 'enc', 'bytes'));
   return rowAllowed(role, entry, 'tg_id') ? scrub(entry) as Obj : undefined;
 }

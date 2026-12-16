@@ -4,13 +4,14 @@ import { useEffect, useState } from 'react';
 import { AudioPanel } from './audio-panel';
 import { useHostHealth } from './host-health';
 import { LockSection } from './lock-section';
+import { canStoreRecordings } from './recording-panel';
 import { createReceiver } from './receiver-store';
 import { receiverAudio } from './remote-host';
 import { useReplay } from './replay';
 import { SourcePanel } from './source-panel';
 import { Head, Readout } from './ui';
 
-const bandwidth = { full: 'Full', low: 'Low', audio: 'Audio only' };
+const bandwidth = { full: 'Full', low: 'Low', audio: 'Audio only', text: 'Text only' };
 const wakeLabel = { held: 'Held', released: 'Released', requesting: 'Requesting', unsupported: 'Unavailable', denied: 'Denied', off: 'Off' };
 const candidate = { host: 'Host', srflx: 'srflx', relay: 'Relay', unknown: '—' };
 const inputLabel = { none: 'No input', wav: 'WAV file', iq: 'I/Q replay', 'rtl-sdr': 'RTL-SDR', bridge: 'Network bridge', microphone: 'Microphone' };
@@ -106,6 +107,9 @@ function ExtraReceiver({ id, name, service, remove }: { id: string; name: string
     <SourcePanel receiver={id} busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} recovering={recovering}
       live={replay.live} onStart={replay.start} onStop={replay.stop} />
     <AudioPanel audio={replay.audio} error={replay.audioError} />
+    <label className="check"><input type="checkbox" checked={replay.recording} disabled={!canStoreRecordings()}
+      onChange={(event) => replay.setRecording(event.target.checked)} /> Record calls on {name}</label>
+    {replay.captureError && <p className="alert" role="alert">{replay.captureError}</p>}
     <LockSection service={service} receiver={id} />
   </section>;
 }

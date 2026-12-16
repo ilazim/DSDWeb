@@ -34,7 +34,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   const [recording, setRecording] = useState(false);
   const [recordingsRevision, setRecordingsRevision] = useState(0);
   const [captureError, setCaptureError] = useState('');
-  const [recorder] = useState(() => createCallRecorder(() => setRecordingsRevision((n) => n + 1), (error) => setCaptureError(String(error))));
+  const [recorder] = useState(() => createCallRecorder(() => setRecordingsRevision((n) => n + 1), (error) => setCaptureError(String(error)), id));
   const [feed] = useState(() => hostAudio.forReceiver(id));
 
   useEffect(() => {
@@ -150,6 +150,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     setVisuals(reader);
     const keys = await selectedSessionKeys().catch(() => undefined);
     if (current !== revision.current) return;
+    recorder.begin(Boolean(keys?.length));
     await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, visuals: plotsNow.current,
       onPcm: (bytes, format) => { recorder.pcm(bytes, format); feed.onPcm(bytes, format); }, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
   }
