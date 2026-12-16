@@ -101,6 +101,8 @@ test('a call that becomes protected while get is pending cannot leave from a sta
   host.publish('call', { ...call, slots: [slot(100, 2, true)] });
   complete({ what: 'call', data: call });
   await expect(pending).resolves.toMatchObject({ what: 'call', data: { slots: [] } });
+  execute.mockResolvedValueOnce({ what: 'call', data: call });
+  await expect(client.request('get', { what: 'call' })).resolves.toMatchObject({ what: 'call', data: { slots: [] } });
   client.close();
 });
 

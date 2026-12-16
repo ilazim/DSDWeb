@@ -482,7 +482,6 @@ export class HostConnection {
     const receiverRevision = this.#receiverRevision;
     const roleRevision = this.#roleRevision;
     const bandwidthRevision = this.#bandwidthRevision;
-    const callAtRequest = this.#latestCall;
     const holdsGrant = control ? lock?.lease(clientKey) : undefined;
     const stillAllowed = () => this.#state === 'ready' && this.#receiverRevision === receiverRevision && this.#roleRevision === roleRevision && Boolean(this.#role
       && hasPermission(this.#role, decision.permission) && (!holdsGrant || holdsGrant()));
@@ -495,7 +494,7 @@ export class HostConnection {
       if (command === 'get') {
         const topic = decision.params?.what as Topic;
         const latest = this.#latestCall;
-        const data = topic === 'call' && latest !== undefined && latest !== callAtRequest ? { what: 'call', data: latest } : result;
+        const data = topic === 'call' && latest !== undefined ? { what: 'call', data: latest } : result;
         const filtered = filterGetResult(current, data, this.#options.radioNames?.(receiver), this.#receivePreferences.selection, topic);
         if (bandwidthRevision !== this.#bandwidthRevision || !modeAllowsTopic(this.#mode, topic)) {
           return this.#reply(id, false, { code: 'denied', message: 'Unavailable in this bandwidth mode' });
