@@ -517,12 +517,6 @@ function reconnect(current: ConnectionRun, minimumDelay = 0) {
 function connectionEnded(current: ConnectionRun, error: unknown) {
   if (run !== current) return;
   const phase = useRemote.getState().phase;
-  // An authenticated replacement in another tab owns the browser's saved reconnect target now.
-  if (phase === 'connected' && error instanceof RemoteError && error.code === 'busy') {
-    stopRun();
-    useRemote.setState({ phase: 'closed', error: error.message, retry: undefined });
-    return;
-  }
   const transient = (error instanceof RemoteError && ['closed', 'timeout', 'busy'].includes(error.code))
     || (error instanceof DOMException && error.name === 'TimeoutError');
   if (current.access && current.readyToRetry && transient && current.attempt < retryDelays.length) {

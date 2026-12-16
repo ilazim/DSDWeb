@@ -133,7 +133,6 @@ export class HostConnection {
     const stop = this.#state === 'ready' && (
       reason === 'sharing off' ? 'Sharing was turned off.' :
       reason === 'disconnected by host' ? 'The host disconnected this device.' :
-      reason === 'replaced' ? 'This device connected again in another session.' :
       reason === 'expired' ? 'Invite access has expired.' :
       ['revoked', 'removed', 'banned', 'unknown'].includes(reason) ? 'This device no longer has access.' : undefined
     );
@@ -142,7 +141,7 @@ export class HostConnection {
     const channel = this.#options.link.reliable;
     if (stop && channel.open && channel.bufferedAmount < maxBuffered) {
       try {
-        channel.send(encodeMessage({ ...envelope('error'), error: { code: reason === 'replaced' ? 'busy' : 'denied', message: stop } }));
+        channel.send(encodeMessage({ ...envelope('error'), error: { code: 'denied', message: stop } }));
         notified = true;
       } catch { /* The connection is already lost. */ }
     }

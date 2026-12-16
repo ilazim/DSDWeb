@@ -371,8 +371,8 @@ export class ClientConnection {
       case 'reply': case 'history_page': this.#settle(message.id, message); return;
       case 'error':
         if (message.id) this.#settle(message.id, message);
-        else if (message.error.code === 'denied' || message.error.code === 'busy') {
-          this.#end(new RemoteError(message.error.code, `The receiver closed the connection. ${message.error.message}`));
+        else if (message.error.code === 'denied') {
+          this.#end(new RemoteError('denied', `The receiver closed the connection. ${message.error.message}`));
           this.#options.link.close();
         }
         return;
