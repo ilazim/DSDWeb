@@ -72,6 +72,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
   const visualWrite = hasIq && visualBuffer ? createVisualWriter(visualBuffer) : undefined;
   const lane = input.kind === 'complex-ring' ? input.lane : 'receiver';
   let voiceRing: ReturnType<typeof openComplexRing> | undefined;
+  const sessionId = taggedPcm ? crypto.randomUUID() : '';
   const calls = new Map<number, VoiceCallEvent>();
   function endCall(slot: number, reason: VoiceCallEvent['reason']) {
     const call = calls.get(slot);
@@ -105,7 +106,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
     voiceGeneration: () => voiceRing?.generation ?? 0,
     visualWrite,
     voiceOutput: taggedPcm ? (slot, epoch, generation, tg, src, enc, reason, samplePos, pcm) => {
-      const callId = `${lane}:${generation}:${slot}:${epoch}`;
+      const callId = `${sessionId}:${generation}:${slot}:${epoch}`;
       const previous = calls.get(slot);
       if (!pcm) {
         if (previous?.callId === callId) endCall(slot, reason === 1 ? 'terminator' : reason === 2 ? 'timeout' : 'reset');

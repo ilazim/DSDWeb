@@ -31,7 +31,11 @@ main(int argc, char** argv) {
     }
     size_t count = 0;
     float* samples = modulate(symbols, sizeof symbols / sizeof symbols[0], &count);
-    write_wav("control.wav", samples, count, 0.0);
+    FILE* file = fopen("control.wav", "wb");
+    if (!file) {
+        die("cannot open the control fixture");
+    }
+    write_wav(file, samples, count, 0.0);
     free(samples);
     return 0;
 }

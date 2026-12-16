@@ -1,4 +1,4 @@
-From 75383a6a721b628d317654726502fb98df4ca289 Mon Sep 17 00:00:00 2001
+From f1845a3ba428d4ccc93f3e31f8d6be41e8ea7c46 Mon Sep 17 00:00:00 2001
 From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 06:56:47 +0600
 Subject: [PATCH 13/13] wasm: expose tagged PCM before the slot mix
@@ -10,9 +10,9 @@ Subject: [PATCH 13/13] wasm: expose tagged PCM before the slot mix
  src/core/CMakeLists.txt                 |  3 +
  src/core/audio/dsd_audio2.c             | 23 +++++++
  src/core/audio/p25p2_playout.c          | 10 +++
- src/core/audio/web_voice_output.c       | 87 +++++++++++++++++++++++++
- src/engine/engine.c                     | 13 ++++
- 8 files changed, 163 insertions(+)
+ src/core/audio/web_voice_output.c       | 89 +++++++++++++++++++++++++
+ src/engine/engine.c                     | 16 +++++
+ 8 files changed, 168 insertions(+)
  create mode 100644 include/dsd-neo/core/web_voice_output.h
  create mode 100644 src/core/audio/web_voice_output.c
 
@@ -175,10 +175,10 @@ index 34d8889e..732cb249 100644
      }
 diff --git a/src/core/audio/web_voice_output.c b/src/core/audio/web_voice_output.c
 new file mode 100644
-index 00000000..aecbfb7f
+index 00000000..e54760f6
 --- /dev/null
 +++ b/src/core/audio/web_voice_output.c
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,89 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#ifdef __EMSCRIPTEN__
 +#include <dsd-neo/core/call_state.h>
@@ -204,7 +204,8 @@ index 00000000..aecbfb7f
 +    dsd_web_voice_tag tag = {0};
 +    dsd_call_snapshot call;
 +    if (enabled && !state->input_interrupted && dsd_call_state_get(state, (uint8_t)slot, &call) > 0
-+        && call.phase == DSD_CALL_PHASE_ACTIVE && !call.crc_invalid && !call.identity_unread) {
++        && call.phase == DSD_CALL_PHASE_ACTIVE && !call.identity_unread
++        && (!call.crc_invalid || (call.heard_noted && call.heard_id == call.ota_target_id))) {
 +        tag.epoch = call.epoch;
 +        tag.tg = (uint32_t)call.ota_target_id;
 +        tag.src = (uint32_t)call.ota_source_id;
@@ -259,18 +260,19 @@ index 00000000..aecbfb7f
 +        if (!reset && same && call.phase == DSD_CALL_PHASE_ACTIVE) {
 +            continue;
 +        }
-+        const int reason = reset ? 3 : same && (call.end_reason == DSD_CALL_END_TERMINATOR
-+                           || call.end_reason == DSD_CALL_END_UNVERIFIED_TERMINATOR) ? 1 : 2;
++        const int terminator = same && (call.end_reason == DSD_CALL_END_TERMINATOR
++                                       || call.end_reason == DSD_CALL_END_UNVERIFIED_TERMINATOR);
++        const int reason = reset ? 3 : terminator ? 1 : 2;
 +        emit(calls[slot].slot, calls[slot].tag, reason, calls[slot].position, NULL);
 +        calls[slot].tag.epoch = 0;
 +    }
 +}
 +#endif
 diff --git a/src/engine/engine.c b/src/engine/engine.c
-index d0b400cc..8b6f35e9 100644
+index d0b400cc..8861da7d 100644
 --- a/src/engine/engine.c
 +++ b/src/engine/engine.c
-@@ -4952,6 +4952,9 @@ live_scanner_process_synced_frames(dsd_opts* opts, dsd_state* state, dsd_engine_
+@@ -4952,12 +4952,18 @@ live_scanner_process_synced_frames(dsd_opts* opts, dsd_state* state, dsd_engine_
           * controls, since a guarded command apply would self-deadlock (#554). */
          p25_sm_tick_guard_enter();
          const int frame_dispatchable = live_scanner_dispatch_synced_frame_locked(opts, state, frame_tune_generation);
@@ -280,7 +282,16 @@ index d0b400cc..8b6f35e9 100644
          p25_sm_tick_guard_leave();
          if (state->input_interrupt_reason == DSD_INTERRUPT_STREAM_GAP) {
              /* Finish the cut frame before resetting, but retire its state before any trunk or scan tick can use it.
-@@ -5140,6 +5143,7 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
+              * Keep the interrupted flag for the outer loop so it does not run a second carrier-loss boundary. */
+             state->input_interrupt_reason = DSD_INTERRUPT_NONE;
+             dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_STREAM_GAP, 0);
++#ifdef __EMSCRIPTEN__
++            dsd_web_voice_end(state, 1);
++#endif
+             state->synctype = DSD_SYNC_NONE;
+             break;
+         }
+@@ -5140,6 +5146,7 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
          if (dsd_web_complex_assignment(&generation, &seed_hi, &seed_lo)) {
              dsd_web_complex_reset_demod();
              dsd_p25p2_playout_reset(state, -1);
@@ -288,7 +299,7 @@ index d0b400cc..8b6f35e9 100644
              dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_INPUT_SWITCH, 0);
              dsd_engine_reset_no_carrier_state(opts, state);
              state->p2_wacn = (seed_hi << 12) | (seed_lo >> 20);
-@@ -5161,6 +5165,9 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
+@@ -5161,6 +5168,9 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
             the gap ended, before anything this pass may wait on (a pending scan tune). The boundary takes the tick
             guard. */
          dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_STREAM_GAP, 0);
@@ -298,7 +309,7 @@ index d0b400cc..8b6f35e9 100644
      }
      if (dsd_engine_input_fallback(opts, state) != 0) {
          return;
-@@ -5206,6 +5213,9 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
+@@ -5206,6 +5216,9 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
              dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_INPUT_SWITCH, 0);
          }
          noCarrier(opts, state);
@@ -308,7 +319,7 @@ index d0b400cc..8b6f35e9 100644
          dsd_engine_end_input_boundary(opts, state);
      }
      if (dsd_engine_channel_scan_pending(opts, state)) {
-@@ -5347,6 +5357,9 @@ dsd_engine_finalize_calls(dsd_opts* opts, dsd_state* state) {
+@@ -5347,6 +5360,9 @@ dsd_engine_finalize_calls(dsd_opts* opts, dsd_state* state) {
      // ends silently. Deliberately not inside the snapshot helper: its first call above runs while
      // calls may still be active.
      dsd_event_flush_pending_alerts(opts, state);

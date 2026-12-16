@@ -1,4 +1,4 @@
-From 12ce87f035898126135198e4589e4c9cea8b65a9 Mon Sep 17 00:00:00 2001
+From 2f3987cd49736c6c5c745d28388b741cb6a7ab71 Mon Sep 17 00:00:00 2001
 From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 06:56:47 +0600
 Subject: [PATCH 12/13] api: publish typed P25 and DMR grants without trunk

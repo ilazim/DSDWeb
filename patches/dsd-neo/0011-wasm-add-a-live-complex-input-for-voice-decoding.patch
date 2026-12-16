@@ -1,4 +1,4 @@
-From 8fe0a924c7892c3095f3b9f3ab6c9ad8a9f76423 Mon Sep 17 00:00:00 2001
+From d3b82e53558904ffd48516744fea8435cbbafff6 Mon Sep 17 00:00:00 2001
 From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 06:48:33 +0600
 Subject: [PATCH 11/13] wasm: add a live complex input for voice decoding
@@ -7,10 +7,11 @@ Subject: [PATCH 11/13] wasm: add a live complex input for voice decoding
  include/dsd-neo/core/opts.h      |  13 ++-
  include/dsd-neo/io/web_complex.h |  22 +++++
  src/engine/engine.c              |  29 +++++-
- src/io/iq/iq_net_spec.c          |  15 ++++
+ src/io/iq/iq_net_spec.c          |  15 +++
  src/io/radio/rtl_net_iq.cpp      |  12 ++-
- src/io/radio/rtl_sdr_fm.cpp      | 146 +++++++++++++++++++++++++++++++
- 6 files changed, 232 insertions(+), 5 deletions(-)
+ src/io/radio/rtl_sdr_fm.cpp      | 151 ++++++++++++++++++++++++++++++-
+ src/runtime/input_dsp_rate.c     |   6 +-
+ 7 files changed, 241 insertions(+), 7 deletions(-)
  create mode 100644 include/dsd-neo/io/web_complex.h
 
 diff --git a/include/dsd-neo/core/opts.h b/include/dsd-neo/core/opts.h
@@ -209,7 +210,7 @@ index 58e90b74..7432e111 100644
  
  uint32_t
 diff --git a/src/io/radio/rtl_sdr_fm.cpp b/src/io/radio/rtl_sdr_fm.cpp
-index f3120a36..629b99c9 100644
+index f3120a36..67223729 100644
 --- a/src/io/radio/rtl_sdr_fm.cpp
 +++ b/src/io/radio/rtl_sdr_fm.cpp
 @@ -95,6 +95,11 @@
@@ -224,7 +225,7 @@ index f3120a36..629b99c9 100644
  #include "rtl_perf.h"
  #include "rtl_ppm_request.h"
  #include "rtl_replay_device.h"
-@@ -728,6 +733,71 @@ static int rtl_stream_apply_retune_profile(const RtlRetuneProfile* profile, uint
+@@ -728,6 +733,72 @@ static int rtl_stream_apply_retune_profile(const RtlRetuneProfile* profile, uint
  static void rtl_decode_health_reset(void);
  static void rtl_stream_signal_output_waiters(struct output_state* outp);
  static void rtl_stream_clear_output_ring(struct output_state* outp, int bump_generation);
@@ -245,6 +246,7 @@ index f3120a36..629b99c9 100644
 +};
 +static Ring ring;
 +static std::atomic<bool> drained{false};
++static std::atomic<bool> started{false};
 +
 +static uint32_t
 +load(Word word) {
@@ -296,7 +298,16 @@ index f3120a36..629b99c9 100644
  /*
   * The controller already purges stale samples and applies a time-based hardware
   * mute after retunes. Do not additionally drop whole demod blocks here: at RTL
-@@ -6071,6 +6141,50 @@ demod_thread_fn(void* arg) {
+@@ -2079,7 +2150,7 @@ detect_radio_source(const dsd_opts* opts) {
+         return RADIO_SOURCE_RTL_USB;
+     }
+     /* A raw I/Q stream's spec (`iqtcp:` / `iqudp:`). */
+-    if (dsd_opts_audio_in_dev_is_iqtcp_spec(dev) || dsd_opts_audio_in_dev_is_iqudp_spec(dev)) {
++    if (dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
+         return RADIO_SOURCE_NET_IQ;
+     }
+     if ((strcmp(dev, "rtltcp") == 0) || (strncmp(dev, "rtltcp:", 7) == 0)) {
+@@ -6071,6 +6142,51 @@ demod_thread_fn(void* arg) {
          }
          DemodInputSpan span = {};
          DemodRetuneDiagBlock retune_diag = {};
@@ -311,7 +322,7 @@ index f3120a36..629b99c9 100644
 +                    rtl_stream_signal_output_waiters(o);
 +                    break;
 +                }
-+                if (empty && load(Ready) != 0U) {
++                if (empty && started.exchange(false, std::memory_order_acq_rel)) {
 +                    __atomic_add_fetch(&ring.header[Underflows], 1U, __ATOMIC_RELAXED);
 +                }
 +                emscripten_futex_wait(&ring.header[Wake], wake, 20.0);
@@ -338,6 +349,7 @@ index f3120a36..629b99c9 100644
 +                rtl_stream_note_discontinuity("web_complex_gap");
 +            }
 +            DSD_MEMCPY(d->input_cb_buf, block.iq, sizeof(block.iq));
++            started.store(true, std::memory_order_release);
 +            store(Read, read + 1U);
 +            span.got = pairs * 2;
 +            d->lowpassed = d->input_cb_buf;
@@ -347,7 +359,7 @@ index f3120a36..629b99c9 100644
          if (!demod_prepare_iteration_input(d, is_rtltcp_input, &span, &retune_diag)) {
              continue;
          }
-@@ -9953,6 +10067,13 @@ stream_open_prepare_net_config(dsd_opts* opts, dsd_iq_replay_config* cfg, int* c
+@@ -9953,6 +10069,13 @@ stream_open_prepare_net_config(dsd_opts* opts, dsd_iq_replay_config* cfg, int* c
      cfg->post_downsample = 1U;
      cfg->demod_rate_hz = spec.rate_hz;
      *cfg_loaded = 1;
@@ -361,7 +373,7 @@ index f3120a36..629b99c9 100644
      const int explicit_target = opts->rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_EXPLICIT ? 1 : 0;
      const uint32_t target_hz =
          dsd_input_dsp_target_hz(opts->rtl_dsp_bw_khz, explicit_target, 0, opts->frame_tetra == 1);
-@@ -11951,6 +12072,12 @@ rtl_stream_read_live_samples(float* out, float* voice, uint8_t* flags, size_t co
+@@ -11951,6 +12074,12 @@ rtl_stream_read_live_samples(float* out, float* voice, uint8_t* flags, size_t co
              || (g_stream && g_stream->should_exit.load(std::memory_order_acquire))) {
              return -1;
          }
@@ -374,7 +386,7 @@ index f3120a36..629b99c9 100644
  
          int gated = 0;
          RTL_LIVE_TEST_READ_START();
-@@ -11958,6 +12085,12 @@ rtl_stream_read_live_samples(float* out, float* voice, uint8_t* flags, size_t co
+@@ -11958,6 +12087,12 @@ rtl_stream_read_live_samples(float* out, float* voice, uint8_t* flags, size_t co
          if (got != 0) {
              return got;
          }
@@ -387,7 +399,7 @@ index f3120a36..629b99c9 100644
          if (!gated) {
              RTL_LIVE_TEST_DECODER_IDLE();
          }
-@@ -15764,6 +15897,19 @@ rtl_stream_reset_demod_for_external_move(void) {
+@@ -15764,6 +15899,20 @@ rtl_stream_reset_demod_for_external_move(void) {
      demod.voice_lane_deemph_avg = 0.0f;
  }
  
@@ -397,6 +409,7 @@ index f3120a36..629b99c9 100644
 +    using namespace web_complex;
 +    const int gate = rtl_stream_enter_demod_family_switch_gate();
 +    store(Read, load(Write));
++    started.store(false, std::memory_order_release);
 +    rtl_stream_reset_demod_for_external_move();
 +    demod.fll_band_edge_state.freq = 0.0f;
 +    rtl_stream_clear_output_ring(&output, 1);
@@ -407,6 +420,23 @@ index f3120a36..629b99c9 100644
  static void
  rtl_stream_flush_for_external_retune(void) {
      /* First the device's reader (rtl_tcp): it restarts, dropping its staged slice, the I byte it holds and the whole
+diff --git a/src/runtime/input_dsp_rate.c b/src/runtime/input_dsp_rate.c
+index c77fd492..d5e10658 100644
+--- a/src/runtime/input_dsp_rate.c
++++ b/src/runtime/input_dsp_rate.c
+@@ -97,7 +97,11 @@ input_dsp_rate_classify(const char* audio_in_dev, int audio_in_type, int iq_repl
+         policy.source = DSD_ANALOG_RATE_CAPTURE;
+         return policy;
+     }
+-    if (dsd_opts_audio_in_dev_is_iqtcp_spec(audio_in_dev) || dsd_opts_audio_in_dev_is_iqudp_spec(audio_in_dev)) {
++    if (dsd_opts_audio_in_dev_is_web_complex(audio_in_dev)) {
++        const dsd_input_dsp_rate fixed = {DSD_ANALOG_RATE_PLANNED, 48000};
++        return fixed;
++    }
++    if (dsd_opts_audio_in_dev_is_iq_stream_spec(audio_in_dev)) {
+         return input_dsp_rate_stream(audio_in_dev, rtl_bw_khz, frame_tetra);
+     }
+     const int device =
 -- 
 2.56.1.windows.2
 

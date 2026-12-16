@@ -104,6 +104,8 @@ async function voiceReplay(args, samples) {
   session.run([...args, '-i', 'web-complex']);
   try {
     await feedVoice(ring, samples, 7);
+  } catch (error) {
+    throw new Error(`${error.message}\n${session.logs.join('\n')}`, { cause: error });
   } finally {
     session.close();
   }

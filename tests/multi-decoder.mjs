@@ -71,8 +71,10 @@ export async function startDecoder(variant, options = {}, topics = []) {
     voiceGeneration: () => voice?.generation ?? 0,
     ...options,
   });
+  const outcome = Promise.race([exited, failed]);
+  void outcome.catch(() => {});
   return {
-    engine, exited: Promise.race([exited, failed]), messages, logs,
+    engine, exited: outcome, messages, logs,
     close() { voice?.close(); },
     run(args) {
       try {
