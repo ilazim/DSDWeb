@@ -69,7 +69,7 @@ A client can switch receivers only when its role allows it.
 | Listener delay | — | ✓ | Configurable per role; exercised in the #65 browser tests |
 | Multiple receivers, host dashboard, receiver health and Wake Lock ([#65](https://github.com/ilazim/DSDWeb/pull/65)) | — | ✓ | Two replay sources tested; two-radio validation pending |
 | RTL-SDR recovery after a USB fault ([#79](https://github.com/ilazim/DSDWeb/pull/79)) | — | ✓ | Retries on the same authorized dongle when it has an unambiguous serial number; physical unplug/replug validation pending |
-| Simultaneous voice decoders within one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | — | — | Combined work has browser replay and unit-test evidence; [#94](https://github.com/ilazim/DSDWeb/pull/94) is open against `multi-decoder`. Host-managed talkgroup permissions already work on preview |
+| Simultaneous voice decoders within one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | — | — | [#94](https://github.com/ilazim/DSDWeb/pull/94) passed CI and merged into `multi-decoder`. On-air validation is pending. Host-managed talkgroup permissions already work on preview. |
 | TURN relay | — | — | Deferred to the public remote-access launch |
 | Android (Capacitor), Linux headless host and native Kotlin client | — | — | Later milestones |
 | Installable app with offline startup (PWA) | — | — | Not implemented |
