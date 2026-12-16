@@ -40,7 +40,9 @@ test('client browses, plays and downloads an OPFS call, and losing the role clea
         host.evaluate(async () => {
           const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('dsdweb-call-recordings');
           const names: string[] = [];
-          for await (const handle of dir as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> }) names.push(handle.name);
+          for await (const handle of (dir as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> }).values()) {
+            names.push(handle.name);
+          }
           return names;
         }),
         recordings.innerText({ timeout: 2_000 }),
