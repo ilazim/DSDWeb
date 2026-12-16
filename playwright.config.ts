@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 const port = Number(process.env.DSDWEB_TEST_PORT ?? 8791);
 const previewPort = port + 1;
 const previewURL = `http://127.0.0.1:${previewPort}`;
+const { SUPABASE_TEST_URL, SUPABASE_TEST_KEY } = process.env;
 const captureArgs = [
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   `--use-file-for-fake-audio-capture=${resolve('build/test-results/wav/p25p1_c4fm_vc.wav')}`,
@@ -26,7 +27,16 @@ export default defineConfig({
     command: `corepack pnpm --filter @dsdweb/web exec vite ../.. --config ../../tests/e2e/vite.config.mjs --host 127.0.0.1 --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}/tests/e2e/decoder.html`,
   }, {
-    command: `corepack pnpm --filter @dsdweb/web preview --host 127.0.0.1 --port ${previewPort} --strictPort`,
+    // The suite runs against its own build (apps/web/out/e2e) with the test hooks compiled in. `pnpm build` never has them.
+    command: `corepack pnpm --filter @dsdweb/web exec vite build --outDir out/e2e --emptyOutDir && corepack pnpm --filter @dsdweb/web exec vite preview --outDir out/e2e --host 127.0.0.1 --port ${previewPort} --strictPort`,
     url: previewURL,
+    timeout: 240_000,
+    env: {
+      DSDWEB_E2E: '1',
+      ...(SUPABASE_TEST_URL && SUPABASE_TEST_KEY && {
+        VITE_SUPABASE_URL: SUPABASE_TEST_URL,
+        VITE_SUPABASE_ANON_KEY: SUPABASE_TEST_KEY,
+      }),
+    },
   }],
 });

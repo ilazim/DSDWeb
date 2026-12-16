@@ -30,7 +30,8 @@ export type Role = z.infer<typeof roleSchema>;
 
 export const parseRole = (value: unknown): Role => roleSchema.parse(value);
 
-const allExceptDecrypted = permissions.filter((permission) => permission !== 'audio.decrypted');
+// `audio.talkgroups` is a limit, not a grant: with no list it allows nothing, so Owner must not carry it.
+const allExceptDecrypted = permissions.filter((permission) => permission !== 'audio.decrypted' && permission !== 'audio.talkgroups');
 
 export type BuiltinRoleId = 'owner' | 'operator' | 'listener' | 'monitor' | 'feed';
 

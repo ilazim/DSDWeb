@@ -83,6 +83,48 @@ test('a new server gets the built-in roles, and they match the app', async () =>
   } finally { await db.close(); }
 }, 20000);
 
+test('the owner-role fix repairs existing Owner roles and leaves custom ones alone', async () => {
+  const names = readdirSync(new URL('../../../supabase/migrations/', import.meta.url)).filter((file) => file.endsWith('.sql')).sort();
+  const fix = '20261218000200_owner_role_fix.sql';
+  expect(names).toContain(fix);
+  // Everything before the fix, as the hosted project has it.
+  const db = new PGlite();
+  try {
+    await db.exec(`create role anon; create role authenticated; create schema auth; create schema realtime;
+      create table auth.users (id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+      create table realtime.messages (id uuid primary key default gen_random_uuid(), topic text, extension text);
+      create function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
+      alter table realtime.messages enable row level security;
+      grant usage on schema auth, realtime to authenticated;
+      insert into auth.users values ('${ann}'), ('${bob}');`);
+    for (const name of names.filter((file) => file < fix)) await db.exec(readFileSync(new URL(name, new URL('../../../supabase/migrations/', import.meta.url)), 'utf8'));
+    const old = (await db.query<{ id: string }>(`insert into public.remote_servers (owner_id, name, host_key) values ($1, 'Old', $2) returning id`, [ann, hostKey('A')])).rows[0].id;
+    const custom = (await db.query<{ id: string }>(`insert into public.remote_servers (owner_id, name, host_key) values ($1, 'Custom', $2) returning id`, [bob, hostKey('B')])).rows[0].id;
+    const has = async (server: string, role: string) => (await db.query<{ permissions: string[] }>(
+      'select permissions from public.remote_roles where server_id = $1 and id = $2', [server, role])).rows[0].permissions.includes('audio.talkgroups');
+    // The old seed gave Owner the limit; an owner who set a list on the role chose that.
+    expect(await has(old, 'owner')).toBe(true);
+    await db.query(`update public.remote_roles set talkgroups = '{5}' where server_id = $1 and id = 'owner'`, [custom]);
+
+    await db.exec(readFileSync(new URL(fix, new URL('../../../supabase/migrations/', import.meta.url)), 'utf8'));
+    expect(await has(old, 'owner')).toBe(false);
+    expect(await has(custom, 'owner')).toBe(true);
+    expect(await has(old, 'feed')).toBe(true);
+
+    // The replaced seed function is still locked down, and new servers get the corrected Owner.
+    const fn = (await db.query<{ definer: boolean; config: string[] | null }>(
+      `select prosecdef as definer, proconfig as config from pg_proc where proname = 'remote_seed_roles'`)).rows[0];
+    expect(fn.definer).toBe(true);
+    expect(fn.config).toContain('search_path=""');
+    const grants = (await db.query<{ ok: boolean }>(
+      `select has_function_privilege('authenticated', 'public.remote_seed_roles()', 'execute') as ok`)).rows[0];
+    expect(grants.ok).toBe(false);
+    const fresh = (await db.query<{ id: string }>(`insert into public.remote_servers (owner_id, name, host_key) values ($1, 'New', $2) returning id`, [ann, hostKey('C')])).rows[0].id;
+    expect(await has(fresh, 'owner')).toBe(false);
+  } finally { await db.close(); }
+}, 30000);
+
 test('owners manage their servers; nobody else reads, changes or deletes them', async () => {
   const { db, as, rows, server } = await setup();
   try {

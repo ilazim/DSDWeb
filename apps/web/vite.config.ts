@@ -11,6 +11,7 @@ const headers = {
 };
 
 export default defineConfig({
+  define: { __E2E__: JSON.stringify(process.env.DSDWEB_E2E === '1') },
   plugins: [react(), tailwind(), viteStaticCopy({
     targets: ['@dsdweb/engine/browser', '@dsdweb/engine/browser/wasm',
       '@dsdweb/engine/browser/voice', '@dsdweb/engine/browser/voice/wasm'].map((artifact) => ({
