@@ -1,19 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiCommand } from '@dsdweb/shared';
-import { HostAudio, HostService, openHostDb, openIdentity, type Topic } from '@dsdweb/remote';
+import type { EngineAudio } from '@dsdweb/engine';
+import { defaultReceiverId, HostAudio, HostService, openHostDb, openIdentity, type InputKind, type Topic } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
+import { monitorHostHealth } from './host-health';
 import { useLists } from './lists-store';
 import { useReceiver } from './receiver-store';
 
-const bridge: { command?: ApiCommand } = {};
+const sessions = new Map<string, { name: string; store: typeof useReceiver; command: ApiCommand; audio: EngineAudio; input: InputKind; up: boolean; lastDecodeAt?: number }>();
 let current: HostService | undefined;
 let pending: Promise<HostService> | undefined;
 
-/** The running decoder's command function; commands from clients reach the engine only through it. */
-export function setHostCommand(command: ApiCommand | undefined) { bridge.command = command; }
+export function registerHostReceiver(id: string, name: string, store: typeof useReceiver, command: ApiCommand, audio: EngineAudio) {
+  sessions.set(id, { name, store, command, audio, input: 'none', up: false });
+  current?.setReceiver({ id, name, input: 'none', up: false });
+  return () => {
+    sessions.delete(id);
+    hostAudio.resetInput(id);
+    if (id === defaultReceiverId) current?.receiverState(id, { up: false, input: 'none' });
+    else current?.removeReceiver(id);
+  };
+}
 
-function snapshot(): [Topic, unknown][] {
-  const { status, system, calls, metrics, quality } = useReceiver.getState();
+export function setHostReceiverState(id: string, state: { input?: InputKind; up?: boolean; resetDecode?: boolean }) {
+  const session = sessions.get(id);
+  if (!session) return;
+  Object.assign(session, { ...(state.input && { input: state.input }), ...(state.up !== undefined && { up: state.up }) });
+  if (state.resetDecode) delete session.lastDecodeAt;
+  current?.receiverState(id, state);
+}
+
+function snapshot(id: string): [Topic, unknown][] {
+  const state = sessions.get(id)?.store.getState();
+  if (!state) return [];
+  const { status, system, calls, metrics, quality } = state;
   return [
     ...(status ? [['status', status] as [Topic, unknown]] : []),
     ...(system ? [['system', system] as [Topic, unknown]] : []),
@@ -23,9 +43,10 @@ function snapshot(): [Topic, unknown][] {
   ];
 }
 
-async function run(name: string, params?: Record<string, unknown>) {
-  const command = bridge.command;
-  if (!command) throw new Error('The decoder is not running.');
+async function run(name: string, params?: Record<string, unknown>, receiver = defaultReceiverId) {
+  const session = sessions.get(receiver);
+  if (!session?.up) throw new Error('The decoder is not running.');
+  const { command } = session;
   const reply = await (command as (name: string, params?: Record<string, unknown>) => ReturnType<ApiCommand>)(name, params);
   if (!reply.ok) throw new Error(reply.error.message);
   return reply;
@@ -33,6 +54,11 @@ async function run(name: string, params?: Record<string, unknown>) {
 
 /** One mixer for every client. The app feeds it through `bindEngineAudio` and `onPcm` in `replay.ts`; it costs nothing with no client attached. */
 export const hostAudio = new HostAudio();
+
+export function receiverAudio(id: string) {
+  const audio = sessions.get(id)?.audio;
+  return audio && { ringFill: audio.ringFill, droppedFrames: audio.stats.overrunFrames + hostAudio.droppedFrames(id) };
+}
 
 /** Talkgroup names from the selected group list, or from all saved lists when none is selected. Only plain numeric selectors have a single id. */
 function names(): { id: number; name: string }[] {
@@ -42,9 +68,9 @@ function names(): { id: number; name: string }[] {
 }
 
 /** Past events for clients with `history.events`: the host's in-memory event list, newest first; `before` is the offset to continue from. */
-async function history(kind: 'events' | 'recordings', page: { before?: number; limit: number }) {
+async function history(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver = defaultReceiverId) {
   if (kind !== 'events') return { items: [] };
-  const { events } = useReceiver.getState();
+  const events = sessions.get(receiver)?.store.getState().events ?? [];
   const start = page.before ?? 0;
   const items = events.slice(start, start + page.limit);
   return { items, ...(start + items.length < events.length ? { next: start + items.length } : {}) };
@@ -63,6 +89,8 @@ export function hostService(): Promise<HostService> {
   pending ??= (async () => {
     const [identity, db] = await Promise.all([openIdentity('host'), openHostDb()]);
     current = new HostService({ identity, db, command: run, snapshot, audio: hostAudio, names, history, ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
+    for (const [id, { name, input, up, lastDecodeAt }] of sessions) current.setReceiver({ id, name, input, up, ...(lastDecodeAt === undefined ? {} : { lastDecodeAt }) });
+    monitorHostHealth(current);
     useLists.subscribe((state, before) => { if (state.groups !== before.groups || state.groupId !== before.groupId) current?.publishNames(); });
     return current;
   })();
@@ -75,9 +103,14 @@ const topicOf: Record<string, Topic> = {
 };
 
 /** Sends a decoder telemetry frame to the connected clients. Each client's role decides what part of it, if any, leaves the host. */
-export function forwardTelemetry(message: { type: string }) {
+export function forwardTelemetry(id: string, message: { type: string }, decoded: boolean) {
+  if (decoded) {
+    const session = sessions.get(id);
+    if (session) session.lastDecodeAt = Date.now();
+    current?.noteDecode(id);
+  }
   const topic = topicOf[message.type];
-  if (topic && current?.enabled) current.publish(topic, message);
+  if (topic && current?.enabled) current.publish(topic, message, id);
 }
 
 export function liveHostService() { return current; }

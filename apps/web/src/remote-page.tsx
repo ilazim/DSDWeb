@@ -6,7 +6,7 @@ import { QrCode } from './qr-code';
 import { internetAvailable } from './remote-internet';
 import { modeView, parseTalkgroups } from './client-rules';
 import {
-  checkInvite, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, requestLock, resumeAudio,
+  checkInvite, chooseReceiver, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, requestLock, resumeAudio,
   sendCommand, setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote, type SavedReceiver,
 } from './remote-client';
 import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
@@ -208,6 +208,27 @@ function History() {
   </section>;
 }
 
+const inputs = { none: 'No input', wav: 'WAV file', iq: 'I/Q replay', 'rtl-sdr': 'RTL-SDR', bridge: 'Network bridge', microphone: 'Microphone' };
+
+function ReceiverHealth() {
+  const { health, receivers, lastDecodeAt } = useRemote();
+  const { busy, error, run } = useRunner();
+  return <>
+    {receivers && receivers.list.length > 1 && <Row label="Receiver">
+      <select aria-label="Select receiver" value={receivers.current} disabled={busy}
+        onChange={(event) => { const id = event.target.value; void run(() => chooseReceiver(id), ''); }}>
+        {receivers.list.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </Row>}
+    {health && <Readout label="Receiver health" items={[
+      ['Receiver', <span className={health.up ? 'ok' : 'muted'}>{health.receiver.name} · {health.up ? 'Up' : 'Down'}</span>],
+      ['Input', inputs[health.input]], ['Last decode', lastDecodeAt === undefined ? '—' : new Date(lastDecodeAt).toLocaleTimeString()],
+    ]} />}
+    {health?.throttled && <p className="alert" role="alert">The host tab is hidden and its timers are being throttled.</p>}
+    <Outcome message="" error={error} />
+  </>;
+}
+
 function View() {
   const { role, safetyNumber, live, mode, names } = useRemote();
   const permissions = role?.permissions ?? [];
@@ -234,7 +255,10 @@ function View() {
           <span className="muted">{role?.name}</span>
           <button type="button" className="btn small" onClick={() => void disconnect()}>Disconnect</button>
         </Head>
-        <Readout label="Connection" items={[['Role', role?.name ?? '—'], ['Safety number', safetyNumber]]} />
+        <Readout label="Connection" items={[
+          ['Role', role?.name ?? '—'], ['Safety number', safetyNumber],
+        ]} />
+        <ReceiverHealth />
         <div className="btns" role="group" aria-label="Bandwidth">{modes.map(([id, label]) =>
           <button key={id} type="button" className="btn" aria-pressed={mode === id} onClick={() => setMode(id)}>{label}</button>)}</div>
         {seeLive ? <>

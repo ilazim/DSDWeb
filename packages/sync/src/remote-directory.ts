@@ -4,8 +4,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 export interface RemoteServerRow { id: string; name: string; host_key: string; owner_id?: string }
 export interface RemoteMemberRow { user_id: string; role_id: string; joined_at: string; expires_at: string | null }
 export interface RemoteDeviceRow { user_id: string; device_key: string; proof: string | null; claim: string | null }
-export interface RemoteRoleRow { id: string; name: string; permissions: string[]; talkgroups: number[] | null; muted_talkgroups: number[] | null; delay_seconds: number | null }
-export interface RemoteRoleInput { id: string; name: string; permissions: string[]; talkgroups?: number[]; mutedTalkgroups?: number[]; delaySeconds?: number }
+export interface RemoteRoleRow { id: string; name: string; permissions: string[]; talkgroups: number[] | null; muted_talkgroups: number[] | null; delay_seconds: number | null; receivers?: string[] | null }
+export interface RemoteRoleInput { id: string; name: string; permissions: string[]; talkgroups?: number[]; mutedTalkgroups?: number[]; delaySeconds?: number; receivers?: string[] }
 export interface RemoteInviteRow { id: string; role_id: string; expires_at: string; max_uses: number; use_count: number; guest: boolean; guest_seconds: number | null }
 export interface RemoteJoined { server_id: string; name: string; host_key: string; role_id: string; expires_at: string | null }
 export interface InviteOptions { role: string; hours: number; uses: number; guestMinutes?: number }
@@ -62,7 +62,7 @@ export function createRemoteDirectory(client: SupabaseClient) {
       return check(await client.from('remote_devices').select('user_id, device_key, proof, claim').eq('server_id', serverId).limit(1000)) ?? [];
     },
     async roles(serverId: string): Promise<RemoteRoleRow[]> {
-      return check(await client.from('remote_roles').select('id, name, permissions, talkgroups, muted_talkgroups, delay_seconds').eq('server_id', serverId).order('id')) ?? [];
+      return check(await client.from('remote_roles').select('*').eq('server_id', serverId).order('id')) ?? [];
     },
     /** Everything the host needs in one go, read with the owner's session. */
     async rows(serverId: string): Promise<RemoteDirectoryRows> {
@@ -71,10 +71,16 @@ export function createRemoteDirectory(client: SupabaseClient) {
     },
     /** Creates or replaces a custom role. The database refuses the built-in ids and more than 25 roles. */
     async saveRole(serverId: string, role: RemoteRoleInput): Promise<void> {
-      check(await client.from('remote_roles').upsert({
+      const row = {
         server_id: serverId, id: role.id, name: role.name, permissions: role.permissions,
         talkgroups: role.talkgroups ?? null, muted_talkgroups: role.mutedTalkgroups ?? null, delay_seconds: role.delaySeconds ?? null,
-      }, { onConflict: 'server_id,id' }));
+      };
+      const table = client.from('remote_roles');
+      const result = await table.upsert({ ...row, receivers: role.receivers ?? null }, { onConflict: 'server_id,id' });
+      // Keep previous deployments usable for roles without a receiver list while the new column rolls out.
+      if (result.error?.code === 'PGRST204' && role.receivers === undefined) {
+        check(await table.upsert(row, { onConflict: 'server_id,id' }));
+      } else check(result);
     },
     async deleteRole(serverId: string, id: string): Promise<void> {
       check(await client.from('remote_roles').delete().eq('server_id', serverId).eq('id', id));

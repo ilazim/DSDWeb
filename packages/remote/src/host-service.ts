@@ -7,11 +7,12 @@ import type { DirectoryEntry } from './directory';
 import { safetyNumber, type Identity } from './identity';
 import { ControlLock, hasControl, lockStateFor, type LockEvent } from './lock';
 import { InviteStore, MembersStore } from './members';
-import { builtinRoles, hasPermission, type Role } from './permissions';
+import { builtinRoles, defaultReceiverId, hasPermission, receiverIdPattern, type Role } from './permissions';
 import { isBuiltinRoleId, resolveMemberRole, RolesStore } from './roles';
 import { decodePairOffer, type PairOffer } from './pairing';
 import { acceptOffer, type PeerOptions } from './peer';
-import type { Topic } from './protocol';
+import { maxReceivers, type InputKind, type ReceiverEntry, type Topic } from './protocol';
+import { summarizePeerStats, type PeerStats } from './dashboard';
 import { encodeSignal, type SignalingAdapter } from './signaling';
 import { downsampleSpectrum, encodeSpectrum, spectrumBins } from './spectrum';
 
@@ -19,16 +20,18 @@ export interface HostServiceOptions {
   identity: Identity;
   db: HostDatabase;
   /** Runs a command on the decoder. Only commands the role filter allowed ever get here. */
-  command(name: string, params?: Record<string, unknown>): Promise<unknown>;
-  /** The latest frame of each topic, sent to a client when it joins. Filtered per role like every other frame. */
-  snapshot?(): [Topic, unknown][];
+  command(name: string, params?: Record<string, unknown>, receiver?: string): Promise<unknown>;
+  /** The latest frame of each topic of a receiver, sent to a client when it joins or switches. Filtered per role like every other frame. */
+  snapshot?(receiver: string): [Topic, unknown][];
   peer?: PeerOptions;
   /** The host's talkgroup names, shared read-only with clients and limited per role by the connection. */
   names?(): { id: number; name: string }[];
   /** Pages of past events or recordings. Each item is filtered for the asking role before it is sent. */
-  history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }): Promise<{ items: unknown[]; next?: number }>;
+  history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver?: string): Promise<{ items: unknown[]; next?: number }>;
   /** A `HostAudio`: every connection is attached to it, so each client gets the audio its role allows. */
-  audio?: { attach(connection: HostConnection): () => void };
+  audio?: { attach(connection: HostConnection, receiver?: string): () => void; setReceiver?(connection: HostConnection, receiver: string): void };
+  /** How often each client gets a health line, in ms (default 3000). */
+  healthMs?: number;
   maxClients?: number;
   /** The shortest time between spectrum frames, in ms (default 100, i.e. 10 fps). */
   spectrumIntervalMs?: number;
@@ -60,6 +63,20 @@ export interface ConnectedClient {
   since: number;
 }
 
+/** One receiver as the host runs it: its own engine, input and state. */
+export interface ReceiverInfo { id: string; name: string; input: InputKind; up: boolean; lastDecodeAt?: number }
+
+/** A connected client as the host dashboard shows it. */
+export interface ClientDetails extends ConnectedClient {
+  mode: 'full' | 'low' | 'audio';
+  receiver: string;
+  /** What the client measured on its side (audio concealed, total delay). */
+  report?: { concealedPct: number; delayMs: number; at: number };
+  /** What the host measured on the connection (candidate type, round trip, audio bitrate). */
+  peer?: PeerStats;
+  delaySeconds: number;
+}
+
 const roleIdOf = (name: string): string | undefined =>
   Object.keys(builtinRoles).find((id) => builtinRoles[id as keyof typeof builtinRoles].name === name);
 
@@ -72,29 +89,44 @@ export type DirectorySource = () => Promise<DirectoryEntry[]>;
  */
 export class HostService {
   readonly roles: RolesStore;
+  /** The control lock of the default receiver. Every other receiver has its own (`lockOf`). */
   readonly lock: ControlLock;
+  readonly #locks = new Map<string, ControlLock>();
   readonly members: MembersStore;
   readonly invites: InviteStore;
   readonly audit: AuditLog;
   readonly #options: HostServiceOptions;
   readonly #connections = new Set<{ connection: HostConnection; info: ConnectedClient }>();
   readonly #listeners = new Set<() => void>();
+  readonly #receivers = new Map<string, ReceiverInfo>([[defaultReceiverId, { id: defaultReceiverId, name: 'Main receiver', input: 'none', up: false }]]);
+  readonly #peerStats = new Map<HostConnection, PeerStats>();
+  #throttled = false;
   #directory?: DirectorySource;
   #timers: ReturnType<typeof setInterval>[] = [];
   #rechecking?: Promise<void>;
   #enabled = false;
-  #lastSpectrum = 0;
+  readonly #lastSpectrum = new Map<string, number>();
   #spectrumSeq = 0;
 
   constructor(options: HostServiceOptions) {
     this.#options = options;
     this.roles = new RolesStore(options.db);
     this.members = new MembersStore(options.db, options.now, this.roles);
-    this.lock = new ControlLock({ idleMs: options.lockIdleMs, now: options.now });
-    this.lock.onEvent((event) => this.#lockEvent(event));
-    this.lock.onChange(() => this.#pushLock());
+    this.lock = this.lockOf(defaultReceiverId);
     this.invites = new InviteStore(options.db, options.now);
     this.audit = new AuditLog(options.db, { now: options.now });
+  }
+
+  /** The control lock of a receiver, made on first use. Locks are independent: holding one says nothing about another. */
+  lockOf(receiver: string): ControlLock {
+    let lock = this.#locks.get(receiver);
+    if (!lock) {
+      lock = new ControlLock({ idleMs: this.#options.lockIdleMs, now: this.#options.now });
+      lock.onEvent((event) => this.#lockEvent(event, receiver));
+      lock.onChange(() => this.#pushLock());
+      this.#locks.set(receiver, lock);
+    }
+    return lock;
   }
 
   get hostKey() { return this.#options.identity.publicKey; }
@@ -111,6 +143,92 @@ export class HostService {
   #now() { return (this.#options.now ?? Date.now)(); }
 
   clients(): ConnectedClient[] { return [...this.#connections].map(({ info }) => ({ ...info })); }
+
+  /** Connected clients with their last sampled connection statistics. */
+  clientDetails(): ClientDetails[] {
+    return [...this.#connections].filter(({ connection }) => connection.ready).map(({ connection, info }) => {
+      const peer = this.#peerStats.get(connection);
+      const report = connection.report;
+      return { ...info, mode: connection.mode, receiver: connection.receiver, delaySeconds: connection.role?.delaySeconds ?? 0,
+        ...(report ? { report } : {}), ...(peer ? { peer } : {}) };
+    });
+  }
+
+  /** Reads the WebRTC statistics of every connection (candidate type, round trip, audio bitrate). */
+  async refreshPeerStats(): Promise<void> {
+    await Promise.all([...this.#connections].map(async ({ connection }) => {
+      const peer = connection.peer;
+      if (!peer) return;
+      try {
+        const report = await peer.getStats();
+        if (connection.ready) this.#peerStats.set(connection, summarizePeerStats(report, this.#peerStats.get(connection), this.#now()));
+      } catch { /* A closing connection has no statistics. */ }
+    }));
+  }
+
+  /** The receivers of this host. A host starts with one, main, with no input. */
+  receivers(): ReceiverInfo[] { return [...this.#receivers.values()].map((info) => ({ ...info })); }
+
+  /** Adds a receiver (a dongle or bridge with its own engine) or updates its name and input. */
+  setReceiver(info: ReceiverInfo) {
+    if (!receiverIdPattern.test(info.id)) throw new TypeError('Invalid receiver id.');
+    const before = this.#receivers.get(info.id);
+    if (!before && this.#receivers.size >= maxReceivers) throw new RangeError('Too many receivers.');
+    this.#receivers.set(info.id, { ...info, name: info.name.slice(0, 64) });
+    this.#receiversChanged();
+  }
+
+  /** Marks a receiver up or down or changes its input, and tells its clients. */
+  receiverState(id: string, state: { up?: boolean; input?: InputKind; resetDecode?: boolean }) {
+    const info = this.#receivers.get(id);
+    if (!info) return;
+    if (state.up !== undefined) info.up = state.up;
+    if (state.input) info.input = state.input;
+    if (state.resetDecode) delete info.lastDecodeAt;
+    for (const { connection } of this.#connections) connection.sendReceivers();
+    this.#sendHealth(id);
+    this.#changed();
+  }
+
+  /** Records that a receiver's decoder produced a call or event just now. Cheap: nothing is sent until the next health line. */
+  noteDecode(id: string) {
+    const info = this.#receivers.get(id);
+    if (info) info.lastDecodeAt = this.#now();
+  }
+
+  /** Removes a receiver. Its clients go back to the default one, which cannot be removed. */
+  removeReceiver(id: string) {
+    if (id === defaultReceiverId || !this.#receivers.delete(id)) return;
+    this.#receiversChanged();
+    this.#locks.delete(id);
+    this.#lastSpectrum.delete(id);
+  }
+
+  #receiversChanged() {
+    for (const { connection } of this.#connections) connection.recheckReceiver();
+    this.#changed();
+  }
+
+  #entries(): ReceiverEntry[] { return this.receivers().map(({ id, name, input, up }) => ({ id, name, input, up })); }
+
+  /** Whether the host tab is running its timers late (hidden tab). Sent to clients in the health line. */
+  setThrottled(throttled: boolean) {
+    if (throttled === this.#throttled) return;
+    this.#throttled = throttled;
+    this.#sendHealth();
+  }
+
+  #sendHealth(only?: string) {
+    const now = this.#now();
+    for (const { connection } of this.#connections) {
+      if (only && connection.receiver !== only) continue;
+      const info = this.#receivers.get(connection.receiver);
+      if (!info) continue;
+      connection.publishHealth({ name: info.name, up: info.up, input: info.input,
+        ...(info.lastDecodeAt === undefined ? {} : { lastDecodeAgoMs: Math.min(31 * 86_400_000, Math.max(0, Math.round(now - info.lastDecodeAt))) }),
+        ...(this.#throttled ? { throttled: true } : {}) });
+    }
+  }
 
   /** Turns sharing on or off. Off closes every connection and refuses new pairings. */
   setEnabled(on: boolean) {
@@ -225,7 +343,8 @@ export class HostService {
     }
     const entry = { info: { clientKey: expectedKey, name: '', role: builtinRoles.monitor, since: 0 } as ConnectedClient, connection: undefined as unknown as HostConnection };
     const connection = new HostConnection({
-      link, identity: this.#options.identity, lock: this.lock,
+      link, identity: this.#options.identity, lock: this.lock, lockFor: (receiver) => this.lockOf(receiver),
+      receivers: { defaultId: defaultReceiverId, list: () => this.#entries() },
       authorize: async (clientKey) => {
         if (!this.#enabled || clientKey !== expectedKey) return undefined;
         const member = await this.members.get(clientKey);
@@ -241,29 +360,51 @@ export class HostService {
         connection.setLabel(member.name);
         return role;
       },
-      execute: (command, params) => this.#options.command(command, params),
+      execute: (command, params, { receiver }) => receiver === defaultReceiverId
+        ? this.#options.command(command, params) : this.#options.command(command, params, receiver),
       ...(this.#options.history ? { history: this.#options.history } : {}),
       audit: (event) => this.#record(event, entry.info),
     });
     entry.connection = connection;
     this.#connections.add(entry);
-    this.#options.audio?.attach(connection);
+    this.#options.audio?.attach(connection, defaultReceiverId);
+    connection.onReceiver((id) => {
+      this.#dropUnusedLocks(expectedKey);
+      this.#options.audio?.setReceiver?.(connection, id);
+      this.#sendSnapshot(connection);
+      this.#sendHealth(id);
+      this.#pushLock();
+    });
     connection.onReady(() => {
       entry.info.role = connection.role ?? entry.info.role;
       entry.info.since = this.#now();
       void this.members.touch(expectedKey).catch(() => undefined);
       if (this.#options.names) connection.publishNames(this.#options.names());
-      for (const [topic, data] of this.#options.snapshot?.() ?? []) connection.publish(topic, data);
+      this.#sendSnapshot(connection);
+      this.#sendHealth(connection.receiver);
       this.#pushLock();
       this.#changed();
     });
     connection.onClose(() => {
       this.#connections.delete(entry);
-      this.lock.drop(expectedKey);
+      this.#peerStats.delete(connection);
+      this.#dropUnusedLocks(expectedKey);
       void this.members.touch(expectedKey).catch(() => undefined);
       this.#changed();
     });
     return connection;
+  }
+
+  #sendSnapshot(connection: HostConnection) {
+    for (const [topic, data] of this.#options.snapshot?.(connection.receiver) ?? []) connection.publish(topic, data);
+  }
+
+  #dropUnusedLocks(clientKey: string) {
+    for (const [receiver, lock] of this.#locks) {
+      const stillUsing = [...this.#connections].some(({ connection }) => connection.ready && connection.clientKey === clientKey
+        && connection.receiver === receiver && connection.role && hasControl(connection.role));
+      if (!stillUsing) lock.drop(clientKey);
+    }
   }
 
   #record(event: AuditEntry, info: ConnectedClient) {
@@ -273,13 +414,14 @@ export class HostService {
       case 'rejected': this.#log({ type: 'rejected', ...common, reason: event.reason }); break;
       case 'request': this.#log({ type: 'request', ...common, command: event.command }); break;
       case 'denied': this.#log({ type: 'denied', ...common, command: event.command, reason: event.reason }); break;
+      case 'receiver': this.#log({ type: 'receiver', ...common, detail: event.receiver }); break;
     }
   }
 
   #applyRole(entry: { connection: HostConnection; info: ConnectedClient }, role: Role) {
     entry.connection.updateRole(role);
     entry.info.role = role;
-    if (!hasControl(role)) this.lock.drop(entry.info.clientKey);
+    this.#dropUnusedLocks(entry.info.clientKey);
     this.#pushLock();
   }
 
@@ -381,34 +523,39 @@ export class HostService {
     const recheck = Math.max(1000, Math.min(this.#options.recheckMs ?? 30_000, 60_000));
     this.#timers = [
       setInterval(() => { void this.recheck().catch(() => undefined); }, recheck),
-      setInterval(() => { this.lock.tick(); }, 5000),
+      setInterval(() => { for (const lock of this.#locks.values()) lock.tick(); }, 5000),
+      setInterval(() => { this.#sendHealth(); }, Math.max(500, this.#options.healthMs ?? 3000)),
     ];
   }
 
   #stopTimers() { for (const timer of this.#timers) clearInterval(timer); this.#timers = []; }
 
-  #lockEvent(event: LockEvent) {
+  #lockEvent(event: LockEvent, receiver = defaultReceiverId) {
     const party = event.type === 'requested' ? event.requester : event.holder;
     const detail = event.type === 'taken' && event.previous ? `from ${event.previous.name}` : event.type === 'requested' && event.holder ? `held by ${event.holder.name}` : undefined;
-    this.#log({ type: `lock_${event.type}`, clientKey: party.clientKey, name: party.name, ...(detail ? { detail } : {}) });
+    const where = this.#locks.size > 1 ? [`receiver ${receiver}`, detail].filter(Boolean).join(' · ') : detail;
+    this.#log({ type: `lock_${event.type}`, clientKey: party.clientKey, name: party.name, ...(where ? { detail: where } : {}) });
   }
 
-  /** Sends each control-capable client the lock state it may see. */
+  /** Sends each control-capable client the state of the lock of the receiver it is on. */
   #pushLock() {
-    const snapshot = this.lock.snapshot();
+    const snapshots = new Map<string, ReturnType<ControlLock['snapshot']>>();
     for (const { connection, info } of this.#connections) {
       const role = connection.role;
-      if (role) connection.sendLockState(lockStateFor(snapshot, info.clientKey, role));
+      if (!role) continue;
+      const receiver = connection.receiver;
+      if (!snapshots.has(receiver)) snapshots.set(receiver, this.lockOf(receiver).snapshot());
+      connection.sendLockState(lockStateFor(snapshots.get(receiver)!, info.clientKey, role));
     }
     this.#changed();
   }
 
-  /** The owner of the host frees the lock or takes it for themselves; the audit log records it. */
-  releaseLock(): boolean { return this.lock.forceRelease(); }
+  /** The owner of the host frees the lock of a receiver (the default one unless named) or takes it for themselves; the audit log records it. */
+  releaseLock(receiver = defaultReceiverId): boolean { return this.lockOf(receiver).forceRelease(); }
   /** Closes the device's connections now, then deletes the membership, so it cannot come back. */
   async remove(clientKey: string): Promise<void> {
     this.#disconnect(clientKey, 'removed');
-    this.lock.drop(clientKey);
+    for (const lock of this.#locks.values()) lock.drop(clientKey);
     const member = await this.members.get(clientKey);
     await this.members.remove(clientKey);
     this.#log({ type: 'member_removed', clientKey, ...(member ? { name: member.name } : {}) });
@@ -430,9 +577,9 @@ export class HostService {
     return closed;
   }
 
-  /** Offers one decoder telemetry frame to every client. What a client receives is decided per role by the filter. */
-  publish(topic: Topic, data: unknown) {
-    for (const { connection } of this.#connections) connection.publish(topic, data);
+  /** Offers one decoder telemetry frame to the clients of a receiver. What a client receives is decided per role by the filter. */
+  publish(topic: Topic, data: unknown, receiver = defaultReceiverId) {
+    for (const { connection } of this.#connections) if (connection.receiver === receiver) connection.publish(topic, data);
   }
 
   /** Sends the current talkgroup names to every client again, after the host's lists changed. */
@@ -442,13 +589,13 @@ export class HostService {
   }
 
   /** Offers a spectrum snapshot: at most 10 per second, 256 bins, and only to roles with `live.spectrum`. */
-  publishSpectrum(values: ArrayLike<number>, rate: number, centerHz?: number): boolean {
-    const wanted = [...this.#connections].filter(({ connection }) => connection.wantsSpectrum);
+  publishSpectrum(values: ArrayLike<number>, rate: number, centerHz?: number, receiver = defaultReceiverId): boolean {
+    const wanted = [...this.#connections].filter(({ connection }) => connection.receiver === receiver && connection.wantsSpectrum);
     const now = this.#now();
-    if (!wanted.length || now - this.#lastSpectrum < (this.#options.spectrumIntervalMs ?? 100) || values.length < 2) return false;
-    this.#lastSpectrum = now;
+    if (!wanted.length || now - (this.#lastSpectrum.get(receiver) ?? -Infinity) < (this.#options.spectrumIntervalMs ?? 100) || values.length < 2) return false;
+    this.#lastSpectrum.set(receiver, now);
     const bins = encodeSpectrum(downsampleSpectrum(values, spectrumBins));
-    const frame = { kind: 'spectrum', seq: this.#spectrumSeq++, ...(centerHz ? { centerHz } : {}), spanHz: rate, bins } as const;
+    const frame = { kind: 'spectrum', receiver, seq: this.#spectrumSeq++, ...(centerHz ? { centerHz } : {}), spanHz: rate, bins } as const;
     let sent = false;
     for (const { connection } of wanted) sent = connection.publishSpectrum(frame) || sent;
     return sent;
@@ -459,8 +606,9 @@ export class HostService {
     this.#enabled = false;
     this.#stopTimers();
     for (const { connection } of [...this.#connections]) connection.close('host closed');
+    this.#changed();
   }
 }
 
-export type { MemberRecord };
+export type { MemberRecord, PeerStats };
 export { roleIdOf };

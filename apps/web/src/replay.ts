@@ -4,15 +4,15 @@ import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
 import { useEffect, useRef, useState } from 'react';
 import { sessionPolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
-import { bindEngineAudio } from '@dsdweb/remote';
-import { forwardTelemetry, hostAudio, liveHostService, setHostCommand } from './remote-host';
+import { defaultReceiverId } from '@dsdweb/remote';
+import { forwardTelemetry, hostAudio, liveHostService, registerHostReceiver, setHostReceiverState } from './remote-host';
 import { appendLog, LOG_LIMIT, receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
 
 const carriesIq = (input: EngineInput) => input.kind === 'iq' || input.kind === 'rtl-sdr'
   || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
 
-export function useReplay(plots: boolean) {
+export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main receiver', store = useReceiver) {
   const [engine] = useState(() => createEngine({ moduleUrl: `${import.meta.env.BASE_URL}engine/dsd-neo.mjs` }));
   const plotsNow = useRef(plots);
   useEffect(() => {
@@ -30,24 +30,31 @@ export function useReplay(plots: boolean) {
   const [recordingsRevision, setRecordingsRevision] = useState(0);
   const [captureError, setCaptureError] = useState('');
   const [recorder] = useState(() => createCallRecorder(() => setRecordingsRevision((n) => n + 1), (error) => setCaptureError(String(error))));
+  const [feed] = useState(() => hostAudio.forReceiver(id));
 
   useEffect(() => {
+    const unregister = registerHostReceiver(id, name, store, engine.command, engine.audio);
     const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status', 'metrics', 'quality', 'positions'], (message) => {
-      if (message.type === 'call') recorder.calls(message.slots);
-      receive(message);
-      forwardTelemetry(message);
+      if (message.type === 'call') {
+        recorder.calls(message.slots);
+        feed.onCall(message);
+      }
+      receive(message, store);
+      forwardTelemetry(id, message, message.type === 'event' || message.type === 'position'
+        || ((message.type === 'system' || message.type === 'status') && message.synctype >= 0));
     });
-    setHostCommand(engine.command);
-    const bound = bindEngineAudio(engine, hostAudio);
     let pending: string[] = [];
     let flush: ReturnType<typeof setTimeout> | undefined;
     const unlog = engine.onLog((line) => {
       pending.push(line);
       if (pending.length > LOG_LIMIT) pending = pending.slice(-LOG_LIMIT);
-      flush ??= setTimeout(() => { flush = undefined; const lines = pending; pending = []; appendLog(lines); }, 250);
+      flush ??= setTimeout(() => { flush = undefined; const lines = pending; pending = []; appendLog(lines, store); }, 250);
     });
     const unstatus = engine.onStatus((status) => {
-      if (status === 'running') useReceiver.setState({ phase: 'Decoding' });
+      if (status === 'running') {
+        store.setState({ phase: 'Decoding' });
+        setHostReceiverState(id, { up: true });
+      }
     });
     async function release() {
       const source = liveInput.current;
@@ -55,29 +62,29 @@ export function useReplay(plots: boolean) {
       if (source) await source.close();
     }
     const unexit = engine.onExit(({ code, stopped, error }) => {
+      setHostReceiverState(id, { up: false });
       recorder.end();
       const current = revision.current;
       const source = liveInput.current;
       const inputError = source?.kind === 'rtl-sdr' || source?.kind === 'bridge' ? source.error : undefined;
-      if (source) useReceiver.setState({ phase: 'Stopping' });
+      if (source) store.setState({ phase: 'Stopping' });
       closing.current = release().then(() => {
         if (current !== revision.current) return;
         setLive(undefined);
         if (error || inputError || (!stopped && code !== 0)) {
-          useReceiver.setState({ phase: 'Failed', error: error ?? inputError ?? `Decoder exited with code ${code}.` });
-        } else useReceiver.setState({ phase: stopped || source ? 'Stopped' : 'Replay complete' });
+          store.setState({ phase: 'Failed', error: error ?? inputError ?? `Decoder exited with code ${code}.` });
+        } else store.setState({ phase: stopped || source ? 'Stopped' : 'Replay complete' });
       }).catch((failure: unknown) => {
         if (current === revision.current) {
           setLive(undefined);
-          useReceiver.setState({ phase: 'Failed', error: String(failure) });
+          store.setState({ phase: 'Failed', error: String(failure) });
         }
       });
     });
     return () => {
       revision.current++;
-      setHostCommand(undefined);
+      unregister();
       unsubscribe();
-      bound.unbind();
       unlog();
       clearTimeout(flush);
       unstatus();
@@ -88,7 +95,7 @@ export function useReplay(plots: boolean) {
       void context.current?.close();
       context.current = null;
     };
-  }, [engine, recorder]);
+  }, [engine, feed, id, name, recorder, store]);
 
   useEffect(() => {
     if (!visuals) return;
@@ -99,18 +106,20 @@ export function useReplay(plots: boolean) {
       if (!service?.enabled) return;
       if (!service.clients().length) return;
       const frame = tap.read();
-      if (frame && frame.spectrum.length > 1) service.publishSpectrum(frame.spectrum, frame.rate, useReceiver.getState().system?.center_freq_hz);
+      if (frame && frame.spectrum.length > 1) service.publishSpectrum(frame.spectrum, frame.rate, store.getState().system?.center_freq_hz, id);
     }, 50);
     return () => clearInterval(timer);
-  }, [visuals]);
+  }, [visuals, id, store]);
 
   async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>) {
     const current = ++revision.current;
-    startReceiver();
+    startReceiver(store);
+    setHostReceiverState(id, { resetDecode: true, up: false });
+    hostAudio.resetInput(id);
     setAudioError('');
     setVisuals(undefined);
     if (!globalThis.crossOriginIsolated) {
-      useReceiver.setState({ phase: 'Failed', error: 'The decoder needs cross-origin isolation (COOP and COEP headers).' });
+      store.setState({ phase: 'Failed', error: 'The decoder needs cross-origin isolation (COOP and COEP headers).' });
       return;
     }
     try {
@@ -131,6 +140,8 @@ export function useReplay(plots: boolean) {
       liveInput.current = source;
       setLive(source);
       const input = source ?? await read();
+      if (current !== revision.current) return;
+      setHostReceiverState(id, { input: input.kind });
       if (input.kind === 'bridge' && input.options.mode === 'pcm' && 'requiresIq' in voiceModes[mode]) {
         throw new Error('This decode mode requires an I/Q bridge source.');
       }
@@ -141,33 +152,33 @@ export function useReplay(plots: boolean) {
       const keys = await selectedSessionKeys().catch(() => undefined);
       if (current !== revision.current) return;
       await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, visuals: plotsNow.current,
-        onPcm: (bytes, format) => { recorder.pcm(bytes, format); hostAudio.onPcm(bytes, format); }, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
+        onPcm: (bytes, format) => { recorder.pcm(bytes, format); feed.onPcm(bytes, format); }, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
     } catch (error) {
-      if (current === revision.current && useReceiver.getState().phase === 'Starting') {
+      if (current === revision.current && store.getState().phase === 'Starting') {
         const source = liveInput.current;
         liveInput.current = undefined;
         setLive(undefined);
         await source?.close().catch(() => {});
         if (current !== revision.current) return;
-        useReceiver.setState({ phase: 'Failed', error: error instanceof Error ? error.message : String(error) });
+        store.setState({ phase: 'Failed', error: error instanceof Error ? error.message : String(error) });
       }
     }
   }
 
   async function stop() {
     const current = ++revision.current;
-    useReceiver.setState({ phase: 'Stopping' });
+    store.setState({ phase: 'Stopping' });
     await engine.stop();
     await closing.current;
-    if (current !== revision.current || useReceiver.getState().phase === 'Failed') return;
+    if (current !== revision.current || store.getState().phase === 'Failed') return;
     const source = liveInput.current;
     liveInput.current = undefined;
     setLive(undefined);
     try {
       await source?.close();
-      if (current === revision.current) useReceiver.setState({ phase: 'Stopped' });
+      if (current === revision.current) store.setState({ phase: 'Stopped' });
     } catch (error) {
-      if (current === revision.current) useReceiver.setState({ phase: 'Failed', error: String(error) });
+      if (current === revision.current) store.setState({ phase: 'Failed', error: String(error) });
     }
   }
 

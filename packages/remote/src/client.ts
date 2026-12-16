@@ -16,6 +16,8 @@ export class RemoteError extends Error {
 type Live = Extract<HostMessage, { type: 'live' }>;
 type Spectrum = Extract<HostMessage, { type: 'spectrum' }>;
 type Audible = Extract<HostMessage, { type: 'audible' }>;
+export type Health = Omit<Extract<HostMessage, { type: 'health' }>, 'v' | 'type'>;
+export type Receivers = Omit<Extract<HostMessage, { type: 'receivers' }>, 'v' | 'type'>;
 
 export interface ClientOptions {
   link: Link;
@@ -45,7 +47,10 @@ export class ClientConnection {
   readonly #spectrum: ((frame: Spectrum) => void)[] = [];
   readonly #closed: ((reason: string) => void)[] = [];
   readonly #audible: ((frame: Audible) => void)[] = [];
+  #lastAudible?: Audible;
   readonly #rtc: ((sdp: string) => void)[] = [];
+  readonly #health: ((health: Health) => void)[] = [];
+  readonly #receivers: ((receivers: Receivers) => void)[] = [];
   readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
   readonly #pendingRtc: string[] = [];
   #handshake?: { resolve(message: HostMessage): void; reject(error: Error): void };
@@ -65,7 +70,30 @@ export class ClientConnection {
   onSpectrum(listener: (frame: Spectrum) => void) { this.#spectrum.push(listener); }
   onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
   /** Calls audible now, with the delay the audio carries (see `HostAudio.publishAudible`). */
-  onAudible(listener: (frame: Audible) => void) { this.#audible.push(listener); }
+  onAudible(listener: (frame: Audible) => void) {
+    this.#audible.push(listener);
+    if (this.#lastAudible) listener(this.#lastAudible);
+  }
+  /** The state of the receiver that serves this client: up or down, last decode, input kind. */
+  onHealth(listener: (health: Health) => void) { this.#health.push(listener); }
+  /** The receivers this client may choose, with the current one. Only arrives when there is a choice. */
+  onReceivers(listener: (receivers: Receivers) => void) { this.#receivers.push(listener); }
+
+  /** Asks to be served by another receiver. Rejects with `denied` when the role does not allow it. */
+  async chooseReceiver(receiver: string, timeoutMs = 15_000): Promise<void> {
+    const reply = await this.#call({ ...envelope('receiver'), id: this.#id(), receiver }, timeoutMs);
+    if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
+    if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
+  }
+
+  /** Tells the host how the audio sounds here, for its dashboard. */
+  sendReport(report: { concealedPct: number; delayMs: number }) {
+    if (!this.#open || !this.#role) return;
+    this.#options.link.reliable.send(encodeMessage({ ...envelope('report'),
+      concealedPct: Math.min(100, Math.max(0, Number.isFinite(report.concealedPct) ? report.concealedPct : 0)),
+      delayMs: Math.min(130_000, Math.max(0, Math.round(Number.isFinite(report.delayMs) ? report.delayMs : 0))) }));
+  }
+
   /** Called whenever the host reports the control lock (only roles with control permissions get it). */
   onLock(listener: (state: LockStateMessage) => void) { this.#lockListeners.push(listener); }
 
@@ -187,7 +215,13 @@ export class ClientConnection {
     if (!this.#role) return;
     switch (message.type) {
       case 'live': this.#live.forEach((listener) => listener(message)); return;
-      case 'audible': this.#audible.forEach((listener) => listener(message)); return;
+      case 'audible': this.#lastAudible = message; this.#audible.forEach((listener) => listener(message)); return;
+      case 'health': {
+        const { v: _v, type: _type, ...health } = message;
+        this.#health.forEach((listener) => listener(health));
+        return;
+      }
+      case 'receivers': this.#receivers.forEach((listener) => listener({ current: message.current, list: message.list })); return;
       case 'names': this.#names.forEach((listener) => listener(message.talkgroups)); return;
       case 'lock_state': this.#lockListeners.forEach((listener) => listener(message.state)); return;
       case 'rtc':

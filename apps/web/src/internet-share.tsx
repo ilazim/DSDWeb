@@ -167,7 +167,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
 
       <RolesEditor roles={custom}
         onSave={async (id: string, value: CustomRole) => {
-          await directory!.saveRole(server.id, { id, name: value.name, permissions: value.permissions, talkgroups: value.talkgroups, mutedTalkgroups: value.mutedTalkgroups, delaySeconds: value.delaySeconds });
+          await directory!.saveRole(server.id, { id, ...value });
           await reload(); service.directoryChanged();
         }}
         onDelete={async (id: string) => {

@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import 'fake-indexeddb/auto';
+import { expect, test } from 'vitest';
+import { ClientConnection, type Health } from './client';
+import { openHostDb } from './host-db';
+import { HostService } from './host-service';
+import { generateIdentity } from './identity';
+import { builtinRoles, mayChooseReceiver } from './permissions';
+import { decodeHostMessage, encodeMessage, envelope } from './protocol';
+import { linkPair } from './testing';
+
+test('a health frame carries only receiver identity, input, uptime and decode age', () => {
+  const health = { ...envelope('health'), receiver: { id: 'main', name: 'Main receiver' }, input: 'iq', up: true, lastDecodeAgoMs: 250 } as const;
+  expect(decodeHostMessage(encodeMessage(health))).toEqual({ ok: true, message: health });
+  expect(decodeHostMessage(JSON.stringify({ ...health, lastDecodeAgoMs: -1 }))).toMatchObject({ ok: false });
+  expect(decodeHostMessage(JSON.stringify({ ...health, input: 'file.mp3' }))).toMatchObject({ ok: false });
+  expect(decodeHostMessage(JSON.stringify({ ...health, token: 'bad' }))).toMatchObject({ ok: false });
+});
+
+test('only control.session can choose another receiver, and an allowlist can narrow that permission', () => {
+  expect(mayChooseReceiver(builtinRoles.listener, 'main', 'main')).toBe(true);
+  expect(mayChooseReceiver({ ...builtinRoles.listener, receivers: ['spare'] }, 'spare', 'main')).toBe(false);
+  expect(mayChooseReceiver(builtinRoles.operator, 'spare', 'main')).toBe(false);
+  expect(mayChooseReceiver(builtinRoles.owner, 'spare', 'main')).toBe(true);
+  expect(mayChooseReceiver({ ...builtinRoles.owner, receivers: [] }, 'spare', 'main')).toBe(false);
+});
+
+test('health and telemetry follow the selected receiver, locks are independent, and revoking selection moves the client back', async () => {
+  const [identity, owner, listener] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
+  let now = 5000;
+  const db = await openHostDb('host-receiver-test');
+  const service = new HostService({ db, identity, command: async () => ({}), now: () => now });
+  service.setReceiver({ id: 'spare', name: 'Spare', input: 'iq', up: true });
+  service.setEnabled(true);
+  async function connect(device: typeof owner, role: 'owner' | 'listener') {
+    await service.members.put({ clientKey: device.publicKey, name: role, role });
+    const { host, client } = linkPair();
+    const attached = service.attach(host, device.publicKey)!;
+    const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+    const health: Health[] = [];
+    const telemetry: string[] = [];
+    connection.onHealth((frame) => health.push(frame));
+    connection.onLive(({ topic }) => telemetry.push(topic));
+    expect(attached.publishHealth({ name: 'Main', input: 'none', up: false })).toBe(false);
+    await connection.connect();
+    return { connection, health, telemetry };
+  }
+  try {
+    const desk = await connect(owner, 'owner');
+    const feed = await connect(listener, 'listener');
+    await expect(feed.connection.chooseReceiver('spare')).rejects.toMatchObject({ code: 'denied' });
+    await expect(desk.connection.chooseReceiver('missing')).rejects.toMatchObject({ code: 'denied' });
+    expect(await desk.connection.lock('request')).toBe('held');
+    await desk.connection.chooseReceiver('spare');
+    expect(service.lock.snapshot().holder).toBeUndefined();
+    service.lock.takeOver(service.hostKey, 'Host');
+    expect(await desk.connection.lock('request')).toBe('held');
+    expect(service.lockOf('spare').snapshot().holder?.clientKey).toBe(owner.publicKey);
+    service.noteDecode('spare');
+    now += 750;
+    service.setThrottled(true);
+    service.publish('status', { type: 'status', seq: 1, synctype: 1 }, 'spare');
+    await Promise.resolve();
+    expect(desk.health.at(-1)).toMatchObject({ receiver: { id: 'spare' }, input: 'iq', up: true, lastDecodeAgoMs: 750, throttled: true });
+    expect(feed.health.at(-1)).toMatchObject({ receiver: { id: 'main' }, input: 'none', up: false });
+    expect(desk.telemetry).toEqual(['status']);
+    expect(feed.telemetry).toEqual([]);
+    await service.setRole(owner.publicKey, 'listener');
+    expect(desk.health.at(-1)?.receiver.id).toBe('main');
+    expect(service.lockOf('spare').snapshot().holder).toBeUndefined();
+    await expect(desk.connection.chooseReceiver('spare')).rejects.toMatchObject({ code: 'denied' });
+  } finally {
+    service.close();
+    db.close();
+  }
+});

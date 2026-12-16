@@ -96,6 +96,16 @@ export class ClientMix {
 
   close() { this.#drop(); }
 
+  /** Forgets everything queued and tells the client nothing is audible now. The track stays. */
+  reset() {
+    this.#line.clear();
+    this.#ready = [];
+    this.#outAt = undefined;
+    this.#signature = '';
+    this.#lastCalls = [];
+    if (this.#sink && this.#sent) this.#sendAudible([]);
+  }
+
   #lastCalls: readonly CallInfo[] = [];
 
   #markAudible(calls: readonly CallInfo[], at: number) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { builtinRoles, maxDelaySeconds, parseCustomRole, permissions, roleIdPattern, type CustomRole, type Permission } from '@dsdweb/remote';
+import { builtinRoles, defaultReceiverId, maxDelaySeconds, parseCustomRole, permissions, receiverIdPattern, roleIdPattern, type CustomRole, type Permission } from '@dsdweb/remote';
 import { useState } from 'react';
 import { Head, Outcome, Row, useRunner } from './ui';
 
@@ -20,11 +20,12 @@ const describe: Record<Permission, string> = {
   'control.tune': 'Tune', 'control.trunking': 'Trunking', 'control.lists': 'Edit lists', 'control.session': 'Decoder session', 'members.manage': 'Manage members',
 };
 
-interface Draft { id: string; name: string; permissions: Set<Permission>; talkgroups: string; muted: string; delay: string; fresh: boolean }
-const empty = (): Draft => ({ id: '', name: '', permissions: new Set(), talkgroups: '', muted: '', delay: '0', fresh: true });
-const fromRole = (id: string, role: { name: string; permissions: readonly string[]; talkgroups?: readonly number[]; mutedTalkgroups?: readonly number[]; delaySeconds?: number }, fresh: boolean): Draft => ({
+interface Draft { id: string; name: string; permissions: Set<Permission>; talkgroups: string; muted: string; delay: string; receivers: string; fresh: boolean }
+const empty = (): Draft => ({ id: '', name: '', permissions: new Set(), talkgroups: '', muted: '', delay: '0', receivers: '', fresh: true });
+const fromRole = (id: string, role: { name: string; permissions: readonly string[]; talkgroups?: readonly number[]; mutedTalkgroups?: readonly number[]; delaySeconds?: number; receivers?: readonly string[] }, fresh: boolean): Draft => ({
   id, name: role.name, permissions: new Set(role.permissions as Permission[]), talkgroups: role.talkgroups?.join(', ') ?? '',
-  muted: role.mutedTalkgroups?.join(', ') ?? '', delay: String(role.delaySeconds ?? 0), fresh,
+  muted: role.mutedTalkgroups?.join(', ') ?? '', delay: String(role.delaySeconds ?? 0),
+  receivers: role.receivers ? role.receivers.join(', ') || defaultReceiverId : '', fresh,
 });
 
 /**
@@ -44,11 +45,14 @@ export function RolesEditor({ roles, onSave, onDelete }: {
     if (!Number.isInteger(delay) || delay < 0 || delay > maxDelaySeconds) throw new Error(`Listener delay is 0 to ${maxDelaySeconds} seconds.`);
     const talkgroups = parseList(current.talkgroups);
     const muted = parseList(current.muted);
+    const receivers = [...new Set(current.receivers.split(/[\s,;]+/).filter(Boolean))];
+    if (receivers.some((receiver) => !receiverIdPattern.test(receiver))) throw new Error('Receiver IDs use lowercase letters, digits, - and _, starting with a letter.');
     const id = current.id.trim();
     const value = {
       name: current.name.trim(), permissions: permissions.filter((permission) => current.permissions.has(permission)),
       ...(talkgroups.length ? { talkgroups } : current.permissions.has('audio.talkgroups') ? { talkgroups: [] } : {}),
       ...(muted.length ? { mutedTalkgroups: muted } : {}), ...(delay ? { delaySeconds: delay } : {}),
+      ...(receivers.length ? { receivers } : {}),
     };
     if (current.fresh && roles.some((entry) => entry.id === id)) throw new Error('A role with that id exists.');
     const parsed = (() => { try { return parseCustomRole(id, value); } catch (error) { throw new Error(error instanceof Error ? error.message : 'Invalid role.'); } })();
@@ -105,6 +109,8 @@ export function RolesEditor({ roles, onSave, onDelete }: {
         onChange={(event) => setDraft({ ...draft, muted: event.target.value })} /></Row>
       <Row label="Delay (s)"><input type="number" aria-label="Listener delay" min={0} max={maxDelaySeconds} value={draft.delay}
         onChange={(event) => setDraft({ ...draft, delay: event.target.value })} /></Row>
+      {draft.permissions.has('control.session') && <Row label="Receivers"><input type="text" aria-label="Allowed receivers" value={draft.receivers}
+        placeholder="e.g. receiver-2 (blank allows all)" onChange={(event) => setDraft({ ...draft, receivers: event.target.value })} /></Row>}
       <div className="btns">
         <button className="btn go" type="submit" disabled={runner.busy || !draft.name.trim() || !roleIdPattern.test(draft.id)}>Save role</button>
         <button className="btn" type="button" onClick={() => setDraft(undefined)}>Cancel</button>
