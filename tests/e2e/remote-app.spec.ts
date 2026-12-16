@@ -16,7 +16,7 @@ test('a Listener pairs through the UI, sees live identity and calls, is refused 
     await expect(host.getByRole('table', { name: 'Members' }).getByText('Test phone')).toBeVisible();
     await expect(host.getByRole('table', { name: 'Connected clients' }).getByText('Listener')).toBeVisible();
 
-    // A used invite does nothing a second time.
+    // Disconnect without changing membership.
     await client.getByRole('button', { name: 'Disconnect' }).first().click();
     await expect(client.getByRole('heading', { name: 'Connect to a shared receiver' })).toBeVisible();
 
@@ -72,6 +72,14 @@ test('a Listener pairs through the UI, sees live identity and calls, is refused 
     await expect(client.getByRole('heading', { name: 'Connect to a shared receiver' })).toBeVisible();
     await expect(host.getByRole('table', { name: 'Connected clients' })).toHaveCount(0);
     await expect(host.getByRole('table', { name: 'Audit log' }).getByRole('row', { name: /member removed/ })).toBeVisible();
+
+    // The same browser still has its saved receiver and valid device key, but no membership.
+    await client.getByRole('button', { name: 'Reconnect' }).click();
+    await host.getByLabel('Offer code').fill(await client.getByLabel('Offer code').inputValue());
+    await host.getByRole('button', { name: 'Review offer' }).click();
+    await expect(host.getByRole('alert')).toContainText('This device has no invite and is not a member.');
+    await expect(host.getByLabel('Pairing review')).toHaveCount(0);
+    await expect(host.getByRole('table', { name: 'Members', exact: true })).toHaveCount(0);
   } finally { await Promise.all([hostContext.close(), clientContext.close()]); }
 });
 

@@ -13,14 +13,11 @@ const callFrame = { type: 'call', seq: 1, slots: [slot(100), slot(200)] };
 
 describe('built-in roles', () => {
   test('match the documented permission sets', () => {
-    expect(owner.permissions).toHaveLength(permissions.length - 2);
-    expect(owner.permissions).not.toContain('audio.talkgroups');
+    expect(owner.permissions).toEqual(permissions.filter((permission) => permission !== 'audio.talkgroups' && permission !== 'audio.decrypted'));
     expect(listener.permissions).toEqual(['live.view', 'audio.listen']);
     expect(monitor.permissions).toEqual(['live.view', 'live.spectrum']);
     expect(feed.permissions).toEqual(['audio.listen', 'audio.talkgroups']);
-    expect(operator.permissions).toEqual(expect.arrayContaining(['control.tune', 'control.trunking', 'history.events', 'history.recordings']));
-    expect(operator.permissions).not.toContain('control.lists');
-    expect(operator.permissions).not.toContain('control.session');
+    expect(operator.permissions).toEqual(['live.view', 'live.spectrum', 'audio.listen', 'history.events', 'history.recordings', 'control.tune', 'control.trunking']);
   });
 
   test('no built-in role has audio.decrypted', () => {
