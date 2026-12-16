@@ -107,7 +107,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         event.preventDefault();
         void making.run(async () => {
           const token = await directory!.createInvite(server.id, { role, hours, uses, ...(guest ? { guestMinutes } : {}) });
-          setLink(inviteLink(token));
+          setLink(inviteLink(token, service.hostKey));
           await reload();
         }, 'Invite link created. It is shown once.');
       }}>
@@ -124,7 +124,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         <textarea className="code" aria-label="Invite link" readOnly rows={3} value={link} onFocus={(event) => event.currentTarget.select()} />
         <div className="btns single"><button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(link)}>Copy link</button></div>
         <QrCode text={link} label="Invite link QR code" />
-        <p className="note">The token is in the part of the link after #, which browsers do not send to any server. Only its hash is stored.</p>
+        <p className="note">The link contains the receiver's public key and an invite token. Share it directly with the intended member.</p>
       </div>}
 
       <Head title="Open invites" id="internet-invites-title">{invites.length}</Head>
