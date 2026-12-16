@@ -9,8 +9,13 @@ export interface MemberRecord {
   role: string;
   addedAt: number;
   lastSeen?: number;
-  /** Guests: the membership is over at this time (ms since the epoch). */
+  /** The membership is over at this time (ms since the epoch). */
   expiresAt?: number;
+  /** Host-only attribution. The key is the issued invite ID, not the device or grant ID. */
+  inviteId?: string;
+  inviteName?: string;
+  /** New LAN memberships also end if their issuing invite is revoked. */
+  boundInvite?: true;
   /** `internet` members are listed by the account directory, which also decides their role and expiry. */
   source?: 'internet';
   /** The account that holds the device, for internet members. */
@@ -22,7 +27,11 @@ export interface InviteRecord {
   id: string;
   role: string;
   label: string;
-  expires: number;
+  expires: number | null;
+  inviteName?: string;
+  hostComment?: string;
+  /** Missing on older records, whose expiry only limits use of the key. */
+  boundAccess?: true;
   /** When the invite was last used up; kept so that older records still read as used. */
   used?: number;
   /** How many devices may use it (default 1) and how many did. The same device pairing again uses nothing. */

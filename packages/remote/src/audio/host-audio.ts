@@ -15,6 +15,7 @@ export interface AudioClient {
   readonly mode?: BandwidthMode;
   readonly receivePreferences?: ReceivePreferences;
   readonly peer: RTCPeerConnection | undefined;
+  enforceAccessDeadline?(): boolean;
   onReady(listener: () => void): void;
   onClose(listener: () => void): void;
   onRoleChange(listener: (role: Role) => void): void;
@@ -264,7 +265,7 @@ export class HostAudio {
         pipe.lastCaptureAt = undefined;
       }
     }
-    for (const { mix } of this.#entries) mix.tick(now);
+    for (const { client, mix } of this.#entries) if (client.enforceAccessDeadline?.() !== false) mix.tick(now);
   }
 
   /**

@@ -19,7 +19,7 @@ test('a Listener pairs through the UI, sees live identity and calls, is refused 
   try {
     const { invite } = await pair(host, client, 'Listener', 'Test phone');
     await expect(host.getByRole('table', { name: 'Members' }).getByText('Test phone')).toBeVisible();
-    await expect(host.getByRole('table', { name: 'Connected clients' }).getByText('Listener')).toBeVisible();
+    await expect(host.getByRole('table', { name: 'Active clients' }).getByText('Listener')).toBeVisible();
 
     // Disconnect without changing membership.
     await client.getByRole('button', { name: 'Disconnect' }).first().click();
@@ -28,7 +28,7 @@ test('a Listener pairs through the UI, sees live identity and calls, is refused 
     // Reconnect as a known device, then let the receiver decode.
     await client.getByRole('button', { name: 'Reconnect to Roof receiver' }).click();
     await expectConnected(client, host);
-    await expect(host.getByRole('table', { name: 'Connected clients' }).getByText('Listener')).toBeVisible();
+    await expect(host.getByRole('table', { name: 'Active clients' }).getByText('Listener')).toBeVisible();
 
     await replay(host, 'p25p1_c4fm_cc');
     const system = client.getByLabel('System', { exact: true });
@@ -70,7 +70,7 @@ test('a Listener pairs through the UI, sees live identity and calls, is refused 
     await host.getByRole('button', { name: 'Remove Test phone' }).click();
     await expect(client.getByRole('alert')).toContainText('closed the connection', { timeout: 10_000 });
     await expect(client.getByRole('heading', { name: 'Connect to a shared receiver' })).toBeVisible();
-    await expect(host.getByRole('table', { name: 'Connected clients' })).toHaveCount(0);
+    await expect(host.getByRole('table', { name: 'Active clients' })).toHaveCount(0);
     await expect(host.getByRole('table', { name: 'Audit log' }).getByRole('row', { name: /member removed/ })).toBeVisible();
 
     // The same browser still has its saved receiver and valid device key, but no membership.
@@ -112,6 +112,29 @@ test('a Monitor receives the spectrum and has no controls', async ({ browser }, 
     }
     await expect(client.getByRole('region', { name: 'Controls' })).toHaveCount(0);
   } finally { await Promise.all([hostContext.close(), clientContext.close()]); }
+});
+
+test('LAN No expiry invites display host-only attribution and can revoke an active device after the use is spent', async ({ browser }, info) => {
+  const url = String(info.config.metadata.previewURL);
+  const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, url)]);
+  try {
+    await openShare(host.page);
+    await host.page.getByLabel('Invite name', { exact: true }).fill('Club desk');
+    await host.page.getByLabel('Host comment', { exact: true }).fill('Host notes only');
+    await host.page.getByLabel('Invite expiry').selectOption({ label: 'No expiry' });
+    const { invite } = await pair(host.page, client.page, 'Listener', 'Club tablet');
+    const payload = JSON.parse(Buffer.from(invite.split('.')[1], 'base64url').toString());
+    expect(payload).toMatchObject({ e: null, l: 'Roof receiver' });
+    expect(JSON.stringify(payload)).not.toMatch(/Club desk|Host notes only/);
+    const active = host.page.getByRole('table', { name: 'Active clients' });
+    await expect(active.getByRole('row', { name: /Club tablet.*Listener.*Club desk/ })).toBeVisible();
+    const issued = host.page.getByRole('table', { name: 'Open invites' });
+    await expect(issued.getByRole('row', { name: /Club desk.*Host notes only.*1\/1.*No expiry/ })).toBeVisible();
+    await host.page.getByRole('button', { name: 'Revoke invite Club desk' }).click();
+    await expect(active).toHaveCount(0);
+    await client.page.getByRole('button', { name: 'Reconnect to Roof receiver' }).click();
+    await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
+  } finally { await Promise.all([host.context.close(), client.context.close()]); }
 });
 
 test('remote controls honor the selected receiver, host opt-in, role and lock', async ({ browser }, info) => {

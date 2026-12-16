@@ -207,6 +207,69 @@ test('legacy receivers can delegate management without transferring ownership, i
   } finally { await db.close(); }
 }, 20000);
 
+test('new hosted invite expiry bounds the grant and host-only metadata follows the issuing invite', async () => {
+  const { db, as, root, rows } = await setup();
+  try {
+    const [host, phone, tablet, desk, spare, legacy] = await Promise.all(Array.from({ length: 6 }, () => generateIdentity()));
+    const owner = 'o'.repeat(43);
+    const sql = <T = unknown>(name: string, ...params: unknown[]) => rows<{ result: T }>(
+      `select public.${name}(${params.map((_, index) => `$${index + 1}`).join(', ')}) as result`, params,
+    ).then(([row]) => row.result);
+    await as(null);
+    const { id } = await sql<{ id: string }>('remote_host_register', owner, host.publicKey, 'Roof');
+    const mint = (text: string, hours: number | null, guest: number | null, secret = owner) => sql('remote_host_create_invite_with_policy',
+      id, secret, 'listener', hash(token(text)), hours, 1, guest, `Invite ${text}`, 'Host only');
+    const claim = (text: string, device: typeof phone, letter: string) => sql<{ expires_at: string | null }>(
+      'remote_claim_invite', token(text), host.publicKey, device.publicKey, letter.repeat(43));
+    await expect(mint('a', 1, null, 'x'.repeat(43))).rejects.toThrow(/Not the receiver owner/);
+    await mint('a', 1, 7200);
+    await mint('b', 1, 60);
+    await mint('c', null, null);
+    await mint('d', null, 60);
+    await sql('remote_host_create_invite', id, owner, 'listener', hash(token('e')), 1, 1, null);
+    const capped = await claim('a', phone, 'a');
+    const shorter = await claim('b', tablet, 'b');
+    const unlimited = await claim('c', desk, 'c');
+    expect(await claim('d', spare, 'd')).toMatchObject({ expires_at: expect.any(String) });
+    expect(await claim('e', legacy, 'e')).toMatchObject({ expires_at: null });
+    expect(unlimited).toEqual({ server_id: id, name: 'Roof', host_key: host.publicKey, role_id: 'listener', expires_at: null });
+    const state = await sql<{ invites: { id: string; invite_name: string; expires_at: string; host_comment: string }[]; grants: unknown[] }>('remote_host_state', id, owner);
+    const finite = state.invites.find((invite) => invite.invite_name === 'Invite a')!;
+    expect(finite.host_comment).toBe('Host only');
+    expect(state.grants).toContainEqual(expect.objectContaining({ invite_id: finite.id, invite_name: 'Invite a', device_key: phone.publicKey }));
+    expect(Date.parse(capped.expires_at!)).toBe(Date.parse(finite.expires_at));
+    expect(Date.parse(shorter.expires_at!)).toBeLessThan(Date.parse(finite.expires_at));
+    await expect(rows('select invite_name, host_comment from public.remote_invites')).rejects.toThrow(/permission denied/);
+
+    await root();
+    await rows(`update public.remote_invite_grants set expires_at = clock_timestamp() - interval '1 second' where invite_id = $1`, [finite.id]);
+    await rows(`update public.remote_invites set expires_at = clock_timestamp() - interval '1 second' where token_hash = $1`, [hash(token('e'))]);
+    await as(null);
+    await expect(claim('a', phone, 'a')).rejects.toThrow(/Invalid or unavailable invite/);
+    expect(await sql('remote_invite_presence', 'a'.repeat(43))).toBeNull();
+    await expect(sql('remote_send_invite_offer', 'a'.repeat(43), token('q'), 'offer')).rejects.toThrow(/revoked|expired/);
+    expect(await claim('e', legacy, 'e')).toMatchObject({ expires_at: null });
+    expect(await claim('c', desk, 'c')).toEqual(unlimited);
+    await sql('remote_host_delete_invite', id, owner, state.invites.find((invite) => invite.invite_name === 'Invite c')!.id);
+    await expect(claim('c', desk, 'c')).rejects.toThrow(/Invalid or unavailable invite/);
+
+    // A signed-in owner can issue the same invite-only policy for an account-owned receiver.
+    await as(ann);
+    const [{ id: accountReceiver }] = await rows<{ id: string }>('insert into public.remote_servers (name, host_key) values ($1, $2) returning id', ['Roof', phone.publicKey]);
+    await rows(`insert into public.remote_invites (server_id, role_id, token_hash, expires_at, invite_only, bound_access, invite_name, host_comment)
+      values ($1, 'listener', $2, null, true, true, 'Account invite', 'Account notes')`, [accountReceiver, hash(token('f'))]);
+    await as(null);
+    expect(await sql('remote_claim_invite', token('f'), phone.publicKey, desk.publicKey, 'f'.repeat(43)))
+      .toEqual({ server_id: accountReceiver, name: 'Roof', host_key: phone.publicKey, role_id: 'listener', expires_at: null });
+    await as(ann);
+    expect(await rows('select i.invite_name, i.host_comment from public.remote_invite_grants g join public.remote_invites i on i.id = g.invite_id'))
+      .toEqual([{ invite_name: 'Account invite', host_comment: 'Account notes' }]);
+    await as(bob);
+    expect(await rows('select invite_name, host_comment from public.remote_invites')).toEqual([]);
+    expect(await rows('select invite_id from public.remote_invite_grants')).toEqual([]);
+  } finally { await db.close(); }
+}, 20000);
+
 test('an invite-only grant scopes signaling, locks the role, and cannot be replayed after use or revocation', async () => {
   const { db, as, root, rows, invite, redeem } = await setup();
   try {

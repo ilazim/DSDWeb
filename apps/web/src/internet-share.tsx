@@ -2,6 +2,7 @@
 import { buildDirectory, builtinRoles, InviteSignaling, RealtimeSignaling, roleFromRow, type CustomRole, type HostService, type PresenceEntry } from '@dsdweb/remote';
 import type { DeviceHost, RemoteHostState, RemoteServerRow } from '@dsdweb/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { initialInviteFields, InviteFields } from './invite-fields';
 import { QrCode } from './qr-code';
 import { directory, enableLocalReceiver, inviteLink, localHost, realtimeClient, registerLocalReceiver, useAccountSession } from './remote-internet';
 import { RolesEditor, roleOptions, type RoleEntry } from './roles-editor';
@@ -43,10 +44,8 @@ export function InternetShare({ service, revision }: { service: HostService; rev
   const [state, setState] = useState<RemoteHostState>();
   const [online, setOnline] = useState<PresenceEntry[]>([]);
   const [role, setRole] = useState('listener');
-  const [hours, setHours] = useState(24);
+  const [fields, setFields] = useState(initialInviteFields);
   const [uses, setUses] = useState(1);
-  const [guest, setGuest] = useState(false);
-  const [guestMinutes, setGuestMinutes] = useState(60);
   const [newInvite, setNewInvite] = useState<{ server: string; key: string; link: string }>();
   const [problem, setProblem] = useState('');
   const [lookupProblem, setLookupProblem] = useState('');
@@ -178,17 +177,17 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         event.preventDefault();
         if (!ready) return;
         void making.run(async () => {
-          const token = await backend.createInvite({ role, hours, uses, ...(guest ? { guestMinutes } : {}) });
+          const { hours, noExpiry, guest, guestMinutes, inviteName, hostComment } = fields;
+          const token = await backend.createInvite({ role, hours: noExpiry ? null : hours, uses, inviteName, hostComment,
+            ...(guest ? { guestMinutes } : {}) });
           setNewInvite({ server: server.id, key: `${token}.${service.hostKey}`, link: inviteLink(token, service.hostKey) });
           await reload();
         }, 'Invite link created. It is shown once.');
       }}>
         <Row label="Role"><select aria-label="Internet invite role" value={role} onChange={(event) => setRole(event.target.value)}>
           {roleOptions(custom).map(({ id, name: roleName }) => <option key={id} value={id}>{roleName}</option>)}</select></Row>
-        <Row label="Valid for (hours)"><input type="number" aria-label="Invite validity in hours" min={1} max={720} value={hours} onChange={(event) => setHours(Math.max(1, Math.min(720, Number(event.target.value) || 1)))} /></Row>
         <Row label="Uses"><input type="number" aria-label="Invite uses" min={1} max={100} value={uses} onChange={(event) => setUses(Math.max(1, Math.min(100, Number(event.target.value) || 1)))} /></Row>
-        <Row label="Guest"><span><input type="checkbox" aria-label="Guest invite" checked={guest} onChange={(event) => setGuest(event.target.checked)} /> Membership ends by itself</span></Row>
-        {guest && <Row label="Guest minutes"><input type="number" aria-label="Guest minutes" min={1} max={43200} value={guestMinutes} onChange={(event) => setGuestMinutes(Math.max(1, Math.min(43200, Number(event.target.value) || 1)))} /></Row>}
+        <InviteFields fields={fields} onChange={setFields} />
         <div className="btns single"><button className="btn" type="submit" disabled={making.busy || !ready}>Create invite link</button></div>
       </form>
       <Outcome message={making.message} error={making.error} />
@@ -204,12 +203,17 @@ export function InternetShare({ service, revision }: { service: HostService; rev
 
       <Head title="Issued invites" id="internet-invites-title">{invites.length}</Head>
       {invites.length ? <table className="grid" aria-label="Internet invites">
-        <thead><tr><th>Role</th><th>Used</th><th>Expires</th><th /></tr></thead>
+        <thead><tr><th>Invite name</th><th>Role</th><th>Used</th><th>Expires</th><th /></tr></thead>
         <tbody>{invites.map((row) => <tr key={row.id}>
-          <td>{label(row.role_id)}{row.guest ? ` · guest ${Math.round((row.guest_seconds ?? 0) / 60)} min` : ''}</td><td>{row.use_count}/{row.max_uses}</td><td className="muted">{when(row.expires_at)}</td>
-          <td><button type="button" className="btn small" aria-label={`Revoke ${label(row.role_id)} invite`}
+          <td className="wrap">{row.invite_name || '—'}{row.host_comment && <><br /><span className="muted">{row.host_comment}</span></>}</td>
+          <td>{label(row.role_id)}{row.guest ? ` · guest ${Math.round((row.guest_seconds ?? 0) / 60)} min` : ''}</td><td>{row.use_count}/{row.max_uses}</td><td className="muted">{row.expires_at ? when(row.expires_at) : 'No expiry'}</td>
+          <td><button type="button" className="btn small" aria-label={`Revoke ${row.invite_name || label(row.role_id)} invite`}
             disabled={managing.busy}
-            onClick={() => void managing.run(async () => { await backend.deleteInvite(row.id); await reload(); await service.recheck(); }, 'Invite revoked.')}>Revoke</button></td>
+            onClick={() => void managing.run(async () => {
+              await backend.deleteInvite(row.id);
+              await service.disconnectInternetInvite(row.id);
+              await reload(); await service.recheck();
+            }, 'Invite revoked.')}>Revoke</button></td>
         </tr>)}</tbody>
       </table> : <p className="empty-row">No invites yet.</p>}
 

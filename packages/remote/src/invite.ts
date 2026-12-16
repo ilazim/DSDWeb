@@ -17,7 +17,7 @@ const wire = z.strictObject({
   r: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
   l: z.string().max(64).regex(noControl),
   i: z.string().min(16).max(43).regex(/^[A-Za-z0-9_-]+$/),
-  e: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  e: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
   a: z.string().min(1).max(250).optional(),
   s: signatureSchema,
 });
@@ -30,8 +30,8 @@ export interface Invite {
   /** A name for the receiver, for display only. */
   label: string;
   id: string;
-  /** Milliseconds since the epoch. */
-  expires: number;
+  /** Milliseconds since the epoch, or null for no expiry. */
+  expires: number | null;
   endpoint?: string;
 }
 
@@ -54,11 +54,11 @@ const statement = (invite: Invite) =>
  */
 export async function createInvite(
   identity: Identity,
-  options: { role: Invite['role']; label: string; ttlMs?: number; now?: number; endpoint?: string },
+  options: { role: Invite['role']; label: string; ttlMs?: number | null; now?: number; endpoint?: string },
 ): Promise<{ invite: Invite; text: string }> {
   const invite: Invite = {
     host: identity.publicKey, role: options.role, label: options.label.trim().slice(0, 64), id: randomToken(),
-    expires: (options.now ?? Date.now()) + (options.ttlMs ?? defaultTtlMs),
+    expires: options.ttlMs === null ? null : (options.now ?? Date.now()) + (options.ttlMs ?? defaultTtlMs),
     ...(options.endpoint && { endpoint: lanPairingEndpoint(options.endpoint) }),
   };
   const s = await identity.sign(statement(invite));
@@ -77,6 +77,6 @@ export async function decodeInvite(text: string, now = Date.now()): Promise<Invi
     ...(parsed.a !== undefined && { endpoint: parsed.a }) };
   if (!(await verifySignature(invite.host, statement(invite), parsed.s))) throw new TypeError('the invite was altered');
   if (invite.endpoint) invite.endpoint = lanPairingEndpoint(invite.endpoint);
-  if (invite.expires <= now) throw new TypeError('the invite has expired');
+  if (invite.expires !== null && invite.expires <= now) throw new TypeError('the invite has expired');
   return invite;
 }

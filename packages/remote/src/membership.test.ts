@@ -278,6 +278,23 @@ test('an invite device is answered only for its own grant, is cut off when the g
   await expect(handler(offer, { clientKey: device.publicKey, name: 'x', userId: 'invite:g1' })).rejects.toThrow(/banned/);
 });
 
+test('an internet invite closes connected devices by its issuing ID, without changing the grant identity or other invites', async () => {
+  const [phone, tablet] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const first: DirectoryEntry = { clientKey: phone.publicKey, userId: 'invite:g1', role: 'listener', inviteId: 'i1', inviteName: 'First team' };
+  const second: DirectoryEntry = { clientKey: tablet.publicKey, userId: 'invite:g2', role: 'listener', inviteId: 'i2', inviteName: 'Second team' };
+  const { service, hostId } = await rig(() => [first, second], { now: 1000 });
+  try {
+    const one = await connectInternet(service, hostId, first, phone);
+    const two = await connectInternet(service, hostId, second, tablet);
+    expect(service.clientDetails().map((client) => client.inviteName)).toEqual(['First team', 'Second team']);
+    expect(await service.members.get(phone.publicKey)).toMatchObject({ inviteId: 'i1', userId: 'invite:g1' });
+    await service.disconnectInternetInvite('i1');
+    expect(one.closed).toHaveBeenCalledOnce();
+    expect(two.closed).not.toHaveBeenCalled();
+    expect(await service.members.get(phone.publicKey)).toBeUndefined();
+  } finally { service.close(); }
+});
+
 test('invites: use limit, expiry, one device counting once, list and revoke', async () => {
   let clock = 1000;
   const invites = new InviteStore(await openHostDb(`inv-${counter++}`), () => clock);
@@ -316,6 +333,53 @@ test('a LAN invite admits one device atomically and a spent key cannot undo remo
   await expect(members.admitLan(admitted.clientKey, 'Removed', 'one')).rejects.toThrow(/already used/);
   await expect(members.admitLan(admitted.clientKey, 'Removed')).rejects.toThrow(/not a member/);
   expect(await members.list()).toEqual([]);
+});
+
+test('new LAN invites cut off live access and reconnect, attribute by invite ID, and respect independent guest duration', async () => {
+  const [hostId, phone, tablet, desk] = await Promise.all(Array.from({ length: 4 }, () => generateIdentity()));
+  const clock = { now: 1000 };
+  const service = new HostService({ identity: hostId, db: await openHostDb(`admit-${counter++}`), command: async () => ({}), now: () => clock.now });
+  service.setEnabled(true);
+  const add = (id: string, expires: number | null, guestSeconds?: number) => service.invites.add({
+    id, role: 'listener', label: 'Same receiver', inviteName: id, hostComment: 'private', expires, guestSeconds, boundAccess: true,
+  });
+  const attach = (device: typeof phone) => {
+    const { host, client } = linkPair();
+    service.attach(host, device.publicKey);
+    return new ClientConnection({ link: client, identity: device, pinnedHostKey: hostId.publicKey });
+  };
+  try {
+    await add('Finite invite', 3000, 60);
+    await add('No expiry', null);
+    await add('No expiry, guest', null, 60);
+    await service.members.admitLan(phone.publicKey, 'Phone', 'Finite invite');
+    await service.members.admitLan(tablet.publicKey, 'Tablet', 'No expiry');
+    await service.members.admitLan(desk.publicKey, 'Desk', 'No expiry, guest');
+    expect(await service.members.get(desk.publicKey)).toMatchObject({ expiresAt: 61_000 });
+    expect((await service.invites.list()).map((invite) => invite.id)).toContain('No expiry');
+    const finite = attach(phone);
+    const forever = attach(tablet);
+    await Promise.all([finite.connect(), forever.connect()]);
+    expect(service.clientDetails()).toMatchObject([
+      { name: 'Phone', inviteName: 'Finite invite', role: { name: 'Listener' } },
+      { name: 'Tablet', inviteName: 'No expiry', role: { name: 'Listener' } },
+    ]);
+    expect(service.clientDetails()[0]).not.toHaveProperty('hostComment');
+
+    // The host checks the clock on traffic, before its regular membership recheck.
+    clock.now = 3000;
+    await expect(finite.request('get', { what: 'status' })).rejects.toMatchObject({ code: 'closed' });
+    await expect(service.members.admitLan(phone.publicKey, 'Phone')).rejects.toThrow(/not a member/);
+    await expect(service.members.admitLan(phone.publicKey, 'Phone', 'Finite invite')).rejects.toThrow(/expired/);
+    await expect(service.members.admitLan(tablet.publicKey, 'Renamed tablet')).resolves.toMatchObject({
+      member: { name: 'Renamed tablet', role: 'listener', inviteId: 'No expiry' }, changed: false,
+    });
+    const closed = vi.fn();
+    forever.onClose(closed);
+    await service.revokeLanInvite('No expiry');
+    expect(closed).toHaveBeenCalledOnce();
+    await expect(service.members.admitLan(tablet.publicKey, 'Tablet')).rejects.toThrow(/not a member/);
+  } finally { service.close(); }
 });
 
 test('audit: filter by type or member, export as JSON and CSV with spreadsheet formulas defused, and the cap holds', async () => {
