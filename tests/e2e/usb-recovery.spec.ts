@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
 import { mockRadioWorker } from './fake-radio';
-import { openApp, pair } from './remote-helpers';
+import { openApp, openShare, pair } from './remote-helpers';
 
 declare global {
   interface Window { fakeUsb: { serials: string[]; prompts: number; fault(failReopens?: boolean): void } }
@@ -42,7 +42,7 @@ test('USB recovery keeps a restricted client on its assigned receiver and stops 
   try {
     const page = host.page;
     await installRadio(page);
-    await page.getByRole('tab', { name: 'Share' }).click();
+    await openShare(page);
     await page.getByRole('button', { name: 'Add receiver' }).click();
     const receiver = page.getByRole('region', { name: 'Receiver 2', exact: true });
     const dashboard = page.getByRole('region', { name: 'Host dashboard' }).getByLabel('Receiver 2', { exact: true });
