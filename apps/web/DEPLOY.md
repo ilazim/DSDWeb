@@ -15,14 +15,13 @@ and fall back to `index.html` for unknown paths.
 
 ## Cloudflare Workers (current host)
 
-`wrangler.jsonc` deploys `dist/` as static assets of the Worker `dsdweb`, with no Worker script,
-to https://dsdweb.lazim99.workers.dev. From `apps/web`, with `CLOUDFLARE_API_TOKEN` (template
-"Edit Cloudflare Workers") and `CLOUDFLARE_ACCOUNT_ID` set:
-
-```
-npx wrangler deploy
-```
+After CI passes, `main` deploys `dist/` as static assets of the `dsdweb` Worker at
+<https://dsdweb.inteser.xyz/>. The `remote-access` branch deploys to the separate
+[preview site](https://dsdweb-preview.lazim99.workers.dev/). Both use `wrangler.jsonc` and have no
+Worker script. The production custom domain is managed in Cloudflare.
 
 Keep it free of Worker-only features (Functions, KV, bindings) so the site can move hosts unchanged.
-After the deployment URL changes, update the Supabase Auth site URL and redirect URLs and the
-bridge's `-origin` flag.
+When enabling hosted sign-in, [configure the matching Supabase redirect URLs](../../supabase/README.md).
+If you use the local receiver bridge, set its `-origin` to the site's exact HTTPS origin, for example
+`https://dsdweb.inteser.xyz` (no trailing slash). Browser-local settings, recordings, and WebUSB grants
+are scoped to the site's origin.
