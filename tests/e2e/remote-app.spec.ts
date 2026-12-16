@@ -129,15 +129,18 @@ test('remote controls honor the selected receiver, host opt-in, role and lock', 
 
     const hostLock = second.getByRole('button', { name: 'Take over' });
     await hostLock.click();
-    expect(await request(c, 'session.set_mode', { mode: 'dmr' })).toMatchObject({ ok: false, code: 'locked' });
-    expect(await request(c, 'import_channel_map_clear')).toMatchObject({ ok: false, code: 'locked' });
+    for (const [command, params] of [['session.set_mode', { mode: 'dmr' }], ['session.start', undefined], ['quit', undefined],
+      ['rtl_set_gain', { value: 20 }], ['rtl_set_ppm', { value: -4 }], ['tg_hold_set', { value: 100 }],
+      ['skip_slot', { value: 0, talkgroup: 100 }], ['lockout_slot', { value: 0, talkgroup: 100 }], ['import_channel_map_clear', undefined]] as const) {
+      expect(await request(c, command, params)).toMatchObject({ ok: false, code: 'locked' });
+    }
     await expect(start).toBeDisabled();
     await second.getByRole('button', { name: 'Release', exact: true }).click();
 
     expect(await request(c, 'session.set_mode', { mode: 'dmr', input: 'microphone' })).toMatchObject({ ok: false, code: 'invalid_params' });
     expect(await request(c, 'import_group_list', { value: '/work/groups.csv' })).toMatchObject({ ok: false, code: 'invalid_params' });
     expect(await request(c, 'import_group_list', { csv: 'id,mode,name\ninvalid' })).toMatchObject({ ok: false, code: 'failed' });
-    await c.getByLabel('List CSV').fill('id,mode,name\n100,A,Dispatch\n');
+    await c.getByLabel('List CSV', { exact: true }).fill('id,mode,name\n100,A,Dispatch\n');
     await c.getByRole('button', { name: 'Replace receiver list' }).click();
     await expect(c.getByText('List update sent.')).toBeVisible();
     await c.getByLabel('Remote decode mode').selectOption('dmr');
@@ -147,6 +150,11 @@ test('remote controls honor the selected receiver, host opt-in, role and lock', 
     await start.click();
     await expect(c.getByLabel('Receiver health')).toContainText('Receiver 2 · Up');
     await expect(o.getByLabel('Receiver health')).toContainText('Main receiver · Down');
+    await c.getByLabel('Remote decode mode').selectOption('auto');
+    await c.getByRole('button', { name: 'Apply decode mode' }).click();
+    await expect(c.getByText('Decode mode changed.')).toBeVisible();
+    await expect(second.getByLabel('Decode mode')).toHaveValue('auto');
+    await expect(c.getByLabel('Receiver health')).toContainText('Receiver 2 · Up');
     await c.getByRole('button', { name: 'Stop decoder' }).click();
     await expect(c.getByLabel('Receiver health')).toContainText('Receiver 2 · Down');
     await expect(c.getByText('Decoder stopped.')).toBeVisible();
