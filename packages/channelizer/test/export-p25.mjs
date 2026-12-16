@@ -95,6 +95,7 @@ const data = Buffer.concat(pieces.map(piece => {
 writeFileSync(path, data);
 const metadata = {
   ...original, sample_format: 'cf32', endianness: 'little',
+  capture_stage: 'post_driver_cf32_pre_ring',
   data_file: 'p25p1_c4fm_vc-channelized.cf32', data_bytes: data.length,
   notes: `P25 Phase 1 C4FM voice fixture shifted by +${offsetHz} Hz at ${rateHz} S/s, then channelized to 48 kS/s.`,
 };
