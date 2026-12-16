@@ -39,7 +39,10 @@ export function setHostReceiverState(id: string, state: ReceiverState) {
   const session = sessions.get(id);
   if (!session) return;
   Object.assign(session, { ...(state.input && { input: state.input }), ...(state.up !== undefined && { up: state.up }) });
-  if (state.resetDecode) delete session.lastDecodeAt;
+  if (state.resetDecode) {
+    delete session.lastDecodeAt;
+    current?.publish('call', { type: 'call', seq: 0, slots: [] }, id);
+  }
   if (state.recovery === null) delete session.recovery;
   else if (state.recovery !== undefined) session.recovery = state.recovery;
   current?.receiverState(id, state);

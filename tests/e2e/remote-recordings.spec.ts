@@ -35,7 +35,21 @@ test('client browses, plays and downloads an OPFS call, and losing the role clea
     const recordings = client.getByRole('region', { name: 'Host recordings' });
     await recordings.getByRole('button', { name: 'Load latest recordings' }).click();
     const row = recordings.getByRole('listitem').filter({ hasText: 'TG 1' });
-    await expect(row).toBeVisible();
+    await expect(row, 'The unencrypted single-slot capture should be shareable').toBeVisible().catch(async (error) => {
+      const [hostRecords, browserResult] = await Promise.all([
+        host.evaluate(async () => {
+          const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('dsdweb-call-recordings');
+          const names: string[] = [];
+          for await (const handle of (dir as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> }).values()) {
+            names.push(handle.name);
+          }
+          return names;
+        }),
+        recordings.innerText({ timeout: 2_000 }),
+      ]);
+      await info.attach('Host recordings diagnostic', { body: JSON.stringify({ hostRecords, browserResult }), contentType: 'application/json' });
+      throw error;
+    });
     await expect(recordings.getByRole('listitem')).toHaveCount(1);
     await row.getByRole('button', { name: 'Play' }).click();
     const player = recordings.locator('audio');

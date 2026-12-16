@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createEngine, type EngineExit, type VoiceMode } from '@dsdweb/engine';
+import { createEngine, openComplexRing, type EngineExit, type VoiceMode } from '@dsdweb/engine';
+import { createChannelizer, createRawTap, ringWriter } from '../../packages/channelizer/src/index';
+import { runReceiverLanes } from '../../apps/web/src/receiver-lanes';
+import { rtlTransport } from '../../packages/inputs/src/rtl-transport';
+import type { RtlSdrSource } from '../../packages/shared/src/live-input';
 
 const engine = createEngine({ moduleUrl: '/packages/engine/dist/browser/dsd-neo.mjs' });
 
@@ -142,12 +146,133 @@ async function playWorkerAudio(fixture: string, mode: VoiceMode, sampleRate: num
   }
 }
 
+async function playComplexVoice() {
+  const iq = await fetchBytes('/third_party/dsd-neo/tests/fixtures/iq/p25p1_c4fm_vc.iq');
+  const log: string[] = [];
+  const endLog = engine.onLog(line => log.push(line));
+  let removeExit = () => {};
+  try {
+    const ended = new Promise<EngineExit>(resolve => { removeExit = engine.onExit(resolve); });
+    const timeline: Array<{ state: string; generation: number; callId: string; slot: number | null; samplePos?: number }> = [];
+    await engine.start({
+      input: { kind: 'complex-ring', lane: 'voice-test', modulation: 'c4fm' }, mode: 'p25-phase1',
+      onVoiceCall: event => timeline.push(event),
+      onTaggedPcm: ({ generation, slot, callId, samples, samplePos }) => {
+        if (samples.some(sample => sample !== 0)) timeline.push({ state: 'pcm', generation, slot, callId, samplePos });
+      },
+    });
+    const ring = openComplexRing(engine.complexRing!);
+    for (const generation of [1, 2]) {
+      await engine.resetVoice(generation);
+      for (let offset = 0; offset < iq.length; offset += 1920) {
+        const samples = Float32Array.from(iq.subarray(offset, offset + 1920), byte => (byte - 127.5) / 127.5);
+        if (!ring.write({ samples, samplePos: generation * 480_000 + offset / 2, generation })) {
+          throw new Error('Live I/Q block dropped');
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
+    ring.close();
+    return { exit: await ended, timeline };
+  } catch (error) {
+    throw new Error(`${error}\n${log.join('\n')}`);
+  } finally {
+    endLog();
+    removeExit();
+    await engine.stop();
+  }
+}
+
+async function playReceiverSpan() {
+  const data = await fetchBytes('/build/test-results/wav/dmr-span.cu8');
+  const moduleUrl = '/packages/engine/dist/browser/dsd-neo.mjs';
+  const rateHz = 1_152_000;
+  const raw = createRawTap();
+  const writer = ringWriter(raw);
+  let samplePos = 0;
+  let peakFrequencies: number[] = [];
+  const channelizer = await createChannelizer({ input: raw, onSpectrum(bins, capture) {
+    if (peakFrequencies.length || samplePos < rateHz * 0.9) return;
+    const dominant = [...bins.keys()].sort((a, b) => bins[b] - bins[a]);
+    for (const bin of dominant) {
+      const hz = capture.centerHz + (bin / bins.length - 0.5) * capture.rateHz;
+      if (peakFrequencies.every(peak => Math.abs(peak - hz) > 20_000)) peakFrequencies.push(hz);
+      if (peakFrequencies.length === 3) break;
+    }
+  } });
+  const control = createEngine({ moduleUrl });
+  const errors: string[] = [];
+  const tunes: number[] = [];
+  const logs: string[] = [];
+  const grants: { tg: number; slot: number | null; samplePos: number }[] = [];
+  control.onLog(line => logs.push(line));
+  control.subscribe(['grant'], ({ grant }) => grants.push({ tg: grant.tg, slot: grant.slot, samplePos: Math.floor(samplePos / 144) }));
+  const audio = new Map<string, { lane: string; decoderCallId: string; freqHz: number; tg: number; src: number | null;
+    slot: number | null; samplePos: number; lastSamplePos: number }>();
+  const lanes = runReceiverLanes({ control, channelizer, createVoice: () => createEngine({ moduleUrl }),
+    onError(error, lane) { errors.push(`${lane ?? 'control'}: ${error.message}`); },
+    onPcm(block, call) {
+      if (block.samples.some(value => value !== 0)) {
+        const prior = audio.get(block.callId);
+        if (prior) { prior.lastSamplePos = Math.max(prior.lastSamplePos, block.samplePos); return; }
+        const { lane, freqHz, tg, src, slot } = call;
+        audio.set(block.callId, { lane, decoderCallId: block.callId, freqHz, tg, src, slot,
+          samplePos: block.samplePos, lastSamplePos: block.samplePos });
+      }
+    },
+  });
+  let pump: Promise<void> | undefined;
+  let close: (() => void) | undefined;
+  const source = {
+    kind: 'rtl-sdr', settings: { frequencyHz: 600_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: rateHz, autoPpm: false },
+    async attach(ring) {
+      const transport = rtlTransport(ring);
+      transport.write(Uint8Array.of(82, 84, 76, 48, 0, 0, 0, 5, 0, 0, 0, 29));
+      transport.ready(rateHz);
+      close = () => transport.close();
+      pump = (async () => {
+        const step = 11_520;
+        let offset = 0;
+        while (transport.running) {
+          let cmd;
+          while ((cmd = transport.command())) if (cmd.code === 1) tunes.push(cmd.value);
+          if (tunes.length && offset < data.length) {
+            const block = data.subarray(offset, offset + step * 2);
+            if (!transport.write(block) || !writer.write(block, { samplePos: offset / 2, epoch: tunes.length,
+              gap: offset === 0, rateHz, centerHz: tunes.at(-1)! })) throw new Error('Fixture buffer overflow');
+            offset += block.length;
+            samplePos = offset / 2;
+          }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      })().catch(error => { errors.push(String(error)); });
+    },
+    detach() { close?.(); },
+    async close() { close?.(); await pump; },
+  } satisfies RtlSdrSource & { close(): Promise<void> };
+  try {
+    await channelizer.setSpectrum(true);
+    await control.start({ input: source, mode: 'dmr', channelMapCsv: 'channel,frequency_hz\n3,600150000\n5,600400000\n' });
+    const until = Date.now() + 4_500;
+    while (Date.now() < until && !errors.length) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return { audio: [...audio.values()], errors, grants, tunes, logs, peakFrequencies };
+  } finally {
+    await Promise.all([lanes.stop(), control.stop()]);
+    await source.close();
+    writer.close();
+  }
+}
+
 declare global {
   interface Window {
     decodeWorkerWav: typeof decodeWorkerWav;
     stopWorkerReplay: typeof stopWorkerReplay;
     playWorkerAudio: typeof playWorkerAudio;
     policyPcm: typeof policyPcm;
+    playComplexVoice: typeof playComplexVoice;
+    playReceiverSpan: typeof playReceiverSpan;
   }
 }
 
@@ -155,3 +280,5 @@ window.decodeWorkerWav = decodeWorkerWav;
 window.stopWorkerReplay = stopWorkerReplay;
 window.playWorkerAudio = playWorkerAudio;
 window.policyPcm = policyPcm;
+window.playComplexVoice = playComplexVoice;
+window.playReceiverSpan = playReceiverSpan;

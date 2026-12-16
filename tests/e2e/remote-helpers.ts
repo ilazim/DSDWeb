@@ -55,12 +55,12 @@ export async function expectConnected(client: Page, host?: Page) {
   }
 }
 
-export async function replay(page: Page, fixture: string) {
+export async function replay(page: Page, fixture: string, mode = 'p25-phase1') {
   await page.getByRole('tab', { name: 'Monitor' }).click();
   await page.getByLabel('Input source').selectOption('iq');
   await page.getByLabel('I/Q sidecar').setInputFiles(join(fixtures, `${fixture}.iq.json`));
   await page.getByLabel('I/Q data').setInputFiles(join(fixtures, `${fixture}.iq`));
-  await page.getByLabel('Decode mode').selectOption('p25-phase1');
+  await page.getByLabel('Decode mode').selectOption(mode);
   await page.getByRole('button', { name: 'Start decode' }).click();
   await expect(page.getByRole('status')).toHaveText('Decoding');
 }

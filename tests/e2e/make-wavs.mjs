@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { replay, results } from '../node-engine.mjs';
+import { makeSpanFixture } from './span-fixture.mjs';
 
 export default function makeWavs() {
   const directory = join(results, 'wav');
@@ -17,4 +18,6 @@ export default function makeWavs() {
     assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
     assert.ok(wav.length > 44, `${fixture}: no discriminator samples`);
   }
+  makeSpanFixture(directory);
+  makeSpanFixture(directory, { long: true });
 }

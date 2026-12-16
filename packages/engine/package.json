@@ -8,6 +8,8 @@
     ".": "./src/index.ts",
     "./node": "./dist/node/dsd-neo.js",
     "./browser": "./dist/browser/dsd-neo.mjs",
-    "./browser/wasm": "./dist/browser/dsd-neo.wasm"
+    "./browser/wasm": "./dist/browser/dsd-neo.wasm",
+    "./browser/voice": "./dist/browser/dsd-neo-voice.mjs",
+    "./browser/voice/wasm": "./dist/browser/dsd-neo-voice.wasm"
   }
 }

@@ -6,6 +6,8 @@ import { createVisualWriter } from './visuals';
 import { inbandArgs } from './inband-args';
 import { policyArgs } from './policy-args';
 import { sessionKeyArgs } from './session-keys';
+import { openComplexRing } from './complex-ring';
+import type { VoiceCallEvent } from '@dsdweb/shared';
 
 const worker = self as unknown as {
   postMessage(message: FromWorker, transfer?: Transferable[]): void;
@@ -46,7 +48,8 @@ function read(target: Uint8Array): number {
   return count;
 }
 
-async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, visualBuffer, visuals = true, keys, policy }: Extract<ToWorker, { type: 'start' }>) {
+async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, visualBuffer, visuals = true, keys, policy,
+  taggedPcm, channelMapCsv, p25BandPlanCsv, hangtimeSeconds, modulation }: Extract<ToWorker, { type: 'start' }>) {
   visualsWanted = visuals;
   const frameBytes = channelsFor(mode) * 2;
   const buffer = new Uint8Array(160 * frameBytes); // Batch the MEMFS stdout callback into 20 ms blocks.
@@ -67,6 +70,17 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
   // Replays and the RTL-SDR/rtl_tcp paths carry I/Q; WAV, microphone and PCM bridge input do not.
   const hasIq = input.kind === 'iq' || input.kind === 'rtl-sdr' || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
   const visualWrite = hasIq && visualBuffer ? createVisualWriter(visualBuffer) : undefined;
+  const lane = input.kind === 'complex-ring' ? input.lane : 'receiver';
+  let voiceRing: ReturnType<typeof openComplexRing> | undefined;
+  const sessionId = taggedPcm ? crypto.randomUUID() : '';
+  const calls = new Map<number, VoiceCallEvent>();
+  function endCall(slot: number, reason: VoiceCallEvent['reason']) {
+    const call = calls.get(slot);
+    if (call) {
+      calls.delete(slot);
+      worker.postMessage({ type: 'voice-call', event: { ...call, state: 'end', reason, atMs: Date.now() } });
+    }
+  }
   const engine = await loadEngine(moduleUrl, {
     noExitRuntime: false,
     print: (text) => worker.postMessage({ type: 'log', text }),
@@ -77,6 +91,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
     } : () => {},
     onExit: (code) => {
       flushPcm();
+      for (const slot of calls.keys()) endCall(slot, 'reset');
       if (audioRing) Atomics.store(audioRing.header, pcmHeader.ended, 1);
       finish({ type: 'exit', code });
     },
@@ -88,8 +103,31 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
       if (text) worker.postMessage({ type: 'ndjson', text });
     },
     apiReady: () => canDecode,
+    voiceGeneration: () => voiceRing?.generation ?? 0,
     visualWrite,
+    voiceOutput: taggedPcm ? (slot, epoch, generation, tg, src, enc, reason, samplePos, pcm) => {
+      const callId = `${sessionId}:${generation}:${slot}:${epoch}`;
+      const previous = calls.get(slot);
+      if (!pcm) {
+        if (previous?.callId === callId) endCall(slot, reason === 1 ? 'terminator' : reason === 2 ? 'timeout' : 'reset');
+        return;
+      }
+      if (previous && previous.callId !== callId) endCall(slot, generation === previous.generation ? 'timeout' : 'reset');
+      const event: VoiceCallEvent = {
+        lane, generation, callId, slot: slot === 0 || slot === 1 ? slot : null,
+        state: previous?.callId === callId ? 'update' : 'start', tg: tg || null, src: src || null,
+        enc: enc < 0 ? null : Boolean(enc), atMs: Date.now(),
+      };
+      if (event.state === 'start' || previous?.tg !== event.tg || previous.src !== event.src || previous.enc !== event.enc) {
+        calls.set(slot, event);
+        worker.postMessage({ type: 'voice-call', event });
+      }
+      const samples = pcm.slice();
+      worker.postMessage({ type: 'tagged-pcm', block: { lane, generation, callId, slot: event.slot, samplePos, samples } },
+        [samples.buffer]);
+    } : undefined,
   });
+  if (taggedPcm) engine._dsd_web_voice_output_enable();
   engine.FS.mkdir('/work');
   engine.FS.chdir('/work');
   const args = wavDecodeArgs(mode, '/work/input.wav');
@@ -104,6 +142,17 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
     engine.FS.writeFile(`/work/${dataFile}`, input.data);
     engine.FS.writeFile('/work/input.iq.json', encoder.encode(JSON.stringify(sidecar)));
     args.splice(-2, 2, '--iq-replay', '/work/input.iq.json', '--iq-replay-rate', replayRate ?? 'fast');
+  } else if (input.kind === 'complex-ring') {
+    const memory = engine.HEAPU8.buffer;
+    if (!(memory instanceof SharedArrayBuffer)) throw new Error('Live inputs need shared wasm memory');
+    const pointer = engine._dsd_web_complex_ring();
+    voiceRing = openComplexRing({ memory, pointer });
+    await new Promise<void>(resolve => {
+      inputReady = resolve;
+      worker.postMessage({ type: 'complex-ring', memory, pointer });
+    });
+    args.splice(-2, 2, '-i', 'web-complex');
+    modulation ??= input.modulation;
   } else {
     const memory = engine.HEAPU8.buffer;
     if (!(memory instanceof SharedArrayBuffer)) throw new Error('Live inputs need shared wasm memory');
@@ -128,11 +177,21 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
     }
   }
   try {
+    if (modulation) args.push(modulation === 'cqpsk' ? '-mq' : '-mc');
     if (visualWrite && engine._dsdweb_capture_visuals) {
       captureVisuals = () => { if (canDecode) engine._dsdweb_capture_visuals?.(); };
       setVisualTimer();
     }
     const followArgs = policyArgs(policy, (path, bytes) => engine.FS.writeFile(path, bytes));
+    if (channelMapCsv) {
+      engine.FS.writeFile('/work/channels.csv', encoder.encode(channelMapCsv));
+      args.push('-C', '/work/channels.csv');
+    }
+    if (p25BandPlanCsv) {
+      engine.FS.writeFile('/work/band-plan.csv', encoder.encode(p25BandPlanCsv));
+      args.push('--p25-bandplan', '/work/band-plan.csv');
+    }
+    if (hangtimeSeconds !== undefined) args.push('-t', String(hangtimeSeconds));
     engine.callMain([...args, ...keyArgs, ...followArgs, '--api', '1']); // Enables the private worker session; no port is bound.
   } catch (error) {
     if (!(error instanceof Object && 'name' in error && error.name === 'ExitStatus')) throw error;

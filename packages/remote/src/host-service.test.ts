@@ -15,7 +15,7 @@ import type { SignalDescription, SignalingAdapter } from './signaling';
 
 let counter = 0;
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
-const slot = (tg: number) => ({ slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 9, tg_text: `TG ${tg}`, enc: false, key: 'secret' });
+const slot = (tg: number) => ({ slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 9, tg_text: `TG ${tg}`, enc: false, kind: 2, key: 'secret' });
 
 async function setup(role: BuiltinRoleId | null = 'listener', now?: () => number) {
   const [hostId, clientId] = await Promise.all([generateIdentity(), generateIdentity()]);
