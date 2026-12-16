@@ -69,7 +69,7 @@ describe('live frames', () => {
 
   test('key material is removed at any depth, for every role', () => {
     const dirty = { type: 'status', seq: 1, synctype: 1, message: { text: 'ok', expires: 1, key: '0011', nested: { aes_key: 'ff', rc4_key: 'aa', note: 'kept' } } };
-    for (const role of [owner, operator, listener, { ...owner, permissions: [...permissions], talkgroups: [1] }]) {
+    for (const role of [owner, operator, listener, { ...owner, permissions: permissions.filter((item) => item !== 'audio.talkgroups') }]) {
       const text = JSON.stringify(filterFrame(role, 'status', dirty));
       expect(text).not.toMatch(/0011|"ff"|"aa"|key/i);
       expect(text).toContain('kept');

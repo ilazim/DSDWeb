@@ -16,6 +16,7 @@ export const limits = {
   spectrumBytes: 16 * 1024,
   pendingRequests: 32,
   historyPage: 200,
+  audibleCalls: 256,
 } as const;
 
 export const errorCodes = [
@@ -157,7 +158,7 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   message('names', { talkgroups: z.array(nameEntry).max(maxSharedNames) }),
   message('audible', {
     delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000),
-    calls: z.array(audibleCall).max(8),
+    calls: z.array(audibleCall).max(limits.audibleCalls),
   }),
   /** The state of the receiver this client is served by. Sent on change and every few seconds, so the age of the last decode stays current. */
   message('health', {

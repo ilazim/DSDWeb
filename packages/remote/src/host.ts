@@ -166,7 +166,7 @@ export class HostConnection {
     if (this.#state !== 'ready' || !role || !hasPermission(role, 'audio.listen')) return false;
     const allowed = calls.filter(callPolicy(role, this.#receivePreferences.selection, true));
     if (this.#mode === 'text') return false;
-    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, 8)
+    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, limits.audibleCalls)
       .map(({ callId, slot, tg_id, tg_text, protocol_label }) => ({ callId: callId?.slice(0, 128), slot, tg_id, tg_text, protocol_label })) });
   }
 

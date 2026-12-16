@@ -42,6 +42,7 @@ interface RemoteView {
   live: RemoteLive;
   mode: BandwidthMode;
   names: Record<number, string>;
+  observedGroups: Record<number, string>;
   receive: { requested: ReceivePreferences; applied?: ReceiveState; pending: boolean; error: string };
   audio?: { volume: number; muted: boolean; state: string; hasTrack: boolean };
   playing: AudibleCall[];
@@ -74,7 +75,7 @@ function loadRules(): AlertRules {
 }
 
 export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', offerCode: '', safetyNumber: '', live: { calls: [], events: [] },
-  mode: 'full', names: {}, receive: { requested: defaultReceivePreferences, pending: false, error: '' }, playing: [], history: emptyHistory(),
+  mode: 'full', names: {}, observedGroups: {}, receive: { requested: defaultReceivePreferences, pending: false, error: '' }, playing: [], history: emptyHistory(),
   recording: { active: false, bytes: 0, saved: '', error: '' }, rules: loadRules(), alerts: [] }));
 
 export interface SavedReceiver { host: string; label: string }
@@ -138,12 +139,12 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   preferencesIdentity = scope;
   offer = undefined;
   useRemote.setState({ lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined,
-    live: { calls: [], events: [] }, mode: savedMode(), names: {}, receive: { requested, pending: false, error: '' }, playing: [], history: emptyHistory(),
+    live: { calls: [], events: [] }, mode: savedMode(), names: {}, observedGroups: {}, receive: { requested, pending: false, error: '' }, playing: [], history: emptyHistory(),
     recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
   alerted.clear();
   alertedEvents.clear();
   next.onRole((role) => {
-    if (connection === next) useRemote.setState({ role, lock: undefined, names: {}, live: { calls: [], events: [] } });
+    if (connection === next) useRemote.setState({ role, lock: undefined, names: {}, observedGroups: {}, live: { calls: [], events: [] } });
   });
   let receiveRevision = -1;
   next.onReceiveState((state) => {
@@ -154,13 +155,15 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
     if (initial) return;
     alerted.clear();
     alertedEvents.clear();
-    useRemote.setState((view) => ({ live: { ...view.live, calls: [], events: [] }, history: emptyHistory(), alerts: [] }));
+    audio?.clearPlaying();
+    useRemote.setState((view) => ({ live: { ...view.live, calls: [], events: [] }, history: emptyHistory(), alerts: [], playing: [] }));
   });
   next.onEventRemove((key) => {
     if (connection !== next) return;
     useRemote.setState(({ live, history }) => ({
       live: { ...live, events: live.events.filter((row) => remoteEventKey(row) !== key) },
       history: { ...history, items: history.items.filter((row) => remoteEventKey(row) !== key) },
+      alerts: [],
     }));
   });
   next.onHealth((health) => {
@@ -175,7 +178,8 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
       alerted.clear();
       alertedEvents.clear();
       audio?.clearPlaying();
-      useRemote.setState({ receivers, live: withoutPlots({ calls: [], events: [] }), history: emptyHistory(), playing: [], lock: undefined, health: undefined, lastDecodeAt: undefined });
+      useRemote.setState({ receivers, live: withoutPlots({ calls: [], events: [] }), history: emptyHistory(), playing: [], observedGroups: {},
+        lock: undefined, health: undefined, lastDecodeAt: undefined, receive: { ...previous.receive, pending: false } });
       if (!previous.switchingReceiver) {
         void preferencesStore.load({ ...scope, receiver: receivers.current }).then((stored) => {
           if (connection !== next || useRemote.getState().receivers?.current !== receivers.current) return;
@@ -236,7 +240,9 @@ function startAudio(session: ClientConnection) {
   const player = new ClientAudio(session);
   audio = player;
   useRemote.setState({ audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: false } });
-  player.onPlaying(({ calls }) => useRemote.setState({ playing: calls }));
+  player.onPlaying(({ calls }) => {
+    if (audio === player) useRemote.setState({ playing: calls });
+  });
   void player.resume().catch(() => undefined);
   let reportedAt = 0;
   const refresh = async () => {
@@ -419,7 +425,7 @@ const counts = { live: 0, spectrum: 0 };
 function receiveLive(topic: Topic, data: Record<string, any>) {
   counts.live++;
   if (!modeAllowsTopic(useRemote.getState().mode, topic)) return;
-  useRemote.setState(({ live }) => {
+  useRemote.setState(({ live, observedGroups }) => {
     switch (topic) {
       case 'status': return { live: { ...live, status: data } };
       case 'system': return { live: { ...live, system: data.synctype < 0 && (live.system?.synctype ?? -1) >= 0 ? live.system : data } };
@@ -437,7 +443,16 @@ function receiveLive(topic: Topic, data: Record<string, any>) {
             raise(formatAlert(alert));
           }
         });
-        return { live: { ...live, calls: data.slots.filter((call: Record<string, any>) => call.state !== 1) } };
+        const calls = (data.slots as Record<string, any>[]).filter((call) => call.state !== 1);
+        const groups = new Map(Object.entries(observedGroups));
+        for (const call of calls) {
+          if ((call.kind !== 2 && call.kind !== 'group') || !Number.isInteger(call.tg_id) || call.tg_id < 0 || call.tg_id > 0xffffff) continue;
+          const id = String(call.tg_id);
+          const label = call.tg_text || groups.get(id) || '';
+          groups.delete(id);
+          groups.set(id, label);
+        }
+        return { live: { ...live, calls }, observedGroups: Object.fromEntries([...groups].slice(-1000)) };
       }
       case 'event': {
         if (!data.row) return {};
@@ -493,7 +508,7 @@ export async function chooseReceiver(id: string) {
 
 export async function disconnect() {
   await resetConnection();
-  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, history: emptyHistory(),
+  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, observedGroups: {}, history: emptyHistory(),
     lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined });
 }
 

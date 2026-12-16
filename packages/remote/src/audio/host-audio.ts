@@ -59,6 +59,7 @@ interface TaggedPipe {
   frames: Map<number, Map<string, CapturedFrame>>;
   origin?: { samplePos: number; at: number };
   releasedAt: number;
+  lastCaptureAt?: number;
 }
 
 const taggedSamples = 160;
@@ -173,8 +174,14 @@ export class HostAudio {
     if (source.nextPos !== undefined && block.samplePos < source.nextPos) return;
     const now = this.#now();
     pipe.origin ??= { samplePos: block.samplePos, at: now };
-    const at = pipe.origin.at + Math.round((block.samplePos - pipe.origin.samplePos) / taggedSamples) * frameMs;
+    let at = pipe.origin.at + Math.round((block.samplePos - pipe.origin.samplePos) / taggedSamples) * frameMs;
+    // Re-anchor after an idle capture gap or clock drift that outran the alignment window.
+    if (!pipe.frames.size && pipe.lastCaptureAt !== undefined && now - pipe.lastCaptureAt > 1000) {
+      pipe.origin = { samplePos: block.samplePos, at: now };
+      at = now;
+    }
     if (at <= pipe.releasedAt || at < now - 1000 || at > now + 1000) return;
+    pipe.lastCaptureAt = now;
     if (source.nextPos !== block.samplePos) source.resampler.reset();
     source.nextPos = block.samplePos + taggedSamples;
     const frames = pipe.frames.get(at) ?? new Map<string, CapturedFrame>();
@@ -184,7 +191,10 @@ export class HostAudio {
 
   #pipe(receiver: string): Pipe {
     let pipe = this.#pipes.get(receiver);
-    if (!pipe) { pipe = { tracker: new CallTracker(), resampler: new Resampler(), carry: new Float32Array(0) }; this.#pipes.set(receiver, pipe); }
+    if (!pipe) {
+      pipe = { tracker: new CallTracker(), resampler: new Resampler(), carry: new Float32Array(0) };
+      this.#pipes.set(receiver, pipe);
+    }
     return pipe;
   }
 
@@ -196,7 +206,8 @@ export class HostAudio {
     if (!listeners.length) return;
     const now = this.#now();
     const pipe = this.#pipe(receiver);
-    const calls = pipe.tracker.current(now);
+    // The legacy stream does not attest to successful decryption for this block.
+    const calls = pipe.tracker.current(now).map((call) => call.enc ? { ...call, enc: null } : call);
     const signature = JSON.stringify(calls.map(({ slot, tg_id, enc, kind }) => [slot, tg_id, enc, kind]));
     if (pipe.signature !== signature) {
       pipe.signature = signature;
@@ -231,7 +242,11 @@ export class HostAudio {
           if (permitted.length) entry.mix.offerSources(permitted, at + alignmentMs);
         }
       }
-      if (!pipe.frames.size && !pipe.sources.size) { pipe.origin = undefined; pipe.releasedAt = -Infinity; }
+      if (!pipe.frames.size && !pipe.sources.size) {
+        pipe.origin = undefined;
+        pipe.releasedAt = -Infinity;
+        pipe.lastCaptureAt = undefined;
+      }
     }
     for (const { mix } of this.#entries) mix.tick(now);
   }
@@ -332,6 +347,7 @@ export class HostAudio {
       pipe.frames.clear();
       pipe.origin = undefined;
       pipe.releasedAt = -Infinity;
+      pipe.lastCaptureAt = undefined;
       for (const source of pipe.sources.values()) { source.resampler.reset(); source.nextPos = undefined; }
     }
   }

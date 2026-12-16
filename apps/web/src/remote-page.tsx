@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { keyFingerprint } from '@dsdweb/remote';
+import { keyFingerprint, maxSelectedTalkgroups, remoteEventKey, type ReceivePreferences } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { InternetConnect } from './internet-connect';
 import { QrCode } from './qr-code';
@@ -8,7 +8,7 @@ import { RemotePlots } from './signal-plots';
 import { modeView, parseKeywords, parseRadioIds, parseTalkgroups } from './client-rules';
 import { RemoteRecordings } from './remote-recordings';
 import {
-  checkInvite, chooseReceiver, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, resumeAudio,
+  applyReceivePreferences, checkInvite, chooseReceiver, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, resumeAudio,
   setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote, type SavedReceiver,
 } from './remote-client';
 import { RemoteCallControls, RemoteControls } from './remote-controls';
@@ -115,6 +115,74 @@ function AudioSection() {
   </section>;
 }
 
+function TalkgroupPicker() {
+  const { receive, names, observedGroups, live, playing, mode, switchingReceiver } = useRemote();
+  const [draft, setDraft] = useState(receive.requested);
+  const [numeric, setNumeric] = useState('');
+  const [known, setKnown] = useState('');
+  const [editError, setEditError] = useState('');
+  useEffect(() => { setDraft(receive.requested); setNumeric(''); setKnown(''); setEditError(''); }, [receive.requested]);
+  const ids = draft.selection.kind === 'only' ? draft.selection.ids : [];
+  const groups = { ...observedGroups, ...names };
+  const knownIds = Object.keys(groups).map(Number).filter((id) => !ids.includes(id)).sort((a, b) => a - b);
+  const effective = receive.applied?.effectiveSelection;
+  const restricted = receive.requested.selection.kind === 'only' && effective?.kind === 'only'
+    && effective.ids.length < receive.requested.selection.ids.length;
+  const active = mode === 'audio' ? playing.length : live.calls.filter((call) => call.state === 2).length;
+  const busy = receive.pending || switchingReceiver;
+  const label = (id: number) => groups[id] && groups[id] !== String(id) ? `${groups[id]} (${id})` : `TG ${id}`;
+  const setIds = (next: number[]) => setDraft((current) => ({ ...current, selection: { kind: 'only', ids: next } }));
+  const add = (value: string) => {
+    const id = Number(value);
+    if (!/^\d+$/.test(value) || !Number.isInteger(id) || id > 0xffffff) {
+      setEditError('Enter a talkgroup between 0 and 16777215.');
+      return;
+    }
+    if (ids.includes(id)) { setEditError('That talkgroup is already selected.'); return; }
+    if (ids.length >= maxSelectedTalkgroups) { setEditError(`Select up to ${maxSelectedTalkgroups} talkgroups.`); return; }
+    setIds([...ids, id]);
+    setNumeric('');
+    setKnown('');
+    setEditError('');
+  };
+  return <section aria-labelledby="remote-talkgroups-title">
+    <Head title="Talkgroups" id="remote-talkgroups-title">
+      <span className="muted">{active} {mode === 'audio' ? 'audible' : 'active'}</span>
+    </Head>
+    <Row label="Receive"><select aria-label="Receive talkgroups" value={draft.selection.kind} disabled={busy} onChange={(event) => {
+      const selection: ReceivePreferences['selection'] = event.target.value === 'only' ? { kind: 'only', ids } : { kind: 'allAllowed' };
+      setDraft({ ...draft, selection });
+      setEditError('');
+    }}><option value="allAllowed">All allowed</option><option value="only">Selected only</option></select></Row>
+    {draft.selection.kind === 'only' && <>
+      {knownIds.length > 0 && <>
+        <Row label="Known group"><select aria-label="Known talkgroup" value={known} onChange={(event) => setKnown(event.target.value)} disabled={busy}>
+          <option value="">Choose a group</option>
+          {knownIds.map((id) => <option key={id} value={id}>{label(id)}</option>)}
+        </select></Row>
+        <div className="btns single"><button type="button" className="btn" disabled={!known || busy} onClick={() => add(known)}>Add known group</button></div>
+      </>}
+      <form onSubmit={(event) => { event.preventDefault(); add(numeric.trim()); }}>
+        <Row label="Group ID"><input aria-label="Talkgroup ID" type="text" inputMode="numeric" maxLength={8} placeholder="e.g. 101" value={numeric}
+          disabled={busy} onChange={(event) => setNumeric(event.target.value)} /></Row>
+        <div className="btns single"><button type="submit" className="btn" disabled={!numeric.trim() || busy}>Add talkgroup</button></div>
+      </form>
+      {ids.length ? <div className="row-actions" role="group" aria-label="Selected talkgroups">{ids.map((id) =>
+        <button type="button" className="btn small" key={id} aria-label={`Remove ${label(id)}`} disabled={busy} onClick={() => {
+          setIds(ids.filter((item) => item !== id)); setEditError('');
+        }}>{label(id)} ×</button>)}</div> : <p className="note">No talkgroups selected.</p>}
+    </>}
+    <Row label="Audio mode"><select aria-label="Talkgroup audio mode" value={draft.audioMode} disabled={busy}
+      onChange={(event) => setDraft({ ...draft, audioMode: event.target.value === 'mix' ? 'mix' : 'priority' })}>
+      <option value="priority">Priority</option><option value="mix">Mix</option>
+    </select></Row>
+    <div className="btns single"><button className="btn go" type="button" disabled={busy || JSON.stringify(draft) === JSON.stringify(receive.requested)}
+      onClick={() => void applyReceivePreferences(draft)}>Apply receive preferences</button></div>
+    <Outcome message={receive.pending ? 'Applying…' : receive.applied && !receive.error
+      ? (restricted ? 'Applied. Some requested groups are outside your role.' : 'Receive preferences applied.') : ''} error={editError || receive.error} />
+  </section>;
+}
+
 function AlertSection() {
   const { rules, alerts } = useRemote();
   const [text, setText] = useState(() => rules.talkgroups.join(', '));
@@ -145,7 +213,7 @@ function History() {
     {!loaded && <div className="btns single"><button type="button" className="btn" disabled={loading} onClick={() => void loadHistory()}>Load history</button></div>}
     {loaded && (items.length ? <table className="grid" aria-label="History">
       <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
-      <tbody>{items.map((row) => <tr key={`${row.ring}:${row.slot}:${row.push}`}>
+      <tbody>{items.map((row, index) => <tr key={remoteEventKey(row) ?? index}>
         <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
         <td className="wrap">{row.event || 'Decoder event'}</td>
         <td className="wrap muted">{[eventSource(row), row.tgt_str, row.text].filter(Boolean).join(' · ') || '—'}</td>
@@ -228,13 +296,14 @@ function View() {
       </section>
       <section aria-labelledby="remote-calls-title">
         {show.audio && <AudioSection />}
+        {(permissions.includes('live.view') || permissions.includes('audio.listen') || permissions.includes('history.events')) && <TalkgroupPicker />}
         {mode !== 'audio' && <AlertSection />}
         {mode !== 'audio' && show.history && <History />}
         <RemoteRecordings />
         <Head title="Calls" id="remote-calls-title" />
         {mode !== 'audio' && live.calls.length ? <table className="grid" aria-label="Calls">
           <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>
-          <tbody>{live.calls.map((call) => <tr key={String(call.slot)} aria-label={`Slot ${Number(call.slot) + 1} call`} data-live={call.state === 2}>
+          <tbody>{live.calls.map((call) => <tr key={String(call.callId ?? call.slot)} aria-label={`Slot ${Number(call.slot) + 1} call`} data-live={call.state === 2}>
             <td>{String(Number(call.slot) + 1).padStart(2, '0')}</td><td>{call.protocol_label || '—'}</td>
             <td>{target(call)}</td><td>{call.src_id || call.src_text || '—'}</td>
             <td className="wrap">{call.src_label || '—'}</td><td className={call.state === 2 ? 'ok' : 'muted'}>{call.state === 2 ? 'Receiving' : 'Last heard'}
@@ -246,7 +315,7 @@ function View() {
         <Head title="Events" id="remote-events-title">{live.events.length}</Head>
         {seeLive && live.events.length ? <table className="grid" aria-label="Events">
           <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
-          <tbody>{live.events.slice(0, 50).map((row) => <tr key={`${row.ring}:${row.slot}:${row.push}`}>
+          <tbody>{live.events.slice(0, 50).map((row, index) => <tr key={remoteEventKey(row) ?? index}>
             <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
             <td className="wrap">{row.event || 'Decoder event'}</td>
             <td className="wrap muted">{[eventSource(row), row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.text].filter(Boolean).join(' · ') || '—'}</td>

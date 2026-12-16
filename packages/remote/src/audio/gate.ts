@@ -49,7 +49,7 @@ export class CallTracker {
     }
   }
 
-  /** Active calls; when none is active, the ones that ended within the hold time. Empty means the audio is unattributed. */
+  /** Possible contributors to an untagged block, including recently ended sibling slots. */
   current(now: number): CallInfo[] {
     const active: CallInfo[] = [];
     const held: CallInfo[] = [];
