@@ -47,7 +47,6 @@ export class InviteSignaling implements SignalingAdapter {
     }
     signal?.throwIfAborted();
     const online = await mailbox.presence?.(signal).catch(() => undefined);
-    if (online === null) throw new RemoteError('denied', 'Invite access is no longer available. Ask the owner for a new invite.');
     throw new RemoteError('timeout', online === true ? 'The receiver is online but did not answer this device.'
       : 'The receiver did not answer. It may be offline, or sharing may be off.');
   }

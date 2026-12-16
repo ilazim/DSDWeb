@@ -137,7 +137,7 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     await expect(reconnect).toBeEnabled();
     const revokeCount = offers;
     await reconnect.click();
-    await expect(client.page.getByRole('alert')).toContainText('Invite access is no longer available.');
+    await expect(client.page.getByRole('alert')).toContainText('Invite access is unavailable');
     expect(offers).toBe(revokeCount + 1);
     expect(claims).toBe(1);
 

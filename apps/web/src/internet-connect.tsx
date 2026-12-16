@@ -30,7 +30,7 @@ function savedInternetReceiver(access: SavedInviteAccess, name: string, resume =
         if (error instanceof InviteMailboxError && error.code === '22023') {
           // The existing RPC gives the same error for a dead grant and an occupied mailbox.
           const presence = await backend.presence(credential, signal).catch(() => undefined);
-          if (presence === null) throw new RemoteError('denied', 'Invite access is no longer available. Ask the owner for a new invite.');
+          if (presence === null) throw new RemoteError('denied', 'Invite access is unavailable or another connection is still pending.');
           throw new RemoteError('busy', 'A receiver connection request is still pending.');
         }
         throw mailboxError(error);
