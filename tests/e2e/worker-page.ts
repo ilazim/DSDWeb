@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createEngine, type EngineExit, type VoiceMode } from '@dsdweb/engine';
+import { createEngine, openComplexRing, type EngineExit, type VoiceMode } from '@dsdweb/engine';
 
 const engine = createEngine({ moduleUrl: '/packages/engine/dist/browser/dsd-neo.mjs' });
 
@@ -142,12 +142,50 @@ async function playWorkerAudio(fixture: string, mode: VoiceMode, sampleRate: num
   }
 }
 
+async function playComplexVoice() {
+  const iq = await fetchBytes('/third_party/dsd-neo/tests/fixtures/iq/p25p1_c4fm_vc.iq');
+  const log: string[] = [];
+  const endLog = engine.onLog(line => log.push(line));
+  let removeExit = () => {};
+  try {
+    const ended = new Promise<EngineExit>(resolve => { removeExit = engine.onExit(resolve); });
+    const timeline: Array<{ state: string; generation: number; callId: string; slot: number | null; samplePos?: number }> = [];
+    await engine.start({
+      input: { kind: 'complex-ring', lane: 'voice-test', modulation: 'c4fm' }, mode: 'p25-phase1',
+      onVoiceCall: event => timeline.push(event),
+      onTaggedPcm: ({ generation, slot, callId, samples, samplePos }) => {
+        if (samples.some(sample => sample !== 0)) timeline.push({ state: 'pcm', generation, slot, callId, samplePos });
+      },
+    });
+    const ring = openComplexRing(engine.complexRing!);
+    for (const generation of [1, 2]) {
+      await engine.resetVoice(generation);
+      for (let offset = 0; offset < iq.length; offset += 1920) {
+        const samples = Float32Array.from(iq.subarray(offset, offset + 1920), byte => (byte - 127.5) / 127.5);
+        if (!ring.write({ samples, samplePos: generation * 480_000 + offset / 2, generation })) {
+          throw new Error('Live I/Q block dropped');
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
+    ring.close();
+    return { exit: await ended, timeline };
+  } catch (error) {
+    throw new Error(`${error}\n${log.join('\n')}`);
+  } finally {
+    endLog();
+    removeExit();
+    await engine.stop();
+  }
+}
+
 declare global {
   interface Window {
     decodeWorkerWav: typeof decodeWorkerWav;
     stopWorkerReplay: typeof stopWorkerReplay;
     playWorkerAudio: typeof playWorkerAudio;
     policyPcm: typeof policyPcm;
+    playComplexVoice: typeof playComplexVoice;
   }
 }
 
@@ -155,3 +193,4 @@ window.decodeWorkerWav = decodeWorkerWav;
 window.stopWorkerReplay = stopWorkerReplay;
 window.playWorkerAudio = playWorkerAudio;
 window.policyPcm = policyPcm;
+window.playComplexVoice = playComplexVoice;
