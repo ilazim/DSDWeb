@@ -26,7 +26,10 @@ export default defineConfig({
     command: `corepack pnpm --filter @dsdweb/web exec vite ../.. --config ../../tests/e2e/vite.config.mjs --host 127.0.0.1 --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}/tests/e2e/decoder.html`,
   }, {
-    command: `corepack pnpm --filter @dsdweb/web preview --host 127.0.0.1 --port ${previewPort} --strictPort`,
+    // The suite runs against its own build (apps/web/out/e2e) with the test hooks compiled in. `pnpm build` never has them.
+    command: `corepack pnpm --filter @dsdweb/web exec vite build --outDir out/e2e --emptyOutDir && corepack pnpm --filter @dsdweb/web exec vite preview --outDir out/e2e --host 127.0.0.1 --port ${previewPort} --strictPort`,
     url: previewURL,
+    timeout: 240_000,
+    env: { DSDWEB_E2E: '1' },
   }],
 });

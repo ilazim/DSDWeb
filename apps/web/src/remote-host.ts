@@ -30,8 +30,9 @@ async function run(name: string, params?: Record<string, unknown>) {
   return reply;
 }
 
-/** Tests only: with the remote debug flag on, the lock may lapse sooner than 60 s (never later). */
+/** Tests only, and only in the e2e build (the production bundle drops this): the lock may lapse sooner than 60 s (never later). */
 function testLockIdle(): number | undefined {
+  if (typeof __E2E__ === 'undefined' || !__E2E__) return undefined;
   try {
     if (localStorage.getItem('dsdweb.remote.debug') !== '1') return undefined;
     const value = Number(localStorage.getItem('dsdweb.remote.lockIdleMs'));

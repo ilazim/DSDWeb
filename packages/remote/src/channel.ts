@@ -24,19 +24,38 @@ export interface Link {
   peer?: RTCPeerConnection;
 }
 
+const wrapped = new WeakMap<RTCDataChannel, Channel>();
+const maxEarly = 64;
+
+/**
+ * Wraps a data channel. Call it as soon as the channel exists: messages that arrive before the first `onMessage` listener
+ * is added are kept and delivered to it, so a peer that speaks first (the client's hello) is never lost while the other side
+ * is still waiting for its second channel. Wrapping the same channel again returns the same wrapper.
+ */
 export function wrapDataChannel(channel: RTCDataChannel): Channel {
+  const known = wrapped.get(channel);
+  if (known) return known;
   const messages: ((data: unknown) => void)[] = [];
   const closers: (() => void)[] = [];
-  channel.addEventListener('message', (event) => messages.forEach((listener) => listener(event.data)));
+  const early: unknown[] = [];
+  channel.addEventListener('message', (event) => {
+    if (messages.length) messages.forEach((listener) => listener(event.data));
+    else if (early.length < maxEarly) early.push(event.data);
+  });
   channel.addEventListener('close', () => closers.forEach((listener) => listener()));
-  return {
+  const result: Channel = {
     get open() { return channel.readyState === 'open'; },
     get bufferedAmount() { return channel.bufferedAmount; },
     send: (data) => channel.send(data),
     close: () => channel.close(),
-    onMessage: (listener) => { messages.push(listener); },
+    onMessage: (listener) => {
+      messages.push(listener);
+      if (early.length) queueMicrotask(() => { for (const data of early.splice(0)) messages.forEach((each) => each(data)); });
+    },
     onClose: (listener) => { closers.push(listener); },
   };
+  wrapped.set(channel, result);
+  return result;
 }
 
 /** SDP fingerprint lines, normalized to lowercase hex without colons. Fails unless exactly one distinct sha-256 value is present. */

@@ -179,9 +179,3 @@ export async function sendCommand(command: string, params?: Record<string, unkno
   return connection.request(command, params);
 }
 
-if (typeof localStorage !== 'undefined') {
-  try {
-    // A hook for tests; it gives no more than the connected client can do through the screen, and the host enforces the role.
-    if (localStorage.getItem('dsdweb.remote.debug') === '1') Object.assign(window, { dsdwebRemote: { lock: (action: 'request' | 'release' | 'takeover') => requestLock(action).then((status) => ({ ok: true, status }), (error: { code?: string }) => ({ ok: false, code: error.code })), request: (command: string, params?: Record<string, unknown>) => sendCommand(command, params).then((result) => ({ ok: true, result }), (error: { code?: string }) => ({ ok: false, code: error.code })) } });
-  } catch { /* Storage may be disabled. */ }
-}
