@@ -99,7 +99,7 @@ export class MembersStore {
     const invites = tx.objectStore('invites');
     const now = this.now();
     const before = await members.get(clientKey);
-    const revoked = before?.boundInvite && before.inviteId && !(await invites.get(before.inviteId));
+    const revoked = before?.boundInvite && (!before.inviteId || !(await invites.get(before.inviteId)));
     const current = before && !revoked && !this.expired(before) ? before : undefined;
     const invite = inviteId === undefined ? undefined : await invites.get(inviteId);
     const used = invite?.usedBy?.includes(clientKey) ?? false;
@@ -221,7 +221,7 @@ export class InviteStore {
 
   get(id: string) { return this.db.get('invites', id); }
 
-  /** Revokes an invite. */
+  /** Revokes an invite and deletes only memberships still bound to it. */
   async remove(id: string): Promise<boolean> {
     const tx = this.db.transaction(['invites', 'members'], 'readwrite');
     const invites = tx.objectStore('invites');
