@@ -56,7 +56,7 @@ export class ClientConnection {
   readonly #recordingAccess = new Set<(allowed: boolean) => void>();
   readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
   readonly #pendingRtc: string[] = [];
-  #handshake?: { resolve(message: HostMessage): void; reject(error: Error): void };
+  #handshake?: { type: HostMessage['type']; resolve(message: HostMessage): void; reject(error: Error): void };
   #open = true;
   #next = 0;
   #role?: RoleSummary;
@@ -187,6 +187,7 @@ export class ClientConnection {
     const expect = <T extends HostMessage['type']>(type: T) => new Promise<Extract<HostMessage, { type: T }>>((resolve, reject) => {
       const timer = setTimeout(() => reject(new RemoteError('timeout', 'handshake timed out')), timeoutMs);
       this.#handshake = {
+        type,
         resolve: (message) => {
           clearTimeout(timer);
           if (message.type === type) resolve(message as Extract<HostMessage, { type: T }>);
@@ -216,8 +217,6 @@ export class ClientConnection {
       const ready = expect('ready');
       link.reliable.send(encodeMessage({ ...envelope('auth'), signature }));
       const { role } = await ready;
-      this.#handshake = undefined;
-      this.#role = role;
       return { role, safetyNumber: await safetyNumber(pinnedHostKey, identity.publicKey) };
     } catch (error) {
       this.#handshake = undefined;
@@ -268,7 +267,16 @@ export class ClientConnection {
       if (message.type === 'spectrum' && this.#open && this.#role && this.#matchesSelection(message)) this.#spectrum.forEach((listener) => listener(message));
       return;
     }
-    if (this.#handshake) return this.#handshake.resolve(message);
+    if (this.#handshake) {
+      // Reliable frames may already be queued behind ready. Let them reach the listeners even if connect() has
+      // not resumed yet, so the first snapshot and receiver context aren't discarded.
+      const handshake = this.#handshake;
+      if (message.type === 'ready' && handshake.type === 'ready') {
+        this.#role = message.role;
+        this.#handshake = undefined;
+      }
+      return handshake.resolve(message);
+    }
     if (!this.#role) return;
     switch (message.type) {
       case 'live': this.#live.forEach((listener) => listener(message)); return;
