@@ -11,7 +11,7 @@ export function InviteFields({ fields, onChange }: {
   return <>
     <Row label="Invite name"><input type="text" aria-label="Invite name" value={inviteName} maxLength={64} placeholder="Optional · host only"
       onChange={(event) => onChange({ ...fields, inviteName: event.target.value })} /></Row>
-    <Row label="Host comment"><textarea aria-label="Host comment" value={hostComment} maxLength={500} rows={2} placeholder="Optional · host only"
+    <Row label="Host comment"><textarea className="code" aria-label="Host comment" value={hostComment} maxLength={500} rows={2} placeholder="Optional · host only"
       onChange={(event) => onChange({ ...fields, hostComment: event.target.value })} /></Row>
     <Row label="Expiry"><select aria-label="Invite expiry" value={noExpiry ? 'never' : 'finite'}
       onChange={(event) => onChange({ ...fields, noExpiry: event.target.value === 'never' })}>
