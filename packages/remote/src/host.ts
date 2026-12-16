@@ -342,7 +342,7 @@ export class HostConnection {
   #reject(reason: string, code: ErrorCode = 'bad_message') {
     if (this.#clientKey) this.#options.audit?.({ type: 'rejected', clientKey: this.#clientKey, reason });
     // Let the authenticated host's refusal arrive as such, rather than as an indistinguishable dropped peer.
-    const allowDelivery = code === 'unauthorized' && this.#state === 'auth';
+    const allowDelivery = code === 'unauthorized' && reason === 'not a member';
     const sent = this.#send({ ...envelope('error'), error: { code, message: reason } });
     this.#close(reason, allowDelivery && sent);
   }

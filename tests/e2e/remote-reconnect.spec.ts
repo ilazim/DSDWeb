@@ -29,6 +29,7 @@ test('LAN reconnects after a dropped peer and reload; Forget, sharing off, and a
       if (!failOnce) { failOnce = true; await offer.abort('internetdisconnected'); }
       else await offer.fallback();
     });
+    await client.page.evaluate(() => { Object.defineProperty(navigator, 'onLine', { configurable: true, value: false }); });
     await forceTransportFailure(client.page);
     const retry = client.page.getByText(/Reconnecting to Roof receiver/);
     await expect(retry).toContainText('Attempt 2 of 4', { timeout: 15_000 });
@@ -144,6 +145,42 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     await expect(client.page.getByLabel('Invite key or link')).toBeVisible();
     await expect(reconnect).toHaveCount(0);
     expect(offers).toBe(revokeCount + 1);
+  } finally {
+    await Promise.all([host.context.close(), client.context.close()]);
+    await backend.close();
+  }
+});
+
+test('saved internet access stops locally at its effective expiry', async ({ browser }, info) => {
+  test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses local migrated PostgreSQL and an advanced client clock.');
+  const backend = await hostedTestBackend();
+  const url = String(info.config.metadata.previewURL);
+  const [host, client] = await Promise.all([
+    openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept),
+  ]);
+  const name = 'Expiring receiver';
+  let offers = 0;
+  client.context.on('request', (request) => { if (request.url().endsWith('/rpc/remote_send_invite_offer')) offers++; });
+  try {
+    await host.page.getByRole('tab', { name: 'Share' }).click();
+    await host.page.getByLabel('Internet receiver name').fill(name);
+    await host.page.getByRole('button', { name: 'Register this receiver' }).click();
+    await host.page.getByLabel('Share this receiver').check();
+    const create = host.page.getByRole('button', { name: 'Create invite link' });
+    await expect(create).toBeEnabled({ timeout: 15_000 });
+    await host.page.getByLabel('Guest invite').check();
+    await host.page.getByLabel('Guest minutes').fill('1');
+    await create.click();
+    const link = await host.page.getByLabel('Invite link', { exact: true }).inputValue();
+    await client.page.evaluate((hash) => { location.hash = hash; }, new URL(link).hash);
+    await expectConnected(client.page, host.page);
+    await client.page.clock.setFixedTime(new Date(Date.now() + 65_000));
+    await client.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(client.page.getByRole('alert')).toContainText('Invite access has expired.');
+    await expect(client.page.getByLabel('Connection')).toBeHidden();
+    await expect(client.page.getByRole('button', { name: `Reconnect to ${name}` })).toBeDisabled();
+    expect(offers).toBe(1);
   } finally {
     await Promise.all([host.context.close(), client.context.close()]);
     await backend.close();

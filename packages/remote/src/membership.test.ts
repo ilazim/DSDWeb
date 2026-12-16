@@ -190,7 +190,7 @@ test('an internet link uses the current role at authentication and cannot reconn
     const { host, client } = linkPair();
     service.attach(host, device.publicKey);
     await expect(new ClientConnection({ link: client, identity: device, pinnedHostKey: hostId.publicKey }).connect())
-      .rejects.toMatchObject({ code: 'closed' });
+      .rejects.toMatchObject({ code: 'unauthorized' });
     expect(service.clients()).toEqual([]);
   } finally { service.close(); }
 });

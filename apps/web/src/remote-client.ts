@@ -500,13 +500,15 @@ function reconnect(current: ConnectionRun, minimumDelay = 0) {
     try { assertAccess(current); }
     catch (error) { connectionEnded(current, error); return; }
     const now = Date.now();
-    const due = now < readyAt ? readyAt : navigator.onLine === false ? offlineUntil : now;
+    // A LAN bridge can still be usable when the browser reports no internet connection.
+    const offline = !current.server.endpoint && navigator.onLine === false;
+    const due = now < readyAt ? readyAt : offline ? offlineUntil : now;
     if (due > now) {
       current.timer = setTimeout(wake, Math.min(due, access.expiresAt ?? Infinity) - now);
       return;
     }
     cancelReconnectTimer(current);
-    if (navigator.onLine === false) finishConnection(current, 'This device is offline. Reconnect when the network returns.');
+    if (offline) finishConnection(current, 'This device is offline. Reconnect when the network returns.');
     else void attemptConnection(current, access.signaling);
   };
   current.wake = wake;
