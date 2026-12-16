@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { hasPermission, maxDelaySeconds, talkgroupLimit, type Role } from '../permissions';
+import type { ReceiveSelection } from '../protocol';
 
 export interface CallInfo {
   slot: number;
   tg_id: number;
-  enc: boolean;
+  enc: boolean | null;
+  kind?: 'group' | 'private' | 'data' | 'other';
+  callId?: string;
   tg_text?: string;
   protocol_label?: string;
 }
@@ -63,16 +66,19 @@ const closed: Gate = { pass: false, calls: [] };
  * encrypted without `audio.decrypted` all give silence. Stereo (DMR) output can repeat one slot on both channels, so
  * slots cannot be separated: one disallowed call silences the whole block.
  */
-export function compileGate(role: Role | undefined): (calls: readonly CallInfo[]) => Gate {
+export function compileGate(role: Role | undefined, selection?: ReceiveSelection): (calls: readonly CallInfo[]) => Gate {
   if (!role || !hasPermission(role, 'audio.listen')) return () => closed;
   const limit = talkgroupLimit(role);
   const muted = new Set(role.mutedTalkgroups ?? []);
   const decrypted = hasPermission(role, 'audio.decrypted');
+  const selected = selection?.kind === 'only' ? new Set(selection.ids) : undefined;
   return (calls) => {
     if (!calls.length) return closed;
     for (const call of calls) {
-      if (limit && !limit.has(call.tg_id)) return closed;
-      if (muted.has(call.tg_id) || (call.enc && !decrypted)) return closed;
+      const group = call.kind === undefined || call.kind === 'group';
+      if (limit && (!group || !limit.has(call.tg_id))) return closed;
+      if ((group && muted.has(call.tg_id)) || call.enc === null || (call.enc && !decrypted)) return closed;
+      if (selected && (!group || !selected.has(call.tg_id))) return closed;
     }
     return { pass: true, calls };
   };

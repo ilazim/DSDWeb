@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, test } from 'vitest';
+import type { TaggedPcmBlock } from '@dsdweb/shared';
 import { builtinRoles, type Role } from '../permissions';
+import type { ReceivePreferences } from '../protocol';
 import { CallTracker, clampDelayMs, compileGate, DelayLine, type CallInfo } from './gate';
 import { ClientMix } from './mix';
+import { HostAudio, type AudioClient, type TaggedAudioSource } from './host-audio';
 import { Resampler } from './resample';
 import { frameSamples, type TrackSink } from './sink';
 
@@ -270,3 +273,93 @@ describe('resampler', () => {
     expect(next[0]).toBeGreaterThan(2000 / 32768);
   });
 });
+
+test('tagged lanes align once and each listener receives only its own group', () => {
+  const { audio, feed, listener, tick } = taggedHost();
+  const a = listener({ selection: { kind: 'only', ids: [100] }, audioMode: 'mix' });
+  const b = listener({ selection: { kind: 'only', ids: [200] }, audioMode: 'priority' });
+  feed(100, 8192);
+  feed(200, -16384);
+  tick(100);
+  expect(a.writes.at(-1)?.frame.at(-1)).toBe(0.25);
+  expect(b.writes.at(-1)?.frame.at(-1)).toBe(-0.5);
+  expect(a.audible.at(-1)).toEqual([100]);
+  expect(b.audible.at(-1)).toEqual([200]);
+  audio.close();
+});
+
+test('revoking one delayed source preserves the other and never replays the revoked contribution', () => {
+  const { audio, feed, listener, tick } = taggedHost();
+  const a = listener({ selection: { kind: 'allAllowed' }, audioMode: 'mix' }, 1);
+  feed(100, 8192);
+  feed(200, -16384);
+  tick(60);
+  audio.revokeTaggedSource('100');
+  tick(1060);
+  expect(a.writes.at(-1)?.frame.at(-1)).toBe(-0.5);
+  expect(a.audible.at(-1)).toEqual([200]);
+  audio.close();
+});
+
+test('editing selection during alignment or delay permanently removes ineligible samples', () => {
+  for (const editAt of [20, 60]) {
+    const { audio, feed, listener, tick } = taggedHost();
+    const all = { selection: { kind: 'allAllowed' }, audioMode: 'mix' } as const;
+    const a = listener(all, 1);
+    feed(100, 8192);
+    feed(200, -16384);
+    tick(editAt);
+    a.update({ selection: { kind: 'only', ids: [200] }, audioMode: 'priority' });
+    a.update(all);
+    tick(1060);
+    expect(a.writes.at(-1)?.frame.at(-1)).toBe(-0.5);
+    audio.close();
+  }
+});
+
+test('mix averages contributors and priority picks the highest ranked permitted source', () => {
+  const { audio, feed, listener, tick } = taggedHost();
+  const a = listener({ selection: { kind: 'allAllowed' }, audioMode: 'mix' });
+  const b = listener({ selection: { kind: 'allAllowed' }, audioMode: 'priority' });
+  feed(100, 8192, { priority: 2 });
+  feed(200, -16384, { priority: 1 });
+  feed(300, 32767, { priority: 3, enc: true });
+  feed(400, 32767, { priority: 4, streamAllowed: false });
+  tick(60);
+  expect(a.writes.at(-1)?.frame.at(-1)).toBe(-0.125);
+  expect(b.writes.at(-1)?.frame.at(-1)).toBe(0.25);
+  expect(a.audible.at(-1)).toEqual([100, 200]);
+  expect(b.audible.at(-1)).toEqual([100]);
+  audio.close();
+});
+
+function taggedHost() {
+  let now = 0;
+  const sinks: TrackSink[] = [];
+  const audio = new HostAudio({ now: () => now, manualTick: true, createSink: () => sinks.shift()! });
+  return {
+    audio,
+    tick(at: number) { now = at; audio.tick(); },
+    feed(tg: number, value: number, extra: Partial<TaggedAudioSource> = {}) {
+      const block: TaggedPcmBlock = { lane: `lane-${tg}`, generation: 1, callId: String(tg), slot: 0,
+        samplePos: 0, samples: new Int16Array(160).fill(value) };
+      const { lane, generation, callId, slot } = block;
+      audio.setTaggedSource({ lane, generation, callId, slot, tg, src: 123, enc: false, kind: 'group', streamAllowed: true, ...extra });
+      audio.pushTaggedPcm(block);
+    },
+    listener(preferences: ReceivePreferences, delaySeconds = 0) {
+      const { sink, writes } = fakeSink();
+      sinks.push(sink);
+      const audible: number[][] = [];
+      let update!: (preferences: ReceivePreferences) => void;
+      const client: AudioClient = {
+        ready: true, peer: undefined, role: { ...builtinRoles.listener, delaySeconds }, receivePreferences: preferences,
+        onReady() {}, onClose() {}, onRoleChange() {}, onRtc() {}, sendRtc: () => false,
+        onReceivePreferences(listener) { update = listener; },
+        publishAudible(_delay, calls) { audible.push(calls.map((entry) => entry.tg_id)); return true; },
+      };
+      audio.attach(client);
+      return { writes, audible, update };
+    },
+  };
+}

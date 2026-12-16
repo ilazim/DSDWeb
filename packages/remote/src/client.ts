@@ -4,7 +4,7 @@ import { fromBase64Url, randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
 import { defaultReceiverId } from './permissions';
 import {
-  decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type ReceiverTarget, type RoleSummary, type Topic,
+  decodeHostMessage, defaultReceivePreferences, encodeMessage, envelope, limits, receivePreferencesSchema, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type ReceivePreferences, type ReceiverTarget, type RoleSummary, type Topic,
 } from './protocol';
 import { recordingAccess, recordingChunk, recordingChunkBytes, recordingOpened } from './recordings';
 
@@ -29,6 +29,7 @@ export interface ClientOptions {
   name?: string;
   /** The bandwidth mode to start in; the host sends nothing outside it from the first frame. */
   mode?: BandwidthMode;
+  receivePreferences?: ReceivePreferences;
   timeoutMs?: number;
 }
 
@@ -212,12 +213,14 @@ export class ClientConnection {
         fingerprint: link.remoteFingerprint, clientNonce, hostNonce: hello.nonce, hostKey: pinnedHostKey, clientKey: identity.publicKey,
       }), hello.signature);
       if (!valid) throw new RemoteError('unauthorized', 'host identity does not match the invite');
+      const receivePreferences = receivePreferencesSchema.parse(this.#options.receivePreferences ?? defaultReceivePreferences);
       const signature = await identity.sign(clientStatement({
         hostFingerprint: link.remoteFingerprint, clientFingerprint: link.localFingerprint,
         clientNonce, hostNonce: hello.nonce, hostKey: pinnedHostKey, clientKey: identity.publicKey,
+        mode: this.#options.mode, receivePreferences,
       }));
       const ready = expect('ready');
-      link.reliable.send(encodeMessage({ ...envelope('auth'), signature }));
+      link.reliable.send(encodeMessage({ ...envelope('auth'), signature, receivePreferences }));
       const { role } = await ready;
       return { role, safetyNumber: await safetyNumber(pinnedHostKey, identity.publicKey) };
     } catch (error) {
@@ -269,7 +272,13 @@ export class ClientConnection {
 
   #receive(raw: unknown, channel: 'reliable' | 'spectrum') {
     const decoded = decodeHostMessage(raw, channel);
-    if (!decoded.ok) return channel === 'reliable' ? this.#end(`protocol error: ${decoded.error.message}`) : undefined;
+    if (!decoded.ok) {
+      if (channel === 'reliable') {
+        this.#handshake?.reject(new RemoteError(decoded.error.code, decoded.error.message));
+        this.#end(`protocol error: ${decoded.error.message}`);
+      }
+      return;
+    }
     const message = decoded.message;
     if (channel === 'spectrum') {
       if (message.type === 'spectrum' && this.#open && this.#role && this.#matchesSelection(message)) this.#spectrum.forEach((listener) => listener(message));

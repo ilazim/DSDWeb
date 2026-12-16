@@ -4,6 +4,7 @@ import { ClientConnection, RemoteError } from './client';
 import { HostConnection, type AuditEntry } from './host';
 import { generateIdentity, type Identity } from './identity';
 import { builtinRoles, type Role } from './permissions';
+import { defaultReceivePreferences, envelope, PROTOCOL_VERSION } from './protocol';
 import { linkPair } from './testing';
 
 const slot = (tg: number) => ({ slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 9, tg_text: `TG ${tg}`, enc: false });
@@ -26,6 +27,31 @@ async function setup(role: Role | null = builtinRoles.listener, options: { finge
 }
 
 describe('handshake', () => {
+  test('answers a v1 hello with a version error before closing', async () => {
+    const { clientLink, clientId, host } = await setup();
+    const received = vi.fn();
+    clientLink.reliable.onMessage(received);
+    clientLink.reliable.send(JSON.stringify({ v: 1, type: 'hello', clientKey: clientId.publicKey, nonce: 'n'.repeat(22) }));
+    await vi.waitFor(() => expect(received).toHaveBeenCalledWith(expect.stringContaining('unsupported_version')));
+    expect(host.ready).toBe(false);
+    host.close();
+  });
+
+  test.each(['hello', 'auth'])('binds initial mode and preferences to the client proof (%s)', async (tamper) => {
+    const { clientLink, client, hostLink } = await setup();
+    clientLink.reliable.tap = (raw) => {
+      const message = JSON.parse(raw);
+      if (message.type !== tamper) return raw;
+      if (tamper === 'hello') message.mode = 'audio';
+      else message.receivePreferences = { selection: { kind: 'only', ids: [] }, audioMode: 'mix' };
+      return JSON.stringify(message);
+    };
+    await expect(client.connect()).rejects.toBeInstanceOf(RemoteError);
+    expect(hostLink.reliable.sent.map((data) => JSON.parse(data))).toContainEqual(expect.objectContaining({
+      type: 'error', error: { code: 'unauthorized', message: 'bad signature' },
+    }));
+  });
+
   test('succeeds against the pinned key and gives both sides the same safety number', async () => {
     const { host, client, hostId, clientId } = await setup();
     const session = await client.connect();
@@ -73,7 +99,7 @@ describe('handshake', () => {
 
     const { hostLink, clientLink, audit, members, clientId } = await setup();
     members.set(first.clientId.publicKey, builtinRoles.owner);
-    const hello = { v: 1, type: 'hello', clientKey: first.clientId.publicKey, nonce: 'n'.repeat(22) };
+    const hello = { ...envelope('hello'), clientKey: first.clientId.publicKey, nonce: 'n'.repeat(22) };
     clientLink.reliable.send(JSON.stringify(hello));
     await tick(); await tick();
     clientLink.reliable.send(authFrames[0]!);
@@ -86,9 +112,9 @@ describe('handshake', () => {
   test('a client signature made with a different key is refused', async () => {
     const { clientLink, hostLink, otherId, clientId, audit, members } = await setup();
     // Claims clientId's key but signs with another key.
-    clientLink.reliable.send(JSON.stringify({ v: 1, type: 'hello', clientKey: clientId.publicKey, nonce: 'n'.repeat(22) }));
+    clientLink.reliable.send(JSON.stringify({ ...envelope('hello'), clientKey: clientId.publicKey, nonce: 'n'.repeat(22) }));
     await tick(); await tick();
-    clientLink.reliable.send(JSON.stringify({ v: 1, type: 'auth', signature: await otherId.sign(new Uint8Array([1])) }));
+    clientLink.reliable.send(JSON.stringify({ ...envelope('auth'), receivePreferences: defaultReceivePreferences, signature: await otherId.sign(new Uint8Array([1])) }));
     await tick(); await tick();
     expect(audit).toContainEqual(expect.objectContaining({ type: 'rejected', reason: 'bad signature' }));
     expect(hostLink.reliable.open).toBe(false);
@@ -105,7 +131,7 @@ describe('handshake', () => {
     const { host, hostLink, clientLink } = await setup();
     expect(host.publish('call', call)).toBe(false);
     expect(hostLink.reliable.sent).toHaveLength(0);
-    clientLink.reliable.send(JSON.stringify({ v: 1, type: 'request', id: 'r1', command: 'get', params: { what: 'call' } }));
+    clientLink.reliable.send(JSON.stringify({ ...envelope('request'), id: 'r1', command: 'get', params: { what: 'call' } }));
     await tick(); await tick();
     expect(hostLink.reliable.sent.filter((text) => JSON.parse(text).type !== 'error')).toHaveLength(0);
     expect(hostLink.reliable.open).toBe(false);
@@ -253,7 +279,7 @@ describe('role limits on the wire', () => {
     await client.connect();
     const closed = vi.fn();
     client.onClose(closed);
-    hostLink.reliable.send(JSON.stringify({ v: 1, type: 'admin', do: 'x' }));
+    hostLink.reliable.send(JSON.stringify({ v: PROTOCOL_VERSION, type: 'admin', do: 'x' }));
     await tick();
     expect(closed).toHaveBeenCalled();
   });

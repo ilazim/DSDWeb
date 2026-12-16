@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { maxDelaySeconds, permissions, receiverIdPattern } from './permissions';
 import { utf8Length } from './encoding';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** Engine telemetry topics that may be streamed. `result` is per-requester and never broadcast. */
 export const topics = ['status', 'system', 'call', 'event', 'metrics', 'quality', 'positions'] as const;
@@ -35,6 +35,20 @@ const commandName = z.string().min(1).max(64).regex(/^[a-z][a-z0-9_.]*$/);
 const params = z.record(z.string().max(64), z.unknown());
 const text = (max: number) => z.string().max(max);
 
+export const maxSelectedTalkgroups = 256;
+const talkgroupId = z.number().int().min(0).max(0xffffff);
+export const receiveSelectionSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('allAllowed') }),
+  z.strictObject({ kind: z.literal('only'), ids: z.array(talkgroupId).max(maxSelectedTalkgroups)
+    .refine((ids) => new Set(ids).size === ids.length, 'talkgroups must be unique') }),
+]);
+export type ReceiveSelection = z.infer<typeof receiveSelectionSchema>;
+export const receiveAudioModes = ['priority', 'mix'] as const;
+export type ReceiveAudioMode = (typeof receiveAudioModes)[number];
+export const receivePreferencesSchema = z.strictObject({ selection: receiveSelectionSchema, audioMode: z.enum(receiveAudioModes) });
+export type ReceivePreferences = z.infer<typeof receivePreferencesSchema>;
+export const defaultReceivePreferences = { selection: { kind: 'allAllowed' }, audioMode: 'priority' } as const satisfies ReceivePreferences;
+
 const v = z.literal(PROTOCOL_VERSION);
 const message = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
   z.strictObject({ v, type: z.literal(type), ...shape });
@@ -49,6 +63,7 @@ export type RoleSummary = z.infer<typeof roleSummarySchema>;
 const rtcBody = <K extends 'offer' | 'answer'>(kind: K) => ({ kind: z.literal(kind), sdp: z.string().min(1).max(32 * 1024) });
 /** What is audible right now, in step with the audio: only calls the role was allowed to hear. */
 const audibleCall = z.strictObject({
+  callId: text(128).optional(),
   slot: z.number().int().min(0).max(7),
   tg_id: z.number().int().min(0).max(0xffffff),
   tg_text: text(64).optional(),
@@ -91,7 +106,8 @@ export const maxReceivers = 16;
 /** Sent by a client to the host. */
 export const clientMessageSchema = z.discriminatedUnion('type', [
   message('hello', { clientKey: publicKeySchema, nonce: nonceSchema, name: text(64).optional(), mode: z.enum(bandwidthModes).optional() }),
-  message('auth', { signature: signatureSchema }),
+  message('auth', { signature: signatureSchema, receivePreferences: receivePreferencesSchema }),
+  message('receive_preferences', { id: requestId, ...receivePreferencesSchema.shape }),
   message('request', { id: requestId, command: commandName, params: params.optional(), target: receiverTarget.optional() }),
   message('history', {
     id: requestId, kind: z.enum(historyKinds),
@@ -166,7 +182,7 @@ function decode<T>(schema: z.ZodType<T>, raw: unknown, maxBytes: number): Decode
   let value: unknown;
   try { value = JSON.parse(raw); } catch { return fail('bad_message', 'not JSON'); }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return fail('bad_message', 'not an object');
-  if ((value as { v?: unknown }).v !== PROTOCOL_VERSION) return fail('unsupported_version', 'unsupported protocol version');
+  if ((value as { v?: unknown }).v !== PROTOCOL_VERSION) return fail('unsupported_version', `Unsupported remote protocol version (expected v${PROTOCOL_VERSION})`);
   const parsed = schema.safeParse(value);
   return parsed.success ? { ok: true, message: parsed.data } : fail('bad_message', 'invalid message');
 }

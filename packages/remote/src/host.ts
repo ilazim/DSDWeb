@@ -6,7 +6,7 @@ import { clientStatement, hostStatement, verifySignature, type Identity } from '
 import { hasControl, mayTakeOver, type ControlLock } from './lock';
 import { defaultReceiverId, hasPermission, mayChooseReceiver, talkgroupAllowed, talkgroupLimit, type Role } from './permissions';
 import {
-  decodeClientMessage, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type ReceiverEntry, type ReceiverTarget, type Topic,
+  decodeClientMessage, defaultReceivePreferences, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type ReceivePreferences, type ReceiverEntry, type ReceiverTarget, type Topic,
 } from './protocol';
 import { HostRecordings, type RecordingSource } from './recordings';
 
@@ -46,7 +46,7 @@ export interface ClientReport { concealedPct: number; delayMs: number; at: numbe
 const maxBuffered = 8 * 1024 * 1024;
 const spectrumBuffered = 64 * 1024;
 
-type State = 'hello' | 'auth' | 'ready' | 'closed';
+type State = 'hello' | 'auth' | 'ready' | 'rejecting' | 'closed';
 
 /** The host's end of one client connection. Nothing leaves it before the client proves its identity, and every frame is filtered by role. */
 export class HostConnection {
@@ -54,6 +54,7 @@ export class HostConnection {
   #role?: Role;
   #roleRevision = 0;
   #mode: BandwidthMode = 'full';
+  #receivePreferences: ReceivePreferences = defaultReceivePreferences;
   #receiver: string;
   #sentReceiverContext = false;
   #report?: ClientReport;
@@ -96,6 +97,7 @@ export class HostConnection {
   get clientKey(): string { return this.#clientKey; }
   get ready(): boolean { return this.#state === 'ready'; }
   get mode(): BandwidthMode { return this.#mode; }
+  get receivePreferences(): ReceivePreferences { return this.#receivePreferences; }
   /** The receiver that serves this client. */
   get receiver(): string { return this.#receiver; }
   /** The client's own audio measurements, when it has sent any. */
@@ -148,7 +150,8 @@ export class HostConnection {
     const role = this.#role;
     if (this.#state !== 'ready' || !role || this.#mode === 'text' || !hasPermission(role, 'audio.listen')) return false;
     const allowed = calls.filter((call) => talkgroupAllowed(role, call.tg_id) && !role.mutedTalkgroups?.includes(call.tg_id));
-    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, 8) });
+    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, 8)
+      .map(({ callId, slot, tg_id, tg_text, protocol_label }) => ({ callId, slot, tg_id, tg_text, protocol_label })) });
   }
 
   /** After a role change or a change in the receiver list: a client on a receiver it may no longer use goes back to the default one. */
@@ -282,9 +285,19 @@ export class HostConnection {
   }
 
   async #receive(raw: unknown) {
-    if (this.#state === 'closed') return;
+    if (this.#state === 'closed' || this.#state === 'rejecting') return;
     const decoded = decodeClientMessage(raw);
-    if (!decoded.ok) return this.#reject(decoded.error.message, decoded.error.code);
+    if (!decoded.ok) {
+      if (decoded.error.code === 'unsupported_version' && this.#state === 'hello') {
+        // Give the reliable channel time to deliver the version error before closing the peer.
+        this.#state = 'rejecting';
+        this.#error(decoded.error.code, decoded.error.message);
+        clearTimeout(this.#timer);
+        this.#timer = setTimeout(() => this.close(decoded.error.message), 250);
+        return;
+      }
+      return this.#reject(decoded.error.message, decoded.error.code);
+    }
     const message = decoded.message;
     try {
       if (this.#state === 'hello') return await this.#hello(message);
@@ -321,6 +334,7 @@ export class HostConnection {
     const valid = await verifySignature(this.#clientKey, clientStatement({
       hostFingerprint: link.localFingerprint, clientFingerprint: link.remoteFingerprint,
       clientNonce: this.#clientNonce, hostNonce: this.#hostNonce, hostKey: identity.publicKey, clientKey: this.#clientKey,
+      mode: this.#mode, receivePreferences: message.receivePreferences,
     }), message.signature);
     if (!valid) return this.#reject('bad signature', 'unauthorized');
     const role = await this.#options.authorize(this.#clientKey, this.#name);
@@ -328,6 +342,7 @@ export class HostConnection {
     if (this.#state !== 'auth') return;
     clearTimeout(this.#timer);
     this.#role = role;
+    this.#receivePreferences = message.receivePreferences;
     this.#state = 'ready';
     this.#options.audit?.({ type: 'connected', clientKey: this.#clientKey });
     this.#send({ ...envelope('ready'), role: { name: role.name, permissions: [...role.permissions] } });
