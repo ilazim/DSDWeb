@@ -27,21 +27,29 @@ test.describe('hosted internet sharing', () => {
     try {
       await expect(host.getByRole('button', { name: 'Local storage · Not signed in' })).toBeVisible();
       await host.getByRole('tab', { name: 'Share' }).click();
-      await host.getByLabel('Share this receiver').check();
       await expect(host.getByRole('button', { name: 'Invite link or key' })).toHaveAttribute('aria-pressed', 'true');
       await expect(host.getByLabel('Offer code')).toBeHidden();
       await host.getByLabel('Internet receiver name').fill(name);
       await host.getByRole('button', { name: 'Register this receiver' }).click();
-      await expect(host.getByLabel('Internet status')).toHaveText(`${name} · Ready for invites`, { timeout: 30_000 });
+      await expect(host.getByLabel('Internet status')).toContainText('Turn on Share this receiver');
       registered = true;
+      const createInvite = host.getByRole('button', { name: 'Create invite link' });
+      await expect(createInvite).toBeDisabled();
+      await host.getByLabel('Share this receiver').check();
+      await expect(host.getByLabel('Internet status')).toHaveText(`${name} · Ready for invites`, { timeout: 30_000 });
+      await expect(createInvite).toBeEnabled();
       // Registration persists in this browser without an Auth session.
       await host.reload();
       await host.getByRole('tab', { name: 'Share' }).click();
       await host.getByLabel('Share this receiver').check();
       await expect(host.getByLabel('Internet status')).toHaveText(`${name} · Ready for invites`, { timeout: 30_000 });
+      await host.getByLabel('Share this receiver').uncheck();
+      await expect(createInvite).toBeDisabled();
+      await host.getByLabel('Share this receiver').check();
+      await expect(createInvite).toBeEnabled();
       await host.getByLabel('Internet invite role').selectOption('listener');
       await host.getByLabel('Guest invite').check();
-      await host.getByRole('button', { name: 'Create invite link' }).click();
+      await createInvite.click();
       const inviteBox = host.getByLabel('Invite link', { exact: true });
       await expect(inviteBox.or(host.getByRole('alert'))).toBeVisible();
       expect(await host.getByRole('alert').allTextContents()).toEqual([]);
