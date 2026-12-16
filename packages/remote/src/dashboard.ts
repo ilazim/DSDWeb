@@ -49,16 +49,16 @@ export const throttleLagMs = 400;
  * Measures timer lag with one 100 ms interval. The cost is a handful of arithmetic operations ten times a second.
  * `worst` is the largest lag seen since the last `take()`.
  */
-export function lagMonitor(now: () => number = () => performance.now(), every = 100, timers: { set: typeof setInterval; clear: typeof clearInterval } = { set: setInterval, clear: clearInterval }) {
+export function lagMonitor(now: () => number = () => performance.now(), every = 100) {
   let last = now();
   let worst = 0;
-  const timer = timers.set(() => {
+  const timer = setInterval(() => {
     const at = now();
     worst = Math.max(worst, Math.max(0, at - last - every));
     last = at;
   }, every);
   return {
     take(): number { const value = worst; worst = 0; return Math.round(value); },
-    stop() { timers.clear(timer); },
+    stop() { clearInterval(timer); },
   };
 }

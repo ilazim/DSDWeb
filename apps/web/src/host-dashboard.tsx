@@ -62,7 +62,7 @@ export function HostDashboard({ service }: { service: HostService }) {
           <td className="wrap">{client.name}<br /><span className="muted">{client.role.name} · {bandwidth[client.mode]}{receivers.length > 1 && ` · ${receiver?.name}`}</span></td>
           <td>{candidate[peer?.connection ?? 'unknown']}<br /><span className="muted">{peer?.rttMs === undefined ? '—' : `${peer.rttMs} ms`}</span></td>
           <td className="wrap">{peer?.audioKbps === undefined ? '—' : `${peer.audioKbps} kb/s`}<br />
-            <span className="muted">{report ? `${report.delayMs} ms · ${report.concealedPct.toFixed(1)} % concealed` : `${client.delaySeconds} s listener delay · — concealed`}</span></td>
+            <span className="muted">{report ? `${report.delayMs} ms · ${report.concealedPct.toFixed(1)} % concealed` : `${client.delaySeconds} s delay · — concealed`}</span></td>
           <td><button type="button" className="btn small" aria-label={`Disconnect ${client.name}`} onClick={() => service.disconnect(client.clientKey)}>Disconnect</button></td>
         </tr>;
       })}</tbody>
