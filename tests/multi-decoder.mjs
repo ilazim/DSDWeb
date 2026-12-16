@@ -99,13 +99,13 @@ export async function until(predicate, label) {
   }
 }
 
-export async function feedVoice(ring, samples, generation) {
+export async function feedVoice(ring, samples, generation, startPosition) {
   await until(() => ring.generation === generation, 'voice assignment');
   for (let offset = 0; offset < samples.length; offset += 1920) {
     const block = new Float32Array(1920);
     block.set(samples.subarray(offset, offset + block.length));
     // Run at host pace so the fixture models a live writer and does not overflow the ring.
-    assert.equal(ring.write({ samples: block, samplePos: offset / 2, generation }), true);
+    assert.equal(ring.write({ samples: block, samplePos: startPosition + offset / 2, generation }), true);
     await delay(18);
   }
 }

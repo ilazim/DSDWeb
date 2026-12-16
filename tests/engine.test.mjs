@@ -92,6 +92,8 @@ test('parse-only DMR control replay publishes Tier III and Connect Plus grants',
   }
 });
 
+const voiceCaptureStart = 6 * 2 ** 32; // Exercise both words of the ring's capture position.
+
 async function voiceReplay(args, samples) {
   const events = [];
   const session = await startDecoder('@dsdweb/engine/browser/voice', {
@@ -103,7 +105,7 @@ async function voiceReplay(args, samples) {
   ring.request(7);
   session.run([...args, '-i', 'web-complex']);
   try {
-    await feedVoice(ring, samples, 7);
+    await feedVoice(ring, samples, 7, voiceCaptureStart);
   } catch (error) {
     throw new Error(`${error.message}\n${session.logs.join('\n')}`, { cause: error });
   } finally {
@@ -125,6 +127,7 @@ for (const [modulation, flag, tg, src] of [['c4fm', '-mc', 1, 1], ['cqpsk', '-mq
     assert.equal(first.generation, 7);
     assert.ok(first.id > 0);
     assert.equal(first.pcm.length, 160);
+    assert.ok(first.samplePos >= voiceCaptureStart / 6 && first.samplePos < voiceCaptureStart / 6 + 24_000);
     assert.ok(events.slice(events.indexOf(first) + 1).some(event => event.id === first.id && event.reason > 0));
   });
 }
@@ -147,6 +150,7 @@ test('live CF32 DMR keeps distinct tagged PCM in both slots', { timeout: 25_000 
   assert.notEqual(`${frames[0].slot}:${frames[0].id}`, `${frames[1].slot}:${frames[1].id}`);
   assert.deepEqual(frames.map(frame => frame.tg), [100, 101]);
   assert.deepEqual(frames.map(frame => frame.src), [1001, 1002]);
+  for (const frame of frames) assert.ok(frame.samplePos >= voiceCaptureStart / 6);
 });
 for (const cipher of ['aes_ofb', 'des', 'rc4']) {
   test(`wasm ${cipher} matches upstream known-answer vectors`, () => {

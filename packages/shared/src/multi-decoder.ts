@@ -35,5 +35,6 @@ export interface TaggedPcmBlock {
   callId: string;
   slot: 0 | 1 | null;
   samples: Int16Array;
+  /** 8 kHz capture-clock position for a complex ring; call-relative for other inputs. */
   samplePos: number;
 }

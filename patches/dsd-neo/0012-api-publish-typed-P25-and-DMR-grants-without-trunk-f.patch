@@ -1,4 +1,4 @@
-From 2f3987cd49736c6c5c745d28388b741cb6a7ab71 Mon Sep 17 00:00:00 2001
+From d0ed1f4b10e75f969ea7c088342f12cdfc4c51bb Mon Sep 17 00:00:00 2001
 From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 06:56:47 +0600
 Subject: [PATCH 12/13] api: publish typed P25 and DMR grants without trunk
@@ -10,13 +10,13 @@ Subject: [PATCH 12/13] api: publish typed P25 and DMR grants without trunk
  src/api/api_internal.h                       |  3 +-
  src/api/api_server.c                         |  1 +
  src/protocol/dmr/dmr_csbk.c                  | 21 ++++++++
- src/protocol/p25/p25_trunk_sm.c              | 19 ++++++++
+ src/protocol/p25/p25_trunk_sm.c              | 18 +++++++
  src/protocol/p25/phase1/p25p1_pdu_trunking.c | 16 +++---
  src/protocol/p25/phase1/p25p1_tsbk.c         |  7 +--
- src/protocol/p25/phase2/p25p2_vpdu.c         | 20 ++++++--
+ src/protocol/p25/phase2/p25p2_vpdu.c         | 32 ++++++++----
  src/runtime/CMakeLists.txt                   |  1 +
  src/runtime/grant_feed.c                     | 28 +++++++++++
- 11 files changed, 176 insertions(+), 15 deletions(-)
+ 11 files changed, 181 insertions(+), 21 deletions(-)
  create mode 100644 include/dsd-neo/runtime/grant_feed.h
  create mode 100644 src/runtime/grant_feed.c
 
@@ -220,7 +220,7 @@ index a5c474e5..49187c2c 100644
      if (dmr_sm_note_grant_assignment(opts, state, &ev) || opts->trunk_tune_data_calls == 0) {
          return;
 diff --git a/src/protocol/p25/p25_trunk_sm.c b/src/protocol/p25/p25_trunk_sm.c
-index 1de05756..1b096695 100644
+index 1de05756..b4498269 100644
 --- a/src/protocol/p25/p25_trunk_sm.c
 +++ b/src/protocol/p25/p25_trunk_sm.c
 @@ -30,6 +30,7 @@
@@ -231,23 +231,22 @@ index 1de05756..1b096695 100644
  #include <dsd-neo/runtime/p25_optional_hooks.h>
  #include <dsd-neo/runtime/rigctl_query_hooks.h>
  #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
-@@ -7146,6 +7147,24 @@ p25_sm_handle_vc_sync_event(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state*
+@@ -7146,6 +7147,23 @@ p25_sm_handle_vc_sync_event(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state*
  
  static void
  p25_sm_handle_event_grant(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev) {
 +    if (ev->identity_checked && dsd_grant_feed_enabled(opts)) {
 +        const int slot = channel_slot(state, ev->channel);
-+        const int data = ev->data_call_override > 0
-+                         || (ev->data_call_override == 0 && ev->svc_bits >= 0 && (ev->svc_bits & 0x10) != 0);
++        const p25_grant_eval_ctx_t parsed = p25_grant_eval_ctx_from_event(ev);
 +        const dsd_grant grant = {
 +            .frequency = p25_grant_channel_freq(opts, state, ev, NULL),
 +            .slot = slot,
 +            .protocol = slot < 0 ? "p25p1" : "p25p2",
-+            .kind = data ? "data" : ev->is_group ? "group" : "private",
-+            .target = (uint32_t)(ev->is_group ? ev->tg : ev->dst),
++            .kind = parsed.data_call ? "data" : parsed.is_indiv ? "private" : "group",
++            .target = (uint32_t)parsed.tg,
 +            .source = (uint32_t)ev->src,
-+            .encrypted = ev->svc_bits < 0 ? -1 : (ev->svc_bits & 0x40) != 0,
-+            .emergency = ev->svc_bits >= 0 && (ev->svc_bits & 0x80) != 0,
++            .encrypted = parsed.svc_valid ? parsed.encrypted_call : -1,
++            .emergency = parsed.svc_valid && (parsed.svc & 0x80) != 0,
 +            .update = ev->grant_provenance == P25_SM_GRANT_PROVENANCE_UPDATE,
 +        };
 +        dsd_grant_feed_emit(opts, state, &grant);
@@ -362,7 +361,7 @@ index 1ffe918a..c2fd6820 100644
          p25_sm_event_t ev = p25_sm_ev_group_grant_update(ch2, 0, sg2, /*src*/ 0, P25_SM_SVC_UNKNOWN);
          ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL; // the TSBK passed its CRC-16
 diff --git a/src/protocol/p25/phase2/p25p2_vpdu.c b/src/protocol/p25/phase2/p25p2_vpdu.c
-index 55883094..3840f54d 100644
+index 55883094..d07b7f55 100644
 --- a/src/protocol/p25/phase2/p25p2_vpdu.c
 +++ b/src/protocol/p25/phase2/p25p2_vpdu.c
 @@ -38,6 +38,7 @@
@@ -419,6 +418,60 @@ index 55883094..3840f54d 100644
      for (int j = 0; j < count; j++) {
          p25_sm_event_t ev = p25_sm_ev_group_grant_update(candidates[j].channel, 0, candidates[j].group, /*source*/ 0,
                                                           candidates[j].svc_bits);
+@@ -1558,7 +1569,7 @@ p25p2_vpdu_iter_block_03(p25p2_vpdu_ctx* ctx) {
+ 
+         p25_set_mfid90_active_channel_update(state, channel1, group1, channel2, group2);
+ 
+-        if (opts->trunk_tune_group_calls == 0) {
++        if (opts->trunk_tune_group_calls == 0 && !dsd_grant_feed_enabled(opts)) {
+             ctx->skip_rest = 1;
+         } else {
+             const int loop = (channel1 == channel2) ? 1 : 2;
+@@ -1720,7 +1731,7 @@ p25p2_vpdu_handle_unit_to_unit_grant_abbreviated(p25p2_vpdu_ctx* ctx, int opcode
+                                  (uint16_t)channel, freq, 0U, "Active Ch: %04X%s TGT: %d SRC: %d; ", channel, suffix,
+                                  target, source);
+ 
+-    if (opts->trunk_tune_private_calls == 0) {
++    if (opts->trunk_tune_private_calls == 0 && !dsd_grant_feed_enabled(opts)) {
+         ctx->skip_rest = 1;
+         return;
+     }
+@@ -1768,7 +1779,7 @@ p25p2_vpdu_handle_unit_to_unit_grant_extended(p25p2_vpdu_ctx* ctx, int opcode) {
+                                  (uint16_t)channelt, freq, 0U, "Active Ch: %04X%s TGT: %d SRC: %d; ", channelt, suffix,
+                                  target, source);
+ 
+-    if (opts->trunk_tune_private_calls == 0) {
++    if (opts->trunk_tune_private_calls == 0 && !dsd_grant_feed_enabled(opts)) {
+         ctx->skip_rest = 1;
+         return;
+     }
+@@ -1853,7 +1864,7 @@ p25p2_vpdu_iter_block_07(p25p2_vpdu_ctx* ctx) {
+                                          channelt2, suffix2, group2);
+         }
+ 
+-        if (opts->trunk_tune_group_calls == 0) {
++        if (opts->trunk_tune_group_calls == 0 && !dsd_grant_feed_enabled(opts)) {
+             ctx->skip_rest = 1;
+             goto BLOCK_END;
+         }
+@@ -1911,7 +1922,7 @@ p25p2_vpdu_iter_block_08(p25p2_vpdu_ctx* ctx) {
+         }
+ 
+         p25p2_vpdu_set_active_group_triple(state, channel1, group1, channel2, group2, channel3, group3);
+-        if (opts->trunk_tune_group_calls == 0) {
++        if (opts->trunk_tune_group_calls == 0 && !dsd_grant_feed_enabled(opts)) {
+             ctx->skip_rest = 1;
+             goto BLOCK_END;
+         }
+@@ -1963,7 +1974,7 @@ p25p2_vpdu_iter_block_09(p25p2_vpdu_ctx* ctx) {
+         }
+ 
+         p25p2_vpdu_set_active_group_pair(state, channel1, group1, channel2, group2);
+-        if (opts->trunk_tune_group_calls == 0) {
++        if (opts->trunk_tune_group_calls == 0 && !dsd_grant_feed_enabled(opts)) {
+             ctx->skip_rest = 1;
+             goto BLOCK_END;
+         }
 @@ -5936,7 +5947,8 @@ p25p2_vpdu_handle_multifrag_unit_to_unit_grant(p25p2_vpdu_ctx* ctx, int is_servi
                                   is_service_grant ? "UU-SVC-L" : "UU-UP-L", channelt, suffix, target, source);
  
