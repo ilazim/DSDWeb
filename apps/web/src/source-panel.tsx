@@ -71,10 +71,11 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const [radioId, setRadioId] = useState<string>();
   const [settings, setSettings] = useState(loadRadioSettings);
   useEffect(() => {
+    if (receiver) return;
     const refresh = () => setSettings(loadRadioSettings());
     window.addEventListener(radioSettingsEvent, refresh);
     return () => window.removeEventListener(radioSettingsEvent, refresh);
-  }, []);
+  }, [receiver]);
   const [bridgeUrl, setBridgeUrl] = useState(defaultBridgeUrl);
   const [bridgeToken, setBridgeToken] = useState('');
   const [bridgeFrequency, setBridgeFrequency] = useState(() => String(settings.frequencyHz / 1e6));
@@ -202,7 +203,7 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
           </Row>
           <RadioControls settings={settings} input={radio} busy={busy} running={running} onChange={(next) => {
             setSettings(next);
-            saveRadioSettings(next);
+            if (!receiver) saveRadioSettings(next);
           }} />
         </>}
         {source === 'bridge' && <BridgeSourceFields url={bridgeUrl} token={bridgeToken} setUrl={setBridgeUrl}

@@ -50,6 +50,7 @@ export class HostConnection {
   #receiver: string;
   #offered = false;
   #report?: ClientReport;
+  #receiverRevision = 0;
   #receiverListeners: ((id: string) => void)[] = [];
   #clientKey = '';
   #clientNonce = '';
@@ -134,6 +135,7 @@ export class HostConnection {
     const stillThere = receivers.list().some((entry) => entry.id === this.#receiver);
     if (!stillThere || !mayChooseReceiver(role, this.#receiver, receivers.defaultId)) {
       this.#receiver = receivers.defaultId;
+      this.#receiverRevision++;
       this.#report = undefined;
       this.sendReceivers();
       this.#receiverListeners.forEach((listener) => listener(this.#receiver));
@@ -175,6 +177,7 @@ export class HostConnection {
     }
     if (id !== this.#receiver) {
       this.#receiver = id;
+      this.#receiverRevision++;
       this.#report = undefined;
       this.#options.audit?.({ type: 'receiver', clientKey: this.#clientKey, receiver: id });
       // The client learns of the switch first, so it clears the old receiver's data before the new snapshot arrives.
@@ -346,12 +349,13 @@ export class HostConnection {
     this.#options.audit?.({ type: 'request', clientKey, command });
     this.#pending++;
     const receiver = this.#receiver;
+    const receiverRevision = this.#receiverRevision;
     try {
       const result = await this.#options.execute(command, decision.params, { clientKey, role, receiver });
       // Role may have changed or the connection closed while the command ran.
       const current = this.#role;
       if (!current || this.#state !== 'ready') return;
-      if (receiver !== this.#receiver || !hasPermission(current, decision.permission)) return this.#reply(id, false, { code: 'denied', message: 'not permitted' });
+      if (receiverRevision !== this.#receiverRevision || !hasPermission(current, decision.permission)) return this.#reply(id, false, { code: 'denied', message: 'not permitted' });
       if (command === 'get') {
         const filtered = filterGetResult(current, result);
         return filtered === undefined ? this.#reply(id, false, { code: 'denied', message: 'not permitted' }) : this.#reply(id, true, filtered);
@@ -398,12 +402,13 @@ export class HostConnection {
     if (this.#pending >= limits.pendingRequests) return this.#error('busy', 'too many requests', id);
     this.#pending++;
     const receiver = this.#receiver;
+    const receiverRevision = this.#receiverRevision;
     try {
       const query = { before: message.before, limit: message.limit };
       const page = this.#options.receivers ? await this.#options.history(kind, query, receiver) : await this.#options.history(kind, query);
       const current = this.#role;
       if (!current || this.#state !== 'ready') return;
-      if (receiver !== this.#receiver || !hasPermission(current, needed)) return this.#error('denied', 'not permitted', id);
+      if (receiverRevision !== this.#receiverRevision || !hasPermission(current, needed)) return this.#error('denied', 'not permitted', id);
       const items = page.items.slice(0, message.limit).map((item) => filterHistoryItem(current, kind, item)).filter((item) => item !== undefined);
       this.#send({ ...envelope('history_page'), id, kind, items, ...(page.next === undefined ? {} : { next: page.next }) });
     } catch { this.#error('failed', 'history failed', id); } finally { this.#pending--; }

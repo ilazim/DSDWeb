@@ -146,7 +146,9 @@ export class HostAudio {
       if (entry.mix.hasTrack && entry.mix.delayMs > 0) client.publishAudible(entry.mix.delayMs, []);
     };
     if (client.ready) start(); else client.onReady(start);
-    client.onRoleChange((role) => entry.mix.setRole(role));
+    client.onRoleChange((role) => {
+      if (this.#entries.has(entry)) entry.mix.setRole(role);
+    });
     const detach = () => {
       if (!this.#entries.delete(entry)) return;
       entry.mix.close();

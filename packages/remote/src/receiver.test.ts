@@ -29,7 +29,9 @@ test('health and telemetry follow the selected receiver, locks are independent, 
   const [identity, owner, listener] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
   let now = 5000;
   const db = await openHostDb('host-receiver-test');
-  const service = new HostService({ db, identity, command: async () => ({}), now: () => now });
+  let finishHistory: (page: { items: unknown[] }) => void = () => {};
+  const pendingHistory = new Promise<{ items: unknown[] }>((resolve) => { finishHistory = resolve; });
+  const service = new HostService({ db, identity, command: async () => ({}), history: () => pendingHistory, now: () => now });
   service.setReceiver({ id: 'spare', name: 'Spare', input: 'iq', up: true });
   service.setEnabled(true);
   async function connect(device: typeof owner, role: 'owner' | 'listener') {
@@ -65,6 +67,12 @@ test('health and telemetry follow the selected receiver, locks are independent, 
     expect(feed.health.at(-1)).toMatchObject({ receiver: { id: 'main' }, input: 'none', up: false });
     expect(desk.telemetry).toEqual(['status']);
     expect(feed.telemetry).toEqual([]);
+    const history = expect(desk.connection.history('events')).rejects.toMatchObject({ code: 'denied' });
+    await desk.connection.chooseReceiver('main');
+    await desk.connection.chooseReceiver('spare');
+    finishHistory({ items: [{ target_id: 100 }] });
+    await history;
+    expect(await desk.connection.lock('request')).toBe('held');
     await service.setRole(owner.publicKey, 'listener');
     expect(desk.health.at(-1)?.receiver.id).toBe('main');
     expect(service.lockOf('spare').snapshot().holder).toBeUndefined();
