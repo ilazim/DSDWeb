@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum } from './filter';
 import { builtinRoles, canReceiveAudio, parseRole, permissions, type Role } from './permissions';
 
@@ -7,20 +7,17 @@ const { owner, operator, listener, monitor, feed } = builtinRoles;
 const nothing: Role = { name: 'None', permissions: [] };
 
 const slot = (tg: number, extra: Record<string, unknown> = {}) => ({
-  slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 1234, tg_text: `TG ${tg}`, src_text: 'Unit', enc: false, ...extra,
+  slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 1234, tg_text: `TG ${tg}`, src_text: 'Unit', enc: false, kind: 2, ...extra,
 });
 const callFrame = { type: 'call', seq: 1, slots: [slot(100), slot(200)] };
 
 describe('built-in roles', () => {
   test('match the documented permission sets', () => {
-    expect(owner.permissions).toHaveLength(permissions.length - 2);
-    expect(owner.permissions).not.toContain('audio.talkgroups');
+    expect(owner.permissions).toEqual(permissions.filter((permission) => permission !== 'audio.talkgroups' && permission !== 'audio.decrypted'));
     expect(listener.permissions).toEqual(['live.view', 'audio.listen']);
     expect(monitor.permissions).toEqual(['live.view', 'live.spectrum']);
     expect(feed.permissions).toEqual(['audio.listen', 'audio.talkgroups']);
-    expect(operator.permissions).toEqual(expect.arrayContaining(['control.tune', 'control.trunking', 'history.events', 'history.recordings']));
-    expect(operator.permissions).not.toContain('control.lists');
-    expect(operator.permissions).not.toContain('control.session');
+    expect(operator.permissions).toEqual(['live.view', 'live.spectrum', 'audio.listen', 'history.events', 'history.recordings', 'control.tune', 'control.trunking']);
   });
 
   test('no built-in role has audio.decrypted', () => {
@@ -72,7 +69,7 @@ describe('live frames', () => {
 
   test('key material is removed at any depth, for every role', () => {
     const dirty = { type: 'status', seq: 1, synctype: 1, message: { text: 'ok', expires: 1, key: '0011', nested: { aes_key: 'ff', rc4_key: 'aa', note: 'kept' } } };
-    for (const role of [owner, operator, listener, { ...owner, permissions: [...permissions] }]) {
+    for (const role of [owner, operator, listener, { ...owner, permissions: permissions.filter((item) => item !== 'audio.talkgroups') }]) {
       const text = JSON.stringify(filterFrame(role, 'status', dirty));
       expect(text).not.toMatch(/0011|"ff"|"aa"|key/i);
       expect(text).toContain('kept');
@@ -112,16 +109,39 @@ describe('talkgroup limits', () => {
   test('Feed gets call metadata for its talkgroups only, without radio identities', () => {
     const role: Role = { ...feed, talkgroups: [200] };
     const out = filterFrame(role, 'call', callFrame);
-    expect(out?.slots).toEqual([{ slot: 0, state: 2, tg_id: 200, tg_text: 'TG 200' }]);
+    expect(out?.slots).toEqual([{ slot: 0, state: 2, tg_id: 200, tg_text: 'TG 200', kind: 2 }]);
     expect(filterFrame(role, 'status', { type: 'status', seq: 1, synctype: 1 })).toBeUndefined();
     expect(filterFrame(role, 'event', { type: 'event', seq: 1, update: false, row: {} })).toBeUndefined();
   });
 
   test('event rows of other talkgroups are removed', () => {
-    const row = (target: number) => ({ type: 'event', seq: 1, update: false, row: { target_id: target, text: 't' } });
+    const row = (target: number) => ({ type: 'event', seq: 1, update: false, row: { target_id: target, category: 2, gi: 0, enc: 0, text: 't' } });
     expect(filterFrame(limited, 'event', row(100))).toBeDefined();
     expect(filterFrame(limited, 'event', row(200))).toBeUndefined();
     expect(filterFrame(limited, 'event', { type: 'event', seq: 1, update: false, row: { text: 'no target' } })).toBeUndefined();
+  });
+
+  test('radio names are looked up only for an authorized source in a matching scope', () => {
+    const name = vi.fn((scope: string, id: number) => scope === 'A' && id === 1234 ? 'Host name' : undefined);
+    const scoped = { radio_scope: 'A', src_label: 'Decoded alias' };
+    const frame = { ...callFrame, slots: [slot(100, scoped), slot(200, scoped), slot(100, { ...scoped, kind: 3 }),
+      slot(100, { ...scoped, radio_scope: 'B' })] };
+    const slots = filterFrame(limited, 'call', frame, name)?.slots;
+    expect(slots).toEqual([expect.objectContaining({ src_label: 'Host name' }), expect.objectContaining({ src_label: 'Decoded alias' })]);
+    expect(JSON.stringify(slots)).not.toContain('radio_scope');
+    expect(name.mock.calls).toEqual([['A', 1234], ['B', 1234]]);
+    name.mockClear();
+    expect(JSON.stringify(filterFrame({ ...feed, talkgroups: [100] }, 'call', frame, name))).not.toMatch(/alias|src_|Host name/);
+
+    const row = { source_id: 1234, target_id: 100, category: 2, enc: 0, gi: 0, radio_scope: 'A', alias: 'Decoded alias' };
+    const event = { type: 'event', seq: 1, row };
+    expect(filterFrame(limited, 'event', { ...event, row: { ...row, gi: 1 } }, name)).toBeUndefined();
+    expect(filterHistoryItem(limited, 'events', row, name)).toBeUndefined();
+    const historyRole: Role = { ...limited, permissions: ['history.events'] };
+    expect(filterHistoryItem(historyRole, 'events', { ...row, target_id: 200 }, name)).toBeUndefined();
+    expect(name).not.toHaveBeenCalled();
+    expect(filterFrame(limited, 'event', event, name)?.row).toEqual({ source_id: 1234, target_id: 100, category: 2, src_label: 'Host name' });
+    expect(filterHistoryItem(historyRole, 'events', row, name)).toEqual({ source_id: 1234, target_id: 100, category: 2, src_label: 'Host name' });
   });
 });
 

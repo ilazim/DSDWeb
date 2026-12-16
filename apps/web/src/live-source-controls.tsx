@@ -38,14 +38,16 @@ function NumberSetting({ label, value, min, max, step, disabled, commit, extra }
   </Row>;
 }
 
-export function RadioControls({ settings, input, busy, running, onChange }: {
-  settings: RtlSdrSettings; input?: RtlSdrInput; busy: boolean; running: boolean; onChange(settings: RtlSdrSettings): void;
+export function RadioControls({ settings, input, busy, running, fixedCapture, onChange }: {
+  settings: RtlSdrSettings; input?: RtlSdrInput; busy: boolean; running: boolean; fixedCapture?: boolean;
+  onChange(settings: RtlSdrSettings): void;
 }) {
   const [error, setError] = useState('');
   const [applying, setApplying] = useState(false);
   const pending = useRef(false);
   const link = useRadioStatus(input);
   const locked = applying || (busy && !running);
+  const captureLocked = locked || Boolean(busy && fixedCapture);
 
   async function apply<K extends keyof RtlSdrSettings>(name: K, value: RtlSdrSettings[K], update: () => Promise<void> | undefined) {
     if (!validSetting(name, value) || locked || pending.current) return;
@@ -66,7 +68,7 @@ export function RadioControls({ settings, input, busy, running, onChange }: {
 
   return <>
     <NumberSetting label="Frequency (MHz)" min={0.000001} max={1766} step={0.000001} value={settings.frequencyHz / 1e6}
-      disabled={locked} commit={(value) => {
+      disabled={captureLocked} commit={(value) => {
         const hz = Math.round(value * 1e6);
         void apply('frequencyHz', hz, () => input?.setFrequency(hz));
       }} />
@@ -78,10 +80,10 @@ export function RadioControls({ settings, input, busy, running, onChange }: {
         {Array.from({ length: 49 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} dB</option>)}
       </select>
     </Row>
-    <NumberSetting label="PPM" min={-300} max={300} step={1} disabled={locked}
+    <NumberSetting label="PPM" min={-300} max={300} step={1} disabled={captureLocked}
       value={settings.autoPpm && input && link.status ? link.status.ppm : settings.ppm}
       commit={(ppm) => void apply('ppm', ppm, () => input?.setPpm(ppm))}
-      extra={<button type="button" className="tag" aria-label="Automatic correction" aria-pressed={settings.autoPpm} disabled={locked}
+      extra={<button type="button" className="tag" aria-label="Automatic correction" aria-pressed={!fixedCapture && settings.autoPpm} disabled={locked || fixedCapture}
         onClick={() => void apply('autoPpm', !settings.autoPpm, () => input?.setAutoPpm(!settings.autoPpm))}>AUTO</button>} />
     <NumberSetting label="Sample rate (MS/s)" min={1.024} max={2.4} step={0.000001} value={settings.sampleRate / 1e6}
       disabled={busy || applying} commit={(rate) => void apply('sampleRate', Math.round(rate * 1e6), () => undefined)} />

@@ -2,7 +2,7 @@
 export { CallTracker, DelayLine, clampDelayMs, compileGate, type CallInfo, type Gate } from './gate';
 export { ClientMix, type Frame, type MixOptions, type MixStats } from './mix';
 export { Resampler } from './resample';
-export { HostAudio, type AudioClient, type HostAudioOptions, type PcmFormat } from './host-audio';
+export { HostAudio, type AudioClient, type HostAudioOptions, type PcmFormat, type TaggedAudioSource } from './host-audio';
 export { ClientAudio, type AudioSession, type AudioStats, type ClientAudioOptions, type Playing } from './client-audio';
 export { createTrackSink, type TrackSink } from './sink';
 export { withOpusParams, opusBitrate } from './rtc';

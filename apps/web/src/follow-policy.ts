@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { DecodePolicy } from '@dsdweb/engine';
+import type { Policy } from '@dsdweb/trunking';
 import { create } from 'zustand';
 import { selectedGroup } from './lists-store';
 import { groupCsv } from './trunking-lists';
@@ -36,4 +37,10 @@ export function sessionPolicy(policy: FollowPolicy = usePolicy.getState()): Deco
     skipEncrypted: policy.skipEncrypted,
     muteEncrypted: policy.muteEncrypted,
   };
+}
+
+export function lanePolicy(): Pick<Policy, 'list' | 'followListed' | 'skipEncrypted' | 'muteEncrypted'> {
+  const group = selectedGroup();
+  const { followListed, skipEncrypted, muteEncrypted } = usePolicy.getState();
+  return { list: group?.rows ?? [], followListed: Boolean(group && followListed), skipEncrypted, muteEncrypted };
 }

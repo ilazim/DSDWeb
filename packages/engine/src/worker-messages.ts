@@ -17,6 +17,7 @@ export type WorkerInput = Exclude<EngineInput, LiveAudioSource | RtlSdrSource | 
 
 export type ToWorker =
   | { type: 'start'; moduleUrl: string; input: WorkerInput; mode: VoiceMode; replayRate?: 'fast' | 'realtime';
+      modulation?: 'c4fm' | 'cqpsk';
       audioRing?: PcmRing; capturePcm?: boolean; visualBuffer?: SharedArrayBuffer; visuals?: boolean;
       keys?: readonly RadioKey[]; policy?: DecodePolicy; taggedPcm?: boolean;
       channelMapCsv?: string; p25BandPlanCsv?: string; hangtimeSeconds?: number }

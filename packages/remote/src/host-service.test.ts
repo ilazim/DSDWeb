@@ -6,13 +6,16 @@ import { openHostDb } from './host-db';
 import { generateIdentity } from './identity';
 import { HostService } from './host-service';
 import { linkPair } from './testing';
-import { decodeSpectrum, downsampleSpectrum } from './spectrum';
+import {
+  constellationPoints, decodeConstellation, decodeEye, decodeSpectrum, downsampleConstellation, downsampleSpectrum,
+  encodeConstellation, encodeEye, eyeSamples, trimEye,
+} from './spectrum';
 import type { BuiltinRoleId } from './permissions';
 import type { SignalDescription, SignalingAdapter } from './signaling';
 
 let counter = 0;
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
-const slot = (tg: number) => ({ slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 9, tg_text: `TG ${tg}`, enc: false, key: 'secret' });
+const slot = (tg: number) => ({ slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 9, tg_text: `TG ${tg}`, enc: false, kind: 2, key: 'secret' });
 
 async function setup(role: BuiltinRoleId | null = 'listener', now?: () => number) {
   const [hostId, clientId] = await Promise.all([generateIdentity(), generateIdentity()]);
@@ -93,6 +96,46 @@ test('removing a member closes the connection at once and blocks a return', asyn
   expect((await service.audit.recent()).map((row) => row.type)).toContain('member_removed');
 });
 
+test('a ban disconnects the device and prevents it from being paired again until removed', async () => {
+  const { service, connection, clientId } = await setup('listener');
+  try {
+    const closed = vi.fn();
+    connection.onClose(closed);
+    await connection.connect();
+    await service.ban(clientId.publicKey);
+    expect(closed).toHaveBeenCalled();
+    expect(service.clients()).toEqual([]);
+    await expect(service.members.put({ clientKey: clientId.publicKey, name: 'New name', role: 'listener' })).rejects.toThrow('banned');
+    const [ban] = await service.members.bans();
+    expect(ban?.name).toBe('Phone');
+    await service.unban(ban!.id);
+    expect(await service.members.get(clientId.publicKey)).toBeUndefined();
+    await expect(service.members.put({ clientKey: clientId.publicKey, name: 'New name', role: 'listener' })).resolves.toMatchObject({ name: 'New name' });
+  } finally { service.setEnabled(false); }
+});
+
+test('an internet ban survives reopening the host database and applies to another device of the account', async () => {
+  const [identity, first, second] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
+  const dbName = `svc-${counter++}`;
+  const db = await openHostDb(dbName);
+  const command = async () => ({});
+  const owner = new HostService({ identity, db, command });
+  const account = { source: 'internet' as const, userId: 'test-account', role: 'listener' };
+  await owner.members.put({ ...account, clientKey: first.publicKey, name: 'Phone' });
+  await owner.members.put({ ...account, clientKey: second.publicKey, name: 'Tablet' });
+  await owner.ban(first.publicKey);
+  expect(await owner.members.list()).toEqual([]);
+  db.close();
+
+  const reopened = await openHostDb(dbName);
+  try {
+    const host = new HostService({ identity, db: reopened, command });
+    expect(await host.members.isBanned(second.publicKey, account.userId)).toBe(true);
+    await expect(host.members.put({ ...account, clientKey: second.publicKey, name: 'Tablet' })).rejects.toThrow('banned');
+    expect(await host.members.isBanned(second.publicKey, 'other-account')).toBe(false);
+  } finally { reopened.close(); }
+});
+
 test('turning sharing off disconnects everyone and refuses new links', async () => {
   const { service, connection } = await setup('listener');
   const closed = vi.fn();
@@ -136,6 +179,81 @@ test('spectrum goes only to roles with live.spectrum, at most 10 per second, in 
   await listener.connection.connect();
   clock += 500;
   expect(listener.service.publishSpectrum(values, 2_400_000)).toBe(false);
+  await tick();
+  expect(none).toEqual([]);
+});
+
+test('constellation and eye encodings are bounded, peak-scaled and keep silence silent', () => {
+  const constellation = decodeConstellation(encodeConstellation([0.5, -1, 2, 0]));
+  expect(constellation).toHaveLength(4);
+  expect(constellation[0]).toBeCloseTo(0.25, 1);
+  expect(constellation[1]).toBeCloseTo(-0.5, 1);
+  expect(constellation[2]).toBeCloseTo(1, 1);
+  expect(decodeEye(encodeEye([0, Number.NaN, 0]))).toEqual(new Float32Array([0, 0, 0]));
+  // An odd byte count cannot form a pair and is trimmed rather than trusted.
+  expect(decodeConstellation(encodeEye([1, -1, 0.5]))).toHaveLength(2);
+});
+
+test('constellation stride and eye tail keep the newest decoder data within the bound', () => {
+  const points = Float32Array.from({ length: 16 }, (_, at) => at);
+  expect(downsampleConstellation(points, 4)).toEqual(new Float32Array([0, 1, 4, 5, 8, 9, 12, 13]));
+  expect(downsampleConstellation(points).length).toBeLessThanOrEqual(constellationPoints * 2);
+  expect(trimEye(Float32Array.from({ length: 10 }, (_, at) => at), 4)).toEqual(new Float32Array([6, 7, 8, 9]));
+  expect(trimEye(new Float32Array(4096)).length).toBe(eyeSamples);
+});
+
+test('plots go only to roles with live.spectrum in full mode, bounded, at most 10 per second', async () => {
+  let clock = 1000;
+  const monitor = await setup('monitor', () => clock);
+  const frames: { kind: string; bins: string; samplesPerSymbol?: number }[] = [];
+  monitor.connection.onSpectrum((frame) => frames.push(frame));
+  await monitor.connection.connect();
+  const snapshot = {
+    rate: 2_400_000,
+    spectrum: Float32Array.from({ length: 1024 }, (_, index) => (index === 500 ? 10 : -80)),
+    constellation: Float32Array.from({ length: 2 * 512 }, (_, at) => (at % 2 ? -0.5 : 0.25)),
+    eye: Float32Array.from({ length: 2048 }, (_, at) => ((at % 32) - 16) / 8),
+    samplesPerSymbol: 8,
+  };
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(true);
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(false);
+  clock += 101;
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(true);
+  await tick();
+  expect(frames.map((frame) => frame.kind)).toEqual(['spectrum', 'constellation', 'eye', 'spectrum', 'constellation', 'eye']);
+  expect(decodeSpectrum(frames[0]!.bins)).toHaveLength(256);
+  const constellation = decodeConstellation(frames[1]!.bins);
+  expect(constellation.length).toBeGreaterThan(1);
+  expect(constellation.length).toBeLessThanOrEqual(constellationPoints * 2);
+  expect(Math.max(...Array.from({ length: constellation.length }, (_, at) => Math.abs(constellation[at]!)))).toBeLessThanOrEqual(1);
+  expect(decodeEye(frames[2]!.bins)).toHaveLength(eyeSamples);
+  expect(frames[2]!.samplesPerSymbol).toBe(8);
+  for (const frame of frames) expect(frame.bins.length).toBeLessThanOrEqual(1024);
+
+  // Low and audio-only modes receive no plot data at all, and full restores it.
+  monitor.connection.setMode('low');
+  await tick();
+  clock += 500;
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(false);
+  monitor.connection.setMode('audio');
+  await tick();
+  clock += 500;
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(false);
+  await tick();
+  expect(frames).toHaveLength(6);
+  monitor.connection.setMode('full');
+  await tick();
+  clock += 500;
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(true);
+  await tick();
+  expect(frames).toHaveLength(9);
+
+  const listener = await setup('listener', () => clock);
+  const none: unknown[] = [];
+  listener.connection.onSpectrum((frame) => none.push(frame));
+  await listener.connection.connect();
+  clock += 500;
+  expect(listener.service.publishPlots(snapshot, 450_000_000)).toBe(false);
   await tick();
   expect(none).toEqual([]);
 });

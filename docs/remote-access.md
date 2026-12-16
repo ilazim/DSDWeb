@@ -15,8 +15,8 @@ Client apps never decode:
 1. **Host.** The full web app runs in desktop Chrome or Edge with an RTL-SDR or a network bridge. "Share this receiver" creates a server entry with a name, invite links and a **host identity key**. The key is generated in the browser, can't be exported, and stays in IndexedDB.
    - Later: a headless host (Phase 13).
 2. **Finding each other (signaling).** Host and client exchange connection offers through a replaceable signaling adapter (new package `@dsdweb/remote`):
-   - **Internet mode:** Supabase Realtime private channels, which only members can join. Needs accounts.
-   - **LAN mode:** no accounts and no internet. Pairing works by QR code or copy-paste, and a host can be found on the LAN when the platform supports it (the native app or the headless host).
+   - **Internet mode:** the owner signs in and issues a key, link or QR. Invited devices exchange connection details through a private Supabase mailbox, without signing in. Existing account members use private Realtime channels.
+   - **LAN mode:** no accounts and no internet. The [local HTTPS bridge](../bridge/README.md#one-step-lan-invites) exchanges connection details. A client starts the connection by scanning or pasting the owner's invite.
    - Signaling carries no radio data.
 3. **Connection.** WebRTC, with DTLS/SRTP encryption.
    - Public STUN finds routes through home routers.
@@ -37,6 +37,13 @@ Client apps never decode:
 | Spectrum | Downsampled spectrum, waterfall rows and constellation (e.g. 256 bins at 5–10 fps), optional | Unreliable data channel |
 | History | Event history and recordings from the host's local store, paged on request | Reliable data channel |
 | Control | Requests with an ID; the host replies with the result and writes an audit entry | Reliable data channel |
+
+**Host recordings.** Arm recording in Monitor or on an extra receiver in the host dashboard. Clients with
+`history.recordings` can load pages, play a call or download its WAV from the selected receiver. The host applies
+the role's talkgroup limits and mutes and requires `audio.decrypted` for protected audio (including captures
+made with a key profile loaded). Legacy WAVs, client-made recordings and captures with ambiguous slot attribution
+are local only. WAVs stay in the host browser's OPFS; the client pulls one bounded chunk at a time over WebRTC.
+Role or receiver changes clear the recording view and cancel transfers. Files already downloaded remain with the client.
 
 ## Permissions
 
@@ -75,7 +82,7 @@ Each role also has two settings:
 
 ## Accounts, membership and invites
 
-- **Internet mode** needs accounts for the owner and for each client. **LAN mode** needs neither accounts nor internet: the host keeps its LAN members (device keys and roles) in its own local store.
+- **Internet mode** needs an account for the owner. A client with a device invite does not need an account. **LAN mode** needs neither accounts nor internet: the host keeps its LAN members (device keys and roles) in its own local store.
 - New Postgres tables for internet mode, all protected by row-level security:
   - `remote_servers`: owner, name, host public key.
   - `remote_roles`.
@@ -134,7 +141,12 @@ and then from a host with a public IP address, which needs no relay.
 ## Extras
 
 - **Alerts:** per-user rules for emergency flags, talkgroups, radio IDs or text keywords, with sound and a system notification.
-- **Shared names:** clients see the host's talkgroup and radio names, read-only unless they have `control.lists`.
+- **Shared names:** clients see talkgroup names and the source radio name on the calls and events their role can view.
+  On the host, open **Share → Receivers → Radio names** after decoding a radio on an identified system. Select the
+  system and import or edit a dsd-neo source ID CSV (`id,name`, with optional ranges or digit patterns). Names are
+  display-only and scoped to the receiver and decoded system; rows without a known scope keep their decoded aliases.
+  The main receiver's lists are saved in this browser. Extra receivers and their lists last until the receiver is
+  removed or the tab closes.
 - **Bandwidth modes:** full, low (audio and events) or text only. Opus bitrate and spectrum rate adapt per client.
 - **Host dashboard:**
   - connected clients, with role, connection type (LAN, direct or relayed), bandwidth and latency;
@@ -182,7 +194,7 @@ preview site first: Phases 8, 9, 10 and 12. The Android app (Phase 11) starts on
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
-| 8. Host and protocol | Identity keys, signaling adapters (Supabase and LAN QR), WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client receives live data and audio from a real dongle; denied streams and commands are refused by the host |
+| 8. Host and protocol | Identity keys, one-invite signaling through Supabase or the LAN bridge, WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client uses a single key, receives live data and audio from a real dongle, and cannot access denied streams or commands |
 | 9. Membership and roles | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation | A removed member is cut off immediately; each built-in role sees exactly its permissions |
 | 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
 | 11. Android app (Capacitor) | Background audio, persistent activity notification (toggle), notification controls, alerts, reconnect, LAN QR pairing, signed APK packaging (sideload) | The app stays connected with the screen off for 30 minutes, and the notification follows the active call |

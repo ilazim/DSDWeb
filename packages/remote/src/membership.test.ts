@@ -8,7 +8,7 @@ import { buildDirectory, type DirectoryEntry } from './directory';
 import { openHostDb } from './host-db';
 import { HostService } from './host-service';
 import { generateIdentity, type Identity } from './identity';
-import { InviteStore } from './members';
+import { InviteStore, MembersStore } from './members';
 import { linkPair } from './testing';
 
 let counter = 0;
@@ -151,6 +151,50 @@ test('a role edited in the account applies to the open connection at the next re
   expect(closed).toHaveBeenCalled();
 });
 
+test('a guest expires on the first recheck at the deadline even when the account directory is unreachable', async () => {
+  const device = await generateIdentity();
+  const clock = { now: 5000 };
+  const guest: DirectoryEntry = { clientKey: device.publicKey, userId: ann, role: 'listener', expiresAt: 6000 };
+  let list: DirectoryEntry[] | Error = [guest];
+  const { service, hostId } = await rig(() => list, clock);
+  try {
+    const { closed } = await connectInternet(service, hostId, guest, device);
+    list = new Error('offline');
+    await service.recheck();
+    expect(closed).not.toHaveBeenCalled();
+
+    clock.now = 6000;
+    await service.recheck();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(await service.members.get(device.publicKey)).toBeUndefined();
+    expect(await service.audit.recent()).toContainEqual(expect.objectContaining({ type: 'guest_expired', reason: 'expired' }));
+  } finally { service.close(); }
+});
+
+test('an internet link uses the current role at authentication and cannot reconnect after revocation', async () => {
+  const device = await generateIdentity();
+  const previous: DirectoryEntry = { clientKey: device.publicKey, userId: ann, role: 'operator' };
+  let list: DirectoryEntry[] = [{ ...previous, role: 'listener' }];
+  const { service, hostId } = await rig(() => list, { now: 5000 });
+  try {
+    // The offer stored Operator, but the role was changed before the data channels opened.
+    const { connection } = await connectInternet(service, hostId, previous, device);
+    expect(service.clients()).toMatchObject([{ role: { name: 'Listener' } }]);
+    await expect(connection.request('rtl_set_freq', { value: 400_000_000 })).rejects.toMatchObject({ code: 'denied' });
+    await expect(connection.history('events')).rejects.toMatchObject({ code: 'denied' });
+    connection.close();
+
+    // The local member still exists; revocation in the directory wins before the next periodic recheck.
+    expect(await service.members.get(device.publicKey)).toBeDefined();
+    list = [];
+    const { host, client } = linkPair();
+    service.attach(host, device.publicKey);
+    await expect(new ClientConnection({ link: client, identity: device, pinnedHostKey: hostId.publicKey }).connect())
+      .rejects.toMatchObject({ code: 'closed' });
+    expect(service.clients()).toEqual([]);
+  } finally { service.close(); }
+});
+
 test('the LAN host also drops an expired guest and a member whose custom role was removed', async () => {
   const clock = { now: 5000 };
   const hostId = await generateIdentity();
@@ -189,6 +233,51 @@ test('the internet offer is answered only for the account whose channel it came 
   expect(await service.members.get(device.publicKey)).toBeUndefined();
 });
 
+test('invite grants are listed with their role, and a key that is also an account device is listed for nobody', async () => {
+  const [phone, tablet] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const rows = { serverId: server, members: [], devices: [], roles: [], grants: [
+    { id: 'g1', device_key: phone.publicKey, role_id: 'listener', expires_at: null },
+    { id: 'g2', device_key: tablet.publicKey, role_id: 'ghost', expires_at: null },
+    { id: 'g3', device_key: tablet.publicKey, role_id: 'monitor', expires_at: new Date(5).toISOString() },
+  ] };
+  expect(await buildDirectory(rows, 10)).toEqual([{ clientKey: phone.publicKey, userId: 'invite:g1', role: 'listener' }]);
+  expect(await buildDirectory({ ...rows, grants: [rows.grants[0]!, { ...rows.grants[0]!, id: 'g4' }] }, 10)).toEqual([]);
+  expect(await buildDirectory({ ...rows, grants: [{ ...rows.grants[0]!, expires_at: new Date(5).toISOString() }] }, 10)).toEqual([]);
+});
+
+test('an invite device is answered only for its own grant, is cut off when the grant is revoked, and stays out once banned', async () => {
+  const [device, hostId] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const clock = { now: 1000 };
+  const entry: DirectoryEntry = { clientKey: device.publicKey, userId: 'invite:g1', role: 'listener' };
+  let list: DirectoryEntry[] = [entry];
+  const service = new HostService({
+    identity: hostId, db: await openHostDb(`member-${counter++}`), command: vi.fn(async () => ({})), now: () => clock.now, recheckMs: 1000,
+    peer: { createPeer: () => { throw new Error('no peer'); } },
+  });
+  service.setEnabled(true);
+  let handler!: (offer: { type: 'offer'; sdp: string }, from?: { clientKey: string; name: string; userId?: string }) => Promise<unknown>;
+  service.serveSignaling({ offer: async () => { throw new Error('host only'); }, listen: (next) => { handler = next as typeof handler; return () => {}; } },
+    async () => list);
+  const offer = { type: 'offer' as const, sdp: 'v=0\r\na=fingerprint:sha-256 ' + Array(32).fill('AA').join(':') + '\r\n' };
+  // The mailbox names another grant, or an account channel, for the same key: the host does not answer.
+  await expect(handler(offer, { clientKey: device.publicKey, name: 'x', userId: 'invite:g2' })).rejects.toThrow(/not a member/);
+  await expect(handler(offer, { clientKey: device.publicKey, name: 'x', userId: ann })).rejects.toThrow(/not a member/);
+
+  const joined = await connectInternet(service, hostId, entry, device);
+  await service.recheck();
+  expect(joined.closed).not.toHaveBeenCalled();
+  list = [];
+  service.directoryChanged();
+  await tick(30);
+  expect(joined.closed).toHaveBeenCalled();
+  expect(await service.members.get(device.publicKey)).toBeUndefined();
+
+  list = [entry];
+  await service.members.put({ clientKey: device.publicKey, name: 'Phone', role: 'listener', source: 'internet', userId: entry.userId });
+  await service.ban(device.publicKey);
+  await expect(handler(offer, { clientKey: device.publicKey, name: 'x', userId: 'invite:g1' })).rejects.toThrow(/banned/);
+});
+
 test('invites: use limit, expiry, one device counting once, list and revoke', async () => {
   let clock = 1000;
   const invites = new InviteStore(await openHostDb(`inv-${counter++}`), () => clock);
@@ -209,6 +298,24 @@ test('invites: use limit, expiry, one device counting once, list and revoke', as
   await invites.add({ id: 'gone', role: 'listener', label: 'x', expires: 9000 });
   expect(await invites.remove('gone')).toBe(true);
   expect(await invites.consume('gone', 'K1')).toBeUndefined();
+});
+
+test('a LAN invite admits one device atomically and a spent key cannot undo removal', async () => {
+  const db = await openHostDb(`admit-${counter++}`);
+  const [phone, tablet] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const invites = new InviteStore(db, () => 1000);
+  const members = new MembersStore(db, () => 1000);
+  await invites.add({ id: 'one', role: 'listener', label: 'Desk', expires: 5000, guestSeconds: 60 });
+  const result = await Promise.allSettled([members.admitLan(phone.publicKey, 'Phone', 'one'), members.admitLan(tablet.publicKey, 'Tablet', 'one')]);
+  expect(result.map((entry) => entry.status).sort()).toEqual(['fulfilled', 'rejected']);
+  const [admitted] = await members.list();
+  expect(admitted).toMatchObject({ role: 'listener', expiresAt: 61_000 });
+  await members.setRole(admitted.clientKey, 'monitor');
+  await expect(members.admitLan(admitted.clientKey, 'Renamed', 'one')).resolves.toMatchObject({ member: { role: 'monitor' }, changed: false });
+  await members.remove(admitted.clientKey);
+  await expect(members.admitLan(admitted.clientKey, 'Removed', 'one')).rejects.toThrow(/already used/);
+  await expect(members.admitLan(admitted.clientKey, 'Removed')).rejects.toThrow(/not a member/);
+  expect(await members.list()).toEqual([]);
 });
 
 test('audit: filter by type or member, export as JSON and CSV with spreadsheet formulas defused, and the cap holds', async () => {

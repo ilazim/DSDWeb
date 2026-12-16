@@ -5,20 +5,20 @@ import { Head, Row } from './ui';
 
 type Files = Awaited<ReturnType<typeof listRecordings>>;
 
-const supported = () => typeof globalThis.navigator?.storage?.getDirectory === 'function' && Boolean(navigator.locks);
+export const canStoreRecordings = () => typeof globalThis.navigator?.storage?.getDirectory === 'function' && Boolean(navigator.locks);
 
-/** Saved recordings from browser storage; reloads whenever `revision` changes. */
-export function useRecordingFiles(revision: number) {
+/** Reload on capture changes or when opening the recordings tab (another receiver may have saved a call). */
+export function useRecordingFiles(revision: number, viewing = false) {
   const [files, setFiles] = useState<Files>([]);
   const [error, setError] = useState('');
-  const available = supported();
+  const available = canStoreRecordings();
   useEffect(() => {
     if (!available) return;
     let canceled = false;
     void listRecordings().then((next) => { if (!canceled) setFiles(next); })
       .catch((failure) => { if (!canceled) setError(String(failure)); });
     return () => { canceled = true; };
-  }, [revision, available]);
+  }, [revision, available, viewing]);
   return { files, setFiles, error, setError, available };
 }
 

@@ -6,6 +6,8 @@ import { MicrophoneControls, RadioControls } from './live-source-controls';
 import { Head, Row } from './ui';
 import { loadRadioSettings, radioSettingsEvent, saveRadioSettings } from './radio-settings';
 import { BridgeSourceFields } from './bridge-source-fields';
+import { supportsReceiverLanes, type SpanDecodeOptions } from './receiver-lanes';
+import type { RemoteSource } from './replay';
 
 const sources = [
   { id: 'wav', label: 'WAV file', files: [{ label: 'WAV file', short: 'File', accept: '.wav,audio/wav' }] },
@@ -53,13 +55,21 @@ export interface SourceInfo {
   input: string; device?: string; frequencyHz?: number; sampleRate?: number; gainDb?: number | null; ppm?: number; autoPpm?: boolean; sampleRateKnown: boolean;
 }
 
-export function SourcePanel({ busy, stopping, running = false, live, onStart, onStop, onInfo }: {
-  busy: boolean; stopping: boolean; running?: boolean; live?: LiveInput;
-  onStart(read: ReadInput, mode: VoiceMode, connect?: () => Promise<LiveInput>): void; onStop(): void;
+export function SourcePanel({ busy, stopping, running = false, recovering = false, live, onStart, onStop, onInfo, receiver, decode }: {
+  busy: boolean; stopping: boolean; running?: boolean; recovering?: boolean; live?: LiveInput;
+  onStart(read: ReadInput, mode: VoiceMode, connect?: () => Promise<LiveInput>, span?: SpanDecodeOptions): void; onStop(): void;
   onInfo?(info: SourceInfo): void;
+  receiver?: string;
+  decode?: { mode: VoiceMode; setMode(mode: VoiceMode): void; setRemoteSource(source: RemoteSource | undefined): void };
 }) {
+  const titleId = receiver ? `source-title-${receiver}` : 'source-title';
   const [source, setSource] = useState<SourceId>('wav');
-  const [mode, setMode] = useState<VoiceMode>('auto');
+  const [modulation, setModulation] = useState<'c4fm' | 'cqpsk'>('c4fm');
+  const [spanMode, setSpanMode] = useState(false);
+  const [localMode, setLocalMode] = useState<VoiceMode>('auto');
+  const mode = decode?.mode ?? localMode;
+  const setMode = decode?.setMode ?? setLocalMode;
+  const [armed, setArmed] = useState(false);
   const [files, setFiles] = useState<Record<string, File>>({});
   const [capabilities] = useState(detectInputCapabilities);
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
@@ -69,10 +79,11 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const [radioId, setRadioId] = useState<string>();
   const [settings, setSettings] = useState(loadRadioSettings);
   useEffect(() => {
+    if (receiver) return;
     const refresh = () => setSettings(loadRadioSettings());
     window.addEventListener(radioSettingsEvent, refresh);
     return () => window.removeEventListener(radioSettingsEvent, refresh);
-  }, []);
+  }, [receiver]);
   const [bridgeUrl, setBridgeUrl] = useState(defaultBridgeUrl);
   const [bridgeToken, setBridgeToken] = useState('');
   const [bridgeFrequency, setBridgeFrequency] = useState(() => String(settings.frequencyHz / 1e6));
@@ -80,6 +91,8 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const iqCapable = source === 'iq' || source === 'rtl-sdr' || source === 'bridge';
   const mic = live?.kind === 'microphone' ? live : undefined;
   const radio = live?.kind === 'rtl-sdr' ? live : undefined;
+  const canUseSpan = !receiver && source === 'rtl-sdr' && supportsReceiverLanes(mode);
+  const simultaneous = canUseSpan && spanMode;
   const micAvailable = capabilities.getUserMedia && capabilities.crossOriginIsolated;
   const radioAvailable = capabilities.webUsb && capabilities.crossOriginIsolated;
   const activeSource = sources.find((option) => option.id === source && 'files' in option);
@@ -116,6 +129,7 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const selectedRadio = radios.find((device, i) => (device.serialNumber ?? `device-${i}`) === radioId);
   const selectedMic = microphones.some((device) => device.deviceId === micId) ? micId : '';
   const radioDevice = radio?.device as Partial<USBDevice> | undefined;
+  const canArm = ready && (source === 'wav' || source === 'iq' || (source === 'rtl-sdr' && !!selectedRadio?.serialNumber));
   const deviceName = radioDevice ? [radioDevice.productName || 'RTL-SDR', radioDevice.serialNumber].filter(Boolean).join(' ') : undefined;
   const tuneHz = source === 'rtl-sdr' ? settings.frequencyHz
     : source === 'bridge' && Number(bridgeFrequency) > 0 ? Math.round(Number(bridgeFrequency) * 1e6) : undefined;
@@ -131,7 +145,10 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   async function connect(): Promise<LiveInput> {
     if (source === 'bridge') return BridgeInput.connect(bridgeToken, { url: bridgeUrl.trim(),
       settings: { ...settings, frequencyHz: Math.round(Number(bridgeFrequency) * 1e6) } });
-    if (source === 'rtl-sdr') return selectedRadio ? new RtlSdrInput(selectedRadio, settings) : RtlSdrInput.connect(settings);
+    if (source === 'rtl-sdr') {
+      const configured = simultaneous ? { ...settings, inband: true, autoPpm: false } : settings;
+      return selectedRadio ? new RtlSdrInput(selectedRadio, configured) : RtlSdrInput.connect(configured);
+    }
     const microphone = await openMicrophone(selectedMic || undefined);
     microphone.inverted = inverted;
     return microphone;
@@ -147,9 +164,30 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
     return { kind: 'iq', data: new Uint8Array(data), sidecar };
   }
 
+  function disarm() {
+    if (!armed) return;
+    decode?.setRemoteSource(undefined);
+    setArmed(false);
+  }
+
+  function arm() {
+    if (!decode || !canArm) return;
+    if (source === 'wav' || source === 'iq') {
+      decode.setRemoteSource({ kind: source, read: readInput });
+    } else if (source === 'rtl-sdr' && selectedRadio?.serialNumber) {
+      const serial = selectedRadio.serialNumber;
+      decode.setRemoteSource({ kind: source, read: readInput, async connect() {
+        const devices = (await RtlSdrInput.getDevices()).filter((item) => item.serialNumber === serial);
+        if (devices.length !== 1) throw new Error('The authorized RTL-SDR is unavailable or ambiguous.');
+        return new RtlSdrInput(devices[0], settings);
+      } });
+    } else return;
+    setArmed(true);
+  }
+
   return (
-    <section aria-labelledby="source-title">
-      <Head title="Source" id="source-title" />
+    <section aria-labelledby={titleId}>
+      <Head title="Source" id={titleId} />
       {(capabilities.browser === 'other' || !capabilities.webUsb || !capabilities.crossOriginIsolated) && (
         <div className="alert"><ul aria-label="Input capabilities">
           {capabilities.browser === 'other' && <li>Unsupported browser. Use Chrome or Edge for live input.</li>}
@@ -157,16 +195,18 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
           {!capabilities.crossOriginIsolated && <li>Cross-origin isolation is required to decode.</li>}
         </ul></div>
       )}
-      <form id="source-form" onSubmit={(event) => {
+      <form id={receiver ? `source-form-${receiver}` : 'source-form'} onSubmit={(event) => {
         event.preventDefault();
         if (ready && !busy) {
-          if (isLive) onStart(readInput, mode, connect);
+          if (isLive) onStart(readInput, mode, connect, simultaneous
+            ? { modulation: mode === 'p25-phase2' ? 'cqpsk' : mode === 'p25-phase1' ? modulation : undefined } : undefined);
           else onStart(readInput, mode);
         }
       }}>
         <Row label="Input">
           <select aria-label="Input source" value={source} disabled={busy} onChange={(event) => {
             const next = event.target.value as SourceId;
+            disarm();
             setSource(next);
             if ((next === 'wav' || next === 'microphone') && mode === 'tetra') setMode('auto');
           }}>
@@ -175,7 +215,7 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
         </Row>
         {fields.map((field) => <FileField key={field.label} label={field.label} short={field.short}
           accept={'accept' in field ? field.accept : undefined} disabled={busy} file={files[field.label]}
-          onChange={(file) => setFiles((previous) => ({ ...previous, [field.label]: file }))} />)}
+          onChange={(file) => { disarm(); setFiles((previous) => ({ ...previous, [field.label]: file })); }} />)}
         {source === 'microphone' && <>
           <Row label="Device">
             <select aria-label="Microphone device" value={selectedMic} onChange={(event) => setMicId(event.target.value)} disabled={busy || !micAvailable}>
@@ -191,16 +231,18 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
         </>}
         {source === 'rtl-sdr' && <>
           <Row label="Device">
-            <select aria-label="RTL-SDR device" value={selectedRadio ? radioId : ''} onChange={(event) => setRadioId(event.target.value)} disabled={busy || !radioAvailable}>
+            <select aria-label="RTL-SDR device" value={selectedRadio ? radioId : ''} onChange={(event) => { disarm(); setRadioId(event.target.value); }} disabled={busy || !radioAvailable}>
               <option value="">Request a device…</option>
               {radios.map((device, i) => <option key={`${device.serialNumber}:${i}`} value={device.serialNumber ?? `device-${i}`}>
                 {device.productName || 'RTL-SDR'}{device.serialNumber ? ` · ${device.serialNumber}` : ` ${i + 1}`}
               </option>)}
             </select>
           </Row>
-          <RadioControls settings={settings} input={radio} busy={busy} running={running} onChange={(next) => {
-            setSettings(next);
-            saveRadioSettings(next);
+          <RadioControls settings={settings} input={radio} busy={busy} running={running} fixedCapture={simultaneous} onChange={(next) => {
+            disarm();
+            const saved = simultaneous ? { ...next, inband: settings.inband, autoPpm: settings.autoPpm } : next;
+            setSettings(saved);
+            if (!receiver) saveRadioSettings(saved);
           }} />
         </>}
         {source === 'bridge' && <BridgeSourceFields url={bridgeUrl} token={bridgeToken} setUrl={setBridgeUrl}
@@ -211,8 +253,18 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
           <button className="btn" type="button" data-stop disabled={!busy || stopping} onClick={onStop}>Stop</button>
         </div>
         <Head title="Decode" />
+        {decode && <>
+          <Row label="Remote start"><span className="check">
+            <input type="checkbox" aria-label="Allow remote start and mode changes" checked={armed} disabled={!armed && (!canArm || busy)}
+              onChange={(event) => { if (event.target.checked) arm(); else disarm(); }} />{armed ? 'Allowed' : 'Off'}
+          </span></Row>
+          {!canArm && !armed && <p className="note">Remote start needs host-selected replay files or an already authorized RTL-SDR with a serial number.</p>}
+        </>}
         <Row label="Mode">
-          <select aria-label="Decode mode" value={mode} disabled={busy} onChange={(event) => setMode(event.target.value as VoiceMode)}>
+          <select aria-label="Decode mode" value={mode} disabled={busy && !recovering} onChange={(event) => {
+            if (recovering) onStop();
+            setMode(event.target.value as VoiceMode);
+          }}>
             {Object.entries(voiceModes).map(([id, preset]) => (
               <option key={id} value={id} disabled={'requiresIq' in preset && !iqCapable}>
                 {preset.label}{'requiresIq' in preset && !iqCapable ? ' (I/Q only)' : ''}
@@ -220,6 +272,17 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
             ))}
           </select>
         </Row>
+        {canUseSpan && <Row label="Simultaneous trunking">
+          <input type="checkbox" aria-label="Simultaneous trunking" checked={spanMode} disabled={busy}
+            onChange={event => setSpanMode(event.target.checked)} />
+        </Row>}
+        {simultaneous && <p className="note">Tune to the control channel before connecting. This mode keeps the tuner fixed and uses manual PPM correction.</p>}
+        {simultaneous && mode === 'p25-phase1' && <Row label="P25 modulation">
+          <select aria-label="P25 modulation" value={modulation} disabled={busy}
+            onChange={event => setModulation(event.target.value === 'cqpsk' ? 'cqpsk' : 'c4fm')}>
+            <option value="c4fm">C4FM</option><option value="cqpsk">CQPSK / simulcast</option>
+          </select>
+        </Row>}
       </form>
     </section>
   );

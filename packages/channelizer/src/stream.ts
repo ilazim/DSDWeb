@@ -27,12 +27,13 @@ export interface Kernel {
   load(data: Uint8Array): void;
   forward(): void;
   extract(carrier: CarrierPlan, blockPos: number): Float32Array;
+  spectrum?(bins: Float32Array): void;
   close(): void;
 }
 
 export type KernelFactory = (g: Geometry) => Kernel;
 type Sink = (block: OutputBlock) => void;
-interface Carrier { sink: Sink; plan?: CarrierPlan; gap: boolean; generation: number }
+interface Carrier { freqHz: number; sink: Sink; plan?: CarrierPlan; gap: boolean; generation: number }
 
 export class Channelizer {
   #source?: Source;
@@ -46,7 +47,7 @@ export class Channelizer {
   #blockPos = 0;
   #nextPos?: number;
   #spectrum = false;
-  #carriers = new Map<number, Carrier>();
+  #carriers = new Map<number | string, Carrier>();
   #closed = false;
   readonly #createKernel: KernelFactory;
 
@@ -74,24 +75,30 @@ export class Channelizer {
       this.#output = new Float32Array(2 * (Math.ceil(g.hop * outputRate / g.rateHz) + 1));
     }
     this.#source = { ...source };
-    for (const [freqHz, carrier] of this.#carriers) {
-      const offset = freqHz - source.centerHz;
+    for (const carrier of this.#carriers.values()) {
+      const offset = carrier.freqHz - source.centerHz;
       carrier.plan = Math.abs(offset) + 12_500 <= source.rateHz / 2 ? carrierPlan(g, offset) : undefined;
     }
     this.#reset();
   }
 
-  addCarrier(freqHz: number, sink: Sink, generation = 0) {
+  addCarrier(freqHz: number, sink: Sink, generation = 0, key: number | string = freqHz) {
     if (this.#closed) throw new Error('Channelizer closed');
     if (!Number.isFinite(freqHz) || !Number.isSafeInteger(generation) || generation < 0) throw new RangeError('Invalid carrier');
-    if (this.#carriers.has(freqHz)) throw new Error('Carrier already assigned');
+    if (this.#carriers.has(key)) throw new Error('Carrier already assigned');
     const plan = this.#source && carrierPlan(this.#geometry!, freqHz - this.#source.centerHz);
-    const carrier = { plan, sink, gap: true, generation };
-    this.#carriers.set(freqHz, carrier);
+    const carrier = { freqHz, plan, sink, gap: true, generation };
+    this.#carriers.set(key, carrier);
     if (this.#spectrum) this.#emit(carrier);
   }
 
-  removeCarrier(freqHz: number) { this.#carriers.delete(freqHz); }
+  removeCarrier(key: number | string) { this.#carriers.delete(key); }
+
+  readSpectrum(bins: Float32Array) {
+    if (!this.#spectrum || !this.#kernel?.spectrum) return false;
+    this.#kernel.spectrum(bins);
+    return true;
+  }
 
   push({ data, samplePos, gap }: InputBlock) {
     if (!this.#kernel || !this.#geometry) throw new Error('Set the channelizer source before pushing data');

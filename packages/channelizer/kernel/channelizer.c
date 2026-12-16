@@ -15,7 +15,7 @@
 #endif
 #include <wasm_simd128.h>
 
-#define CH_ABI 1
+#define CH_ABI 2
 #define MAX_STAGES 24
 #define GUARD 16
 #define TWO_PI 6.283185307179586
@@ -255,6 +255,7 @@ uint8_t* ch_plan_input_cu8(void* handle) { return ((plan_t*)handle)->cu8; }
 
 float* ch_plan_mask(void* handle) { return ((plan_t*)handle)->mask; }
 float* ch_plan_output(void* handle) { return ((plan_t*)handle)->out; }
+float* ch_plan_spectrum(void* handle) { return ((plan_t*)handle)->spec; }
 
 static void shift_history(plan_t* p, int count) {
   if (count < p->n) memmove(p->x, p->x + 2 * (size_t)count, (size_t)(p->n - count) * 2 * sizeof(float));

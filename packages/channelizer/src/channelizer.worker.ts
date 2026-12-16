@@ -4,17 +4,21 @@ import { createRing, ringReader, ringWriter } from '#ring';
 import type { Channelizer, Source } from '#stream';
 import { createWasmChannelizer } from '#wasm';
 import type { Request, Response } from '#worker-messages';
+import { decoderSink } from '#decoder-sink';
 
 const worker = self as unknown as {
-  postMessage(message: Response): void;
+  postMessage(message: Response, transfer?: Transferable[]): void;
   onmessage(event: MessageEvent<Request>): void;
 };
 const lanes = new Map<number, ReturnType<typeof ringWriter<'cf32'>>>();
 let channelizer: Channelizer | undefined;
 let source: Source | undefined;
+let spectrumEnabled = false;
+let nextSpectrum = 0;
 
 function setSource(next: Source) {
   channelizer!.setSource(next);
+  if (next.epoch !== source?.epoch) worker.postMessage({ type: 'source', source: next });
   source = next;
 }
 
@@ -37,6 +41,13 @@ async function pump(reader: ReturnType<typeof ringReader<'cu8'>>) {
         }
         channelizer!.push({ data, samplePos: info.samplePos, gap: info.gap });
       })) read++;
+      if (read && spectrumEnabled && source && performance.now() >= nextSpectrum) {
+        const bins = new Float32Array(1024);
+        if (channelizer!.readSpectrum(bins)) {
+          worker.postMessage({ type: 'spectrum', bins, source }, [bins.buffer]);
+          nextSpectrum = performance.now() + 50;
+        }
+      }
       if (read === 8) {
         // Yield to carrier updates even if the USB writer keeps the input queue full.
         await new Promise(resolve => setTimeout(resolve, 0));
@@ -70,6 +81,9 @@ worker.onmessage = async ({ data }) => {
       case 'setSource':
         setSource(data.source);
         break;
+      case 'setSpectrum':
+        spectrumEnabled = data.enabled;
+        break;
       case 'addCarrier': {
         const ring = createRing('cf32', 32, 1_024);
         const lane = ringWriter(ring);
@@ -84,6 +98,13 @@ worker.onmessage = async ({ data }) => {
         channelizer.removeCarrier(data.freqHz);
         lanes.get(data.freqHz)?.close();
         lanes.delete(data.freqHz);
+        break;
+      case 'connectDecoder':
+        if (source?.epoch !== data.epoch) throw new Error('Stale decoder capture epoch');
+        channelizer.addCarrier(data.freqHz, decoderSink(data.ring, data.epoch, data.generation), data.generation, data.lane);
+        break;
+      case 'disconnectDecoder':
+        channelizer.removeCarrier(data.lane);
         break;
     }
     worker.postMessage({ id: data.id });

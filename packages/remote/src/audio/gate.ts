@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { hasPermission, maxDelaySeconds, talkgroupLimit, type Role } from '../permissions';
+import { hasPermission, maxDelaySeconds, type Role } from '../permissions';
+import type { ReceiveSelection } from '../protocol';
+import { callKind, callPolicy, validTalkgroup } from '../call-policy';
+import type { CallIdentity } from '../call-policy';
 
-export interface CallInfo {
+export interface CallInfo extends CallIdentity {
   slot: number;
-  tg_id: number;
-  enc: boolean;
+  callId?: string;
   tg_text?: string;
   protocol_label?: string;
 }
@@ -20,27 +22,39 @@ export class CallTracker {
   /** How long a slot that just ended still labels trailing audio. */
   constructor(readonly holdMs = 800) {}
 
-  update(frame: unknown, now: number) {
+  update(frame: unknown, now: number): string[] {
     const slots = (frame as { slots?: unknown } | null)?.slots;
-    if (!Array.isArray(slots)) return;
+    if (!Array.isArray(slots)) return [];
+    const seen = new Set<number>();
+    const revoked: string[] = [];
     for (const raw of slots) {
       if (typeof raw !== 'object' || raw === null) continue;
-      const { slot, tg_id: tg, state, enc, tg_text: text, protocol_label: label } = raw as Record<string, unknown>;
+      const { slot, tg_id: tg, state, enc, kind, call_epoch: epoch, tg_text: text, protocol_label: label } = raw as Record<string, unknown>;
       if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 0 || slot > 7) continue;
+      seen.add(slot);
       const entry = this.#slots.get(slot);
-      if (state === 2 && typeof tg === 'number' && Number.isInteger(tg) && tg >= 0) {
-        const info: CallInfo = { slot, tg_id: tg, enc: Boolean(enc) };
+      if (state === 2 && validTalkgroup(tg)) {
+        const info: CallInfo = { slot, tg_id: tg, enc: typeof enc === 'boolean' ? enc : null, kind: callKind(kind) };
+        if (typeof epoch === 'string') info.callId = `legacy:${slot}:${epoch}`;
+        if (entry?.info.callId && info.callId === entry.info.callId && (info.enc !== entry.info.enc
+          || info.tg_id !== entry.info.tg_id || info.kind !== entry.info.kind)) revoked.push(info.callId);
         if (typeof text === 'string') info.tg_text = text.slice(0, 64);
         if (typeof label === 'string') info.protocol_label = label.slice(0, 32);
         this.#slots.set(slot, { info, active: true, endedAt: 0 });
+      } else if (state === 2) {
+        this.#slots.set(slot, { info: { slot, tg_id: -1, enc: null, kind: 'other' }, active: true, endedAt: 0 });
       } else if (entry?.active) {
         entry.active = false;
         entry.endedAt = now;
       }
     }
+    for (const [slot, entry] of this.#slots) {
+      if (!seen.has(slot) && entry.active) { entry.active = false; entry.endedAt = now; }
+    }
+    return revoked;
   }
 
-  /** Active calls; when none is active, the ones that ended within the hold time. Empty means the audio is unattributed. */
+  /** Possible contributors to an untagged block, including recently ended sibling slots. */
   current(now: number): CallInfo[] {
     const active: CallInfo[] = [];
     const held: CallInfo[] = [];
@@ -48,7 +62,8 @@ export class CallTracker {
       if (entry.active) active.push(entry.info);
       else if (now - entry.endedAt <= this.holdMs) held.push(entry.info);
     }
-    return active.length ? active : held;
+    // Legacy PCM cannot distinguish current voices from a sibling slot's trailing samples.
+    return [...active, ...held];
   }
 
   clear() { this.#slots.clear(); }
@@ -63,17 +78,11 @@ const closed: Gate = { pass: false, calls: [] };
  * encrypted without `audio.decrypted` all give silence. Stereo (DMR) output can repeat one slot on both channels, so
  * slots cannot be separated: one disallowed call silences the whole block.
  */
-export function compileGate(role: Role | undefined): (calls: readonly CallInfo[]) => Gate {
+export function compileGate(role: Role | undefined, selection?: ReceiveSelection): (calls: readonly CallInfo[]) => Gate {
   if (!role || !hasPermission(role, 'audio.listen')) return () => closed;
-  const limit = talkgroupLimit(role);
-  const muted = new Set(role.mutedTalkgroups ?? []);
-  const decrypted = hasPermission(role, 'audio.decrypted');
+  const permits = callPolicy(role, selection, true);
   return (calls) => {
-    if (!calls.length) return closed;
-    for (const call of calls) {
-      if (limit && !limit.has(call.tg_id)) return closed;
-      if (muted.has(call.tg_id) || (call.enc && !decrypted)) return closed;
-    }
+    if (!calls.length || !calls.every(permits)) return closed;
     return { pass: true, calls };
   };
 }
@@ -83,7 +92,7 @@ export const clampDelayMs = (seconds: number | undefined): number => {
   return Math.round(Math.min(Math.max(seconds, 0), maxDelaySeconds) * 1000);
 };
 
-interface Entry<T> { at: number; durationMs: number; value: T }
+interface Entry<T> { at: number; durationMs: number; value: T; weight: number }
 
 /**
  * Holds items for the listener delay. Memory is bounded three ways: the delay is clamped to the maximum,
@@ -93,12 +102,13 @@ export class DelayLine<T> {
   #items: Entry<T>[] = [];
   #head = 0;
   #queuedMs = 0;
+  #queuedWeight = 0;
   #delayMs = 0;
   /** Dropped because the line was full, and dropped because they were released too late to be useful. */
   overflowed = 0;
   skipped = 0;
 
-  constructor(delayMs = 0, readonly options: { slackMs?: number; maxItems?: number; maxLateMs?: number } = {}) {
+  constructor(delayMs = 0, readonly options: { slackMs?: number; maxItems?: number; maxLateMs?: number; maxWeight?: number } = {}) {
     this.setDelay(delayMs);
   }
 
@@ -111,11 +121,16 @@ export class DelayLine<T> {
     this.#delayMs = Math.min(Math.max(Number.isFinite(ms) ? Math.round(ms) : 0, 0), maxDelaySeconds * 1000);
   }
 
-  push(value: T, now: number, durationMs: number) {
-    this.#items.push({ at: now, durationMs, value });
+  push(value: T, now: number, durationMs: number, weight = 1) {
+    this.#items.push({ at: now, durationMs, value, weight });
     this.#queuedMs += durationMs;
+    this.#queuedWeight += weight;
     const maxItems = this.options.maxItems ?? 20_000;
-    while (this.size > 1 && (this.#queuedMs > this.capacityMs || this.size > maxItems)) { this.#drop(); this.overflowed++; }
+    const maxWeight = this.options.maxWeight ?? Infinity;
+    while ((this.size > 1 && (this.#queuedMs > this.capacityMs || this.size > maxItems)) || this.#queuedWeight > maxWeight) {
+      this.#drop();
+      this.overflowed++;
+    }
   }
 
   /** Items whose delay has passed, oldest first. Items more than `maxLateMs` overdue (the delay was shortened) are skipped. */
@@ -134,12 +149,29 @@ export class DelayLine<T> {
     return out;
   }
 
-  clear() { this.#items = []; this.#head = 0; this.#queuedMs = 0; }
+  clear() { this.#items = []; this.#head = 0; this.#queuedMs = 0; this.#queuedWeight = 0; }
+
+  /** Permanently drops queued values that are no longer allowed, retaining arrival times and order. */
+  discard(matches: (value: T) => boolean, weightOf?: (value: T) => number): number {
+    const before = this.size;
+    const kept = this.#items.slice(this.#head).filter((entry) => !matches(entry.value));
+    this.#items = kept;
+    this.#head = 0;
+    this.#queuedMs = 0;
+    this.#queuedWeight = 0;
+    for (const entry of kept) {
+      if (weightOf) entry.weight = weightOf(entry.value);
+      this.#queuedMs += entry.durationMs;
+      this.#queuedWeight += entry.weight;
+    }
+    return before - kept.length;
+  }
 
   #drop() {
     const entry = this.#items[this.#head]!;
     this.#items[this.#head++] = undefined as never;
     this.#queuedMs -= entry.durationMs;
+    this.#queuedWeight -= entry.weight;
     if (this.#head >= this.#items.length) { this.#items = []; this.#head = 0; this.#queuedMs = 0; }
   }
 }

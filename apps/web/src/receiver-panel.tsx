@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiCommand, CallSlot, SystemIdentity } from '@dsdweb/shared';
+import { defaultReceiverId } from '@dsdweb/remote';
 import { useState } from 'react';
 import { usePolicy } from './follow-policy';
 import { loadSelectedProfile } from './keys-store';
+import { useRadioNames } from './radio-names';
 import { useReceiver } from './receiver-store';
 import { syncLabel } from './sync-label';
 import { Head } from './ui';
@@ -27,13 +29,14 @@ function CallRow({ call, decoding, command }: { call: CallSlot; decoding: boolea
     finally { setPending(false); }
   }
   const target = call.tg_id ? `${call.kind === 3 ? 'ID' : 'TG'} ${call.tg_id}` : call.tg_text || '—';
+  const name = useRadioNames((state) => call.radio_scope && state.receivers.get(defaultReceiverId)?.get(call.radio_scope)?.lookup(call.src_id));
   return (
     <tr data-live={active} aria-label={`Slot ${call.slot + 1} call`}>
       <td className={active ? 'ok' : 'muted'}>{String(call.slot + 1).padStart(2, '0')}</td>
       <td>{call.protocol_label || '—'}</td>
       <td>{target}</td>
       <td>{call.src_id || call.src_text || '—'}</td>
-      <td className="wrap">{call.src_label || '—'}</td>
+      <td className="wrap">{name || call.src_label || '—'}</td>
       <td><span className="flex flex-wrap gap-x-2">
         <span className={call.enc ? 'warn' : 'muted'}>{call.enc === undefined ? 'Encryption unknown' : call.enc ? 'Encrypted' : 'Clear voice'}</span>
         {call.enc && active && <span className="tag" data-warn="true">{muted ? 'Muted (no key)' : 'ENC'}</span>}
@@ -62,7 +65,7 @@ export function ReceiverPanel({ command }: { command?: ApiCommand }) {
       <Head title="Calls" id="receiver-title">{calls.length ? `${live} / ${calls.length}` : ''}</Head>
       {calls.length ? <table className="grid">
         <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>Voice</th><th>State</th></tr></thead>
-        <tbody>{calls.map((call) => <CallRow key={`${call.slot}:${call.tg_id}`} call={call} decoding={decoding}
+        <tbody>{calls.map((call) => <CallRow key={call.callId ?? `${call.slot}:${call.tg_id}`} call={call} decoding={decoding}
           command={trunking ? command : undefined} />)}</tbody>
       </table> : <p className="empty-row">{decoding ? 'Listening for digital voice…' : 'No calls decoded yet.'}</p>}
     </section>

@@ -47,3 +47,26 @@ the rtl_tcp and receive-only rigctl commands that the decoder uses.
 Run `go test ./...` from `bridge/`. To include the bridge browser tests in `pnpm test:e2e`,
 set `DSDWEB_BRIDGE_BIN` to the path of a built executable. Those tests use fake TCP receivers;
 the Go suite also covers UDP. CI builds the Windows x64, Linux x64 and macOS arm64 binaries.
+
+## One-step LAN invites
+
+The bridge can exchange WebRTC connection details for an offline LAN. This is a separate
+mode from relaying samples. Run it on a machine on the same LAN as the receiver and client:
+
+```sh
+dsdweb-bridge -lan-listen 192.168.1.10:8766 -lan-cert cert.pem -lan-key key.pem \
+  -origin https://your-app.example
+```
+
+The HTTPS address entered in DSDWeb must match the certificate and be trusted by both
+browsers. Configure the local firewall to allow that port on the LAN only. For a network
+with no internet access, point `-lan-app` at the built `apps/web/dist` and set `-origin` to
+the bridge's own HTTPS origin, e.g. `https://receiver.example:8766`; both browsers then
+open that local address. A private DNS name and a certificate issued by a CA already
+trusted by both devices work without internet access.
+
+On the receiver, turn on sharing, select **LAN without internet**, and enter the HTTPS
+address and the bridge's host token. Create an invite when the bridge is ready. The client
+scans the invite QR or pastes the invite key; the connection starts automatically. Keep
+the receiver tab and bridge running. The bridge carries the signed connection requests
+and answers; radio data still passes directly between the browsers.

@@ -4,9 +4,9 @@ import type { AccountAdapter } from './account';
 import { parseSyncRow, syncOwnerSchema, type SyncRow, type SyncTable } from '@dsdweb/shared';
 import type { SyncRemote } from './store';
 
-export function createSyncClient(env: { VITE_SUPABASE_URL?: string; VITE_SUPABASE_ANON_KEY?: string }) {
+export function createSyncClient(env: { VITE_SUPABASE_URL?: string; VITE_SUPABASE_ANON_KEY?: string }, options?: Parameters<typeof createClient>[2]) {
   const { VITE_SUPABASE_URL: url, VITE_SUPABASE_ANON_KEY: key } = env;
-  return url && key ? createClient(url, key) : undefined;
+  return url && key ? createClient(url, key, options) : undefined;
 }
 
 /** Turn a refused or rate-limited sign-in mail request into a message the user can act on. */

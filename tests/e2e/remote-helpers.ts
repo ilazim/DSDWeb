@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { expect, type Browser, type Page } from '@playwright/test';
+import { expect, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
 import { join, resolve } from 'node:path';
 
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
 
-export async function openApp(browser: Browser, url: string, remoteDebug = false, lockIdleMs?: number) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+export async function openApp(browser: Browser, url: string, remoteDebug = false, lockIdleMs?: number, options?: BrowserContextOptions) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options });
   await context.addInitScript(({ debug, idle }) => {
     localStorage.setItem('dsdweb.theme', 'dark');
     if (debug) localStorage.setItem('dsdweb.remote.debug', '1');
@@ -53,20 +53,82 @@ export async function expectConnected(client: Page, host?: Page) {
   }
 }
 
-export async function replay(page: Page, fixture: string) {
+export async function replay(page: Page, fixture: string, mode = 'p25-phase1') {
   await page.getByRole('tab', { name: 'Monitor' }).click();
   await page.getByLabel('Input source').selectOption('iq');
   await page.getByLabel('I/Q sidecar').setInputFiles(join(fixtures, `${fixture}.iq.json`));
   await page.getByLabel('I/Q data').setInputFiles(join(fixtures, `${fixture}.iq`));
-  await page.getByLabel('Decode mode').selectOption('p25-phase1');
+  await page.getByLabel('Decode mode').selectOption(mode);
   await page.getByRole('button', { name: 'Start decode' }).click();
   await expect(page.getByRole('status')).toHaveText('Decoding');
 }
 
-/** Walks the whole manual pairing through the UI: invite, offer, review, approve, answer, connect. */
-export async function pair(host: Page, client: Page, role: string, name: string) {
+const testBridge = 'https://lan-pair.test';
+const mailboxes = new WeakMap<Page, string>();
+
+/** Uses an in-process mailbox per host while exercising real WebRTC and the browser pairing UI. */
+async function setupLan(host: Page, client: Page) {
+  let endpoint = mailboxes.get(host);
+  if (!endpoint) {
+    endpoint = testBridge.replace('lan-pair', `lan-pair-${crypto.randomUUID()}`);
+    mailboxes.set(host, endpoint);
+    const pending = new Map<string, { code: string; claimed: boolean; finish(answer: string): void }>();
+    await host.context().route(`${endpoint}/lan-pair/**`, async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/offers')) {
+        const offers = [...pending].filter(([, item]) => !item.claimed).map(([id, item]) => {
+          item.claimed = true;
+          return { id, code: item.code };
+        });
+        await route.fulfill({ json: offers });
+      } else {
+        pending.get(path.split('/').at(-1) ?? '')?.finish(route.request().postData() ?? '');
+        await route.fulfill({ status: 204 });
+      }
+    });
+    const mailbox = endpoint;
+    await host.getByLabel('Share this receiver').check();
+    await host.getByLabel('LAN bridge address').fill(mailbox);
+    await host.getByLabel('LAN bridge host token').fill('test-host-token');
+    await host.getByRole('button', { name: 'Connect LAN bridge' }).click();
+    await expect(host.getByText('LAN bridge ready.')).toBeVisible();
+    lanOffers.set(host, (route) => new Promise<void>((resolve, reject) => {
+      const id = crypto.randomUUID();
+      const finish = (answer: string) => {
+        clearTimeout(timer);
+        pending.delete(id);
+        void route.fulfill({ status: answer ? 200 : 403, body: answer }).then(resolve, reject);
+      };
+      const timer = setTimeout(() => finish(''), 25_000);
+      pending.set(id, { code: route.request().postData() ?? '', claimed: false, finish });
+    }));
+  }
+  await client.context().route(`${endpoint}/lan-pair/offer`, lanOffers.get(host)!);
+}
+
+const lanOffers = new WeakMap<Page, Parameters<Page['route']>[1]>();
+
+/** Opens the Share tab on its LAN controls when the hosted invite path is also available. */
+export async function openShare(host: Page) {
   await host.getByRole('tab', { name: 'Share' }).click();
-  await host.getByLabel('Share this receiver').check();
+  // The panel opens its stores asynchronously: wait for it before deciding whether the mode switch exists.
+  await expect(host.getByLabel('Share this receiver')).toBeVisible();
+  const offline = host.getByRole('group', { name: 'Sharing mode' }).getByRole('button', { name: 'LAN without internet' });
+  if (await offline.count()) await offline.click();
+}
+
+export async function enterInvite(client: Page, invite: string) {
+  await client.getByLabel('Invite key or link').evaluate((field, key) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', key);
+    field.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, invite);
+}
+
+/** Shares one key; a paste starts the connection with no further action on either device. */
+export async function pair(host: Page, client: Page, role: string, name: string, viaLink = false) {
+  await openShare(host);
+  await setupLan(host, client);
   await host.getByLabel('Invite role').selectOption({ label: role });
   await host.getByLabel('Receiver name').fill('Roof receiver');
   // An earlier pairing leaves its invite on screen; wait for the new one so the old, used one is never handed to the client.
@@ -78,28 +140,22 @@ export async function pair(host: Page, client: Page, role: string, name: string)
   expect(invite).toMatch(/^dsdweb-invite1\./);
   await expect(host.getByRole('img', { name: 'Invite QR code' })).toBeVisible();
 
-  await client.getByRole('tab', { name: 'Remote' }).click();
-  await client.getByLabel('Invite', { exact: true }).fill(invite);
-  await client.getByLabel('Device name').fill(name);
-  await client.getByRole('button', { name: 'Create offer' }).click();
-  const offer = await client.getByLabel('Offer code').inputValue();
-  expect(offer).toMatch(/^dsdweb-pair1\./);
-  await expect(client.getByRole('img', { name: 'Offer QR code' })).toBeVisible();
-
-  await host.getByLabel('Offer code').fill(offer);
-  await host.getByRole('button', { name: 'Review offer' }).click();
-  const review = host.getByLabel('Pairing review');
-  await expect(review.getByText(name, { exact: true })).toBeVisible();
-  const safety = (await review.locator('div', { hasText: /^Safety number/ }).locator('dd').first().textContent())!.trim();
-  expect(safety).toMatch(/^\d{4}( \d{4}){4}$/);
-  await expect(host.getByLabel('Approve as')).toHaveValue(role.toLowerCase());
-  await host.getByRole('button', { name: 'Approve' }).click();
-  const answer = await host.getByLabel('Answer code').inputValue();
-
-  await client.getByLabel('Answer code').fill(answer);
-  await client.getByRole('button', { name: 'Connect', exact: true }).click();
-  await expectConnected(client, host);
-  await expect(client.getByLabel('Connection').getByText(safety)).toBeVisible();
-  await host.getByRole('button', { name: 'Done' }).click();
-  return { invite, safety };
+  if (await client.getByRole('tab', { name: 'Remote' }).isVisible()) {
+    await client.getByRole('tab', { name: 'Remote' }).click();
+  }
+  await client.getByLabel('Device name', { exact: true }).fill(name);
+  if (viaLink) {
+    await client.evaluate((key) => { location.hash = `join=${key}`; }, invite);
+  } else {
+    await enterInvite(client, invite);
+  }
+  try { await expect(client.getByLabel('Connection')).toBeVisible({ timeout: 30_000 }); }
+  catch (error) {
+    console.log('Pairing alerts:', await client.getByRole('alert').allTextContents(), await host.getByRole('alert').allTextContents());
+    throw error;
+  }
+  await expect(client.getByLabel('Connection').getByText(role, { exact: true })).toBeVisible();
+  await expect(client.getByLabel('Answer code')).toHaveCount(0);
+  await expect(host.getByRole('button', { name: 'Review offer' })).toHaveCount(0);
+  return { invite };
 }

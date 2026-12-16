@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { channelsFor, createPcmRing, pcmHeader, pcmRate, type PcmRing } from './pcm-ring';
-import type { VoiceMode } from './index';
+import { createPcmRing, pcmHeader, pcmRate, type PcmChannels, type PcmRing } from './pcm-ring';
 
 export interface EngineAudioStats {
   /** Decoder-rate frames written to the ring, including frames later dropped. */
@@ -21,6 +20,8 @@ export interface EngineAudio {
   volume: number;
   muted: boolean;
   readonly stats: EngineAudioStats;
+  /** How full the playback ring is, 0 to 1 (0 with no session). Reading it costs two atomic loads. */
+  readonly ringFill: number;
 }
 
 const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
@@ -84,6 +85,12 @@ export function createAudio(isActive: () => boolean) {
     },
     get muted() { return muted; },
     set muted(value) { muted = value; updateGain(); },
+    get ringFill() {
+      const header = ring?.header;
+      if (!header || !ring) return 0;
+      const queued = (Atomics.load(header, pcmHeader.write) - Atomics.load(header, pcmHeader.read)) | 0;
+      return Math.min(1, Math.max(0, queued / ring.frames.length));
+    },
     get stats() {
       const header = ring?.header;
       if (!header) return { ...emptyStats };
@@ -98,9 +105,9 @@ export function createAudio(isActive: () => boolean) {
 
   return {
     audio,
-    begin(mode: VoiceMode) {
-      ring = graph ? createPcmRing(channelsFor(mode)) : undefined;
-      if (ring) graph?.player.port.postMessage({ ring, sourceRate: pcmRate, prebuffer: prebufferFrames });
+    begin(channels: PcmChannels, external = false) {
+      ring = graph ? createPcmRing(channels) : undefined;
+      if (ring) graph?.player.port.postMessage({ ring, sourceRate: pcmRate, prebuffer: external ? pcmRate * 0.12 : prebufferFrames });
       return ring;
     },
   };

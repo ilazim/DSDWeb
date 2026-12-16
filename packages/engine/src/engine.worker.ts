@@ -49,7 +49,7 @@ function read(target: Uint8Array): number {
 }
 
 async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, visualBuffer, visuals = true, keys, policy,
-  taggedPcm, channelMapCsv, p25BandPlanCsv, hangtimeSeconds }: Extract<ToWorker, { type: 'start' }>) {
+  taggedPcm, channelMapCsv, p25BandPlanCsv, hangtimeSeconds, modulation }: Extract<ToWorker, { type: 'start' }>) {
   visualsWanted = visuals;
   const frameBytes = channelsFor(mode) * 2;
   const buffer = new Uint8Array(160 * frameBytes); // Batch the MEMFS stdout callback into 20 ms blocks.
@@ -152,7 +152,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
       worker.postMessage({ type: 'complex-ring', memory, pointer });
     });
     args.splice(-2, 2, '-i', 'web-complex');
-    if (input.modulation) args.push(input.modulation === 'cqpsk' ? '-mq' : '-mc');
+    modulation ??= input.modulation;
   } else {
     const memory = engine.HEAPU8.buffer;
     if (!(memory instanceof SharedArrayBuffer)) throw new Error('Live inputs need shared wasm memory');
@@ -177,6 +177,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
     }
   }
   try {
+    if (modulation) args.push(modulation === 'cqpsk' ? '-mq' : '-mc');
     if (visualWrite && engine._dsdweb_capture_visuals) {
       captureVisuals = () => { if (canDecode) engine._dsdweb_capture_visuals?.(); };
       setVisualTimer();
