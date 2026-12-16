@@ -40,4 +40,5 @@ test('source ID CSV reads names and honors native selector precedence without ap
   expect(radioNameList(example('src.csv'))(1234567)).toBeDefined();
   expect(() => radioNameList('id,mode,name\n14,B,Dispatch')).toThrow('id,name header');
   expect(() => radioNameList('id,name\n4294967296,Invalid')).toThrow('row 2');
+  expect(() => radioNameList('id,name\n*0123456789,Invalid')).toThrow('row 2');
 });

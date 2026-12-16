@@ -88,8 +88,10 @@ function importRadioNamesCsv(csv: string) {
       return { name, start, end, exact: start === end } as const;
     }
     if (!/^(?!0)[\dx*]{1,15}$/.test(selector)) throw new Error('Invalid pattern');
-    const minimum = selector.replaceAll('*', '').replace(/^[x0]/, '1').replaceAll('x', '0');
-    if (Number(minimum) > 0xffffffff) throw new Error('Invalid pattern');
+    const fixed = selector.replaceAll('*', '');
+    // A leading star needs one nonzero digit if omitting it would leave a leading zero.
+    const minimum = fixed.startsWith('0') && fixed.length > 1 ? `1${fixed}` : fixed.replace(/^x/, '1');
+    if (Number(minimum.replaceAll('x', '0')) > 0xffffffff) throw new Error('Invalid pattern');
     return { name, pattern: selector } as const;
   }).filter(({ name }) => name);
 }
