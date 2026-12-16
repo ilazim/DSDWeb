@@ -50,27 +50,40 @@ const audioSlotFields = set('slot', 'state', 'tg_id', 'tg_text');
 const eventRowFields = set('ring', 'slot', 'push', 'category', 'source_id', 'target_id', 'src_str', 'tgt_str', 'event_time', 'access_code_kind',
   'access_code', 'sysid_string', 'site_text', 'alias', 'text', 'gps', 'pos', 'event');
 
-function filterSlots(role: Role, slots: unknown, allowed: ReadonlySet<string>): Obj[] {
+export type RadioNameLookup = (scope: string, id: number) => string | undefined;
+
+function namedSource(row: Obj, source: Obj, idField: 'src_id' | 'source_id', lookup?: RadioNameLookup): Obj {
+  const id = row[idField];
+  const scope = source.radio_scope;
+  const name = typeof scope === 'string' && typeof id === 'number' && id > 0 && lookup?.(scope, id);
+  return name ? { ...row, src_label: name } : row;
+}
+
+function filterSlots(role: Role, slots: unknown, allowed: ReadonlySet<string>, lookup?: RadioNameLookup): Obj[] {
   const limit = talkgroupLimit(role);
   if (!Array.isArray(slots)) return [];
   return slots.filter(isObject)
-    .filter((slot) => !limit || (typeof slot.tg_id === 'number' && limit.has(slot.tg_id)))
-    .map((slot) => scrub(pick(slot, allowed)) as Obj);
+    .filter((slot) => !limit || ((slot.kind === undefined || slot.kind === 2) && allowedTarget(limit, slot.tg_id)))
+    .map((slot) => namedSource(scrub(pick(slot, allowed)) as Obj, slot, 'src_id', lookup));
 }
 
-/** A recording or event row may reach a role only for allowed talkgroups; encrypted ones also need `audio.decrypted`. */
-function rowAllowed(role: Role, row: Obj, targetField: string): boolean {
+function filterEventRow(role: Role, source: Obj, lookup?: RadioNameLookup): Obj | undefined {
+  const row = pick(source, eventRowFields);
   const limit = talkgroupLimit(role);
-  if (!limit) return true;
-  const target = row[targetField];
-  return typeof target === 'number' && limit.has(target);
+  // A private call or a data notice can carry a radio as the target, even when its ID equals an allowed talkgroup.
+  if (limit && ((source.gi !== undefined && source.gi !== 0) || !allowedTarget(limit, row.target_id))) return undefined;
+  return namedSource(scrub(row) as Obj, source, 'source_id', lookup);
+}
+
+function allowedTarget(limit: ReadonlySet<number> | undefined, target: unknown) {
+  return !limit || (typeof target === 'number' && limit.has(target));
 }
 
 /**
  * Decides what part of a telemetry frame may leave the host for a role. Returns undefined when nothing may.
  * Pure: the input is not modified.
  */
-export function filterFrame(role: Role, topic: string, data: unknown): Obj | undefined {
+export function filterFrame(role: Role, topic: string, data: unknown, radioName?: RadioNameLookup): Obj | undefined {
   if (!isObject(data) || !Object.hasOwn(fields, topic)) return undefined;
   const live = hasPermission(role, 'live.view');
   const allowed = fields[topic as Topic];
@@ -78,12 +91,12 @@ export function filterFrame(role: Role, topic: string, data: unknown): Obj | und
   switch (topic as Topic) {
     case 'call': {
       if (!live && !hasPermission(role, 'audio.listen')) return undefined;
-      return { ...clean, slots: filterSlots(role, data.slots, live ? slotFields : audioSlotFields) };
+      return { ...clean, slots: filterSlots(role, data.slots, live ? slotFields : audioSlotFields, live ? radioName : undefined) };
     }
     case 'event': {
       if (!live || !isObject(data.row)) return undefined;
-      const row = pick(data.row, eventRowFields);
-      return rowAllowed(role, row, 'target_id') ? { ...clean, row: scrub(row) } : undefined;
+      const row = filterEventRow(role, data.row, radioName);
+      return row ? { ...clean, row } : undefined;
     }
     case 'positions':
       // A position carries no talkgroup, so a talkgroup-limited role gets none.
@@ -95,18 +108,17 @@ export function filterFrame(role: Role, topic: string, data: unknown): Obj | und
 
 export const mayReceiveSpectrum = (role: Role) => hasPermission(role, 'live.spectrum');
 
-export function filterHistoryItem(role: Role, kind: 'events' | 'recordings', item: unknown): Obj | undefined {
+export function filterHistoryItem(role: Role, kind: 'events' | 'recordings', item: unknown, radioName?: RadioNameLookup): Obj | undefined {
   if (!isObject(item)) return undefined;
   if (kind === 'events') {
     if (!hasPermission(role, 'history.events')) return undefined;
-    const row = pick(item, eventRowFields);
-    return rowAllowed(role, row, 'target_id') ? scrub(row) as Obj : undefined;
+    return filterEventRow(role, item, radioName);
   }
   if (!hasPermission(role, 'history.recordings')) return undefined;
   if (item.enc === true && !hasPermission(role, 'audio.decrypted')) return undefined;
   if (typeof item.tg_id === 'number' && role.mutedTalkgroups?.includes(item.tg_id)) return undefined;
   const entry = pick(item, set('id', 'start', 'durationMs', 'tg_id', 'src_id', 'tg_text', 'src_text', 'protocol_label', 'enc', 'bytes'));
-  return rowAllowed(role, entry, 'tg_id') ? scrub(entry) as Obj : undefined;
+  return allowedTarget(talkgroupLimit(role), entry.tg_id) ? scrub(entry) as Obj : undefined;
 }
 
 const bit = z.union([z.literal(0), z.literal(1)]);
@@ -156,8 +168,8 @@ export function decideCommand(role: Role, command: string, params: unknown): Com
 }
 
 /** The reply of a `get` is filtered like the matching live topic. */
-export function filterGetResult(role: Role, result: unknown): unknown {
+export function filterGetResult(role: Role, result: unknown, radioName?: RadioNameLookup): unknown {
   if (!isObject(result) || typeof result.what !== 'string') return undefined;
-  const data = filterFrame(role, result.what, result.data);
+  const data = filterFrame(role, result.what, result.data, radioName);
   return data ? { what: result.what, data } : undefined;
 }

@@ -53,7 +53,8 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
         feed.onCall(message);
       }
       receive(message, store);
-      forwardTelemetry(id, message, message.type === 'event' || message.type === 'position'
+      const telemetry = message.type === 'call' ? { ...message, slots: store.getState().calls } : message;
+      forwardTelemetry(id, telemetry, message.type === 'event' || message.type === 'position'
         || ((message.type === 'system' || message.type === 'status') && message.synctype >= 0));
     });
     let pending: string[] = [];

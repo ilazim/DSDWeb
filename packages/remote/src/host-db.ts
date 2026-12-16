@@ -68,12 +68,13 @@ interface HostDb extends DBSchema {
   audit: { key: number; value: AuditRecord };
   roles: { key: string; value: RoleRecord };
   bans: { key: string; value: MemberBan };
+  radioNames: { key: [receiver: string, scope: string]; value: string };
 }
 
 export type HostDatabase = IDBPDatabase<HostDb>;
 
-/** The host's local members, invites, bans, custom roles and audit log. They stay in this browser profile. */
-export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> => openDB<HostDb>(name, 3, {
+/** The host's local members, invites, bans, custom roles, radio name lists and audit log. */
+export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> => openDB<HostDb>(name, 4, {
   upgrade(db, oldVersion) {
     if (oldVersion < 1) {
       db.createObjectStore('members', { keyPath: 'clientKey' });
@@ -82,5 +83,6 @@ export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> =
     }
     if (oldVersion < 2) db.createObjectStore('roles', { keyPath: 'id' });
     if (oldVersion < 3) db.createObjectStore('bans', { keyPath: 'id' });
+    if (oldVersion < 4) db.createObjectStore('radioNames');
   },
 });
