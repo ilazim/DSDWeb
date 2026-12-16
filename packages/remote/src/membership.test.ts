@@ -8,7 +8,7 @@ import { buildDirectory, type DirectoryEntry } from './directory';
 import { openHostDb } from './host-db';
 import { HostService } from './host-service';
 import { generateIdentity, type Identity } from './identity';
-import { InviteStore } from './members';
+import { InviteStore, MembersStore } from './members';
 import { linkPair } from './testing';
 
 let counter = 0;
@@ -298,6 +298,24 @@ test('invites: use limit, expiry, one device counting once, list and revoke', as
   await invites.add({ id: 'gone', role: 'listener', label: 'x', expires: 9000 });
   expect(await invites.remove('gone')).toBe(true);
   expect(await invites.consume('gone', 'K1')).toBeUndefined();
+});
+
+test('a LAN invite admits one device atomically and a spent key cannot undo removal', async () => {
+  const db = await openHostDb(`admit-${counter++}`);
+  const [phone, tablet] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const invites = new InviteStore(db, () => 1000);
+  const members = new MembersStore(db, () => 1000);
+  await invites.add({ id: 'one', role: 'listener', label: 'Desk', expires: 5000, guestSeconds: 60 });
+  const result = await Promise.allSettled([members.admitLan(phone.publicKey, 'Phone', 'one'), members.admitLan(tablet.publicKey, 'Tablet', 'one')]);
+  expect(result.map((entry) => entry.status).sort()).toEqual(['fulfilled', 'rejected']);
+  const [admitted] = await members.list();
+  expect(admitted).toMatchObject({ role: 'listener', expiresAt: 61_000 });
+  await members.setRole(admitted.clientKey, 'monitor');
+  await expect(members.admitLan(admitted.clientKey, 'Renamed', 'one')).resolves.toMatchObject({ member: { role: 'monitor' }, changed: false });
+  await members.remove(admitted.clientKey);
+  await expect(members.admitLan(admitted.clientKey, 'Removed', 'one')).rejects.toThrow(/already used/);
+  await expect(members.admitLan(admitted.clientKey, 'Removed')).rejects.toThrow(/not a member/);
+  expect(await members.list()).toEqual([]);
 });
 
 test('audit: filter by type or member, export as JSON and CSV with spreadsheet formulas defused, and the cap holds', async () => {

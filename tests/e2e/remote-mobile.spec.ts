@@ -15,7 +15,7 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
     await expect(client.getByRole('tab', { name: /Monitor|Share/ })).toHaveCount(0);
     await expect(client.getByLabel('Input source')).toHaveCount(0);
     await expect(client.getByLabel('Color theme')).toBeVisible();
-    await pair(host.page, client, 'Operator', 'Mobile operator');
+    await pair(host.page, client, 'Operator', 'Mobile operator', true);
     await replay(host.page, 'p25p1_c4fm_vc');
     await expect(client.getByRole('row', { name: 'Slot 1 call' })).toBeVisible();
     const controls = client.getByRole('region', { name: 'Controls' });
@@ -34,9 +34,8 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
 test('the explicit remote link works on a desktop browser without mounting a host', async ({ page }, info) => {
   await page.goto(`${String(info.config.metadata.previewURL)}/?remote=1`);
   await expect(page.getByRole('main', { name: 'Remote client' })).toBeVisible();
-  // With the hosted project configured the one-invite box leads and the offline pairing form sits behind a button.
-  const offline = page.getByRole('button', { name: 'Pair without internet' });
-  if (await offline.isVisible()) await offline.click();
-  await expect(page.getByLabel('Invite', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Invite key or link')).toBeVisible();
+  await expect(page.getByLabel('Offer code')).toHaveCount(0);
+  await expect(page.getByLabel('Answer code')).toHaveCount(0);
   await expect(page.getByRole('tab', { name: 'Monitor' })).toHaveCount(0);
 });

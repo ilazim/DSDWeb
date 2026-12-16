@@ -41,11 +41,16 @@ func (c config) validate() error {
 			return err
 		}
 	}
-	if c.origin != "" {
-		u, err := url.Parse(c.origin)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || c.origin != "https://"+u.Host {
-			return errors.New("origin must be an exact HTTPS origin, without a path or credentials")
-		}
+	return validateOrigin(c.origin)
+}
+
+func validateOrigin(origin string) error {
+	if origin == "" {
+		return nil
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host {
+		return errors.New("origin must be an exact HTTPS origin, without a path or credentials")
 	}
 	return nil
 }
@@ -72,11 +77,28 @@ func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.It
 func main() {
 	var cfg config
 	port := flag.Int("port", 8765, "WebSocket port on 127.0.0.1 (0 chooses a free port)")
+	lanListen := flag.String("lan-listen", "", "serve LAN pairing only on this address:port")
+	lanCert := flag.String("lan-cert", "", "TLS certificate for LAN pairing")
+	lanKey := flag.String("lan-key", "", "TLS private key for LAN pairing")
+	lanApp := flag.String("lan-app", "", "serve a built web app as well as LAN pairing (optional)")
 	flag.StringVar(&cfg.mode, "mode", "rtl-tcp", "rtl-tcp, pcm-tcp or pcm-udp")
 	flag.StringVar(&cfg.endpoint, "endpoint", "", "upstream TCP host:port or local UDP port")
 	flag.StringVar(&cfg.rig, "rigctl", "", "optional SDR++ rigctl host:port in PCM mode")
 	flag.StringVar(&cfg.origin, "origin", "", "additional allowed HTTPS app origin")
 	flag.Parse()
+	if *lanListen != "" {
+		if err := validateLanConfig(*lanListen, cfg.origin, *lanCert, *lanKey); err != nil {
+			log.Fatal(err)
+		}
+		var secret [24]byte
+		rand.Read(secret[:])
+		token := base64.RawURLEncoding.EncodeToString(secret[:])
+		server := &http.Server{Addr: *lanListen, Handler: lanHandler(cfg.origin, token, *lanApp),
+			ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second,
+			IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
+		fmt.Printf("LAN pairing listening on %s\nHost token: %s\n", *lanListen, token)
+		log.Fatal(server.ListenAndServeTLS(*lanCert, *lanKey))
+	}
 	if cfg.endpoint == "" {
 		cfg.endpoint = map[string]string{"rtl-tcp": "127.0.0.1:1234", "pcm-tcp": "127.0.0.1:7355", "pcm-udp": "7355"}[cfg.mode]
 	}

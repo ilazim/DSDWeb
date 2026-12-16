@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
-  ClientAudio, ClientConnection, constellationPoints, createClientOffer, decodeConstellation, decodeEye, decodeInvite, decodeSignal,
-  decodeSpectrum, encodePairOffer, eyeSamples, internetRtcConfig, openIdentity, spectrumBins,
-  type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type Receivers, type ReceiverTarget, type RoleSummary, type SignalDescription, type SignalingAdapter,
+  ClientAudio, ClientConnection, constellationPoints, createClientOffer, decodeConstellation, decodeEye,
+  decodeSpectrum, eyeSamples, internetRtcConfig, lanPairingEndpoint, openIdentity, spectrumBins,
+  type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type LockStateMessage, type Receivers, type ReceiverTarget, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 import { startClientRecording, type ClientRecording } from './client-recording';
@@ -11,7 +11,7 @@ import {
   type Alert, type AlertRules,
 } from './client-rules';
 
-export type RemotePhase = 'idle' | 'offered' | 'connecting' | 'connected' | 'closed';
+export type RemotePhase = 'idle' | 'connecting' | 'connected' | 'closed';
 
 export interface RemoteLive {
   status?: Record<string, any>;
@@ -33,10 +33,7 @@ export interface RemoteLive {
 interface RemoteView {
   phase: RemotePhase;
   error: string;
-  invite?: Invite;
-  offerCode: string;
   role?: RoleSummary;
-  safetyNumber: string;
   live: RemoteLive;
   mode: BandwidthMode;
   names: Record<number, string>;
@@ -70,22 +67,22 @@ function loadRules(): AlertRules {
   catch { return defaultRules(); }
 }
 
-export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', offerCode: '', safetyNumber: '', live: { calls: [], events: [] },
+export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', live: { calls: [], events: [] },
   mode: 'full', names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, rules: loadRules(), alerts: [] }));
 
-export interface SavedReceiver { host: string; label: string }
+export interface SavedReceiver { host: string; label: string; endpoint?: string }
 
 export function loadSavedReceiver(): SavedReceiver | undefined {
   try {
     const value = JSON.parse(localStorage.getItem(savedKey) ?? 'null') as Partial<SavedReceiver> | null;
-    return typeof value?.host === 'string' && typeof value.label === 'string' ? { host: value.host, label: value.label } : undefined;
+    return typeof value?.host === 'string' && typeof value.label === 'string' ? { host: value.host, label: value.label,
+      ...(typeof value.endpoint === 'string' && { endpoint: lanPairingEndpoint(value.endpoint) }) } : undefined;
   } catch { return undefined; }
 }
 
 export function forgetSavedReceiver() { try { localStorage.removeItem(savedKey); } catch { /* Storage may be disabled. */ } }
 
 let offer: ClientOffer | undefined;
-let target: { host: string; label: string; inviteId?: string } | undefined;
 let connection: ClientConnection | undefined;
 export const remoteConnection = () => connection;
 let name = 'Browser';
@@ -99,29 +96,8 @@ const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('d
 
 const fail = (error: unknown) => useRemote.setState({ phase: 'idle', error: error instanceof Error ? error.message : String(error) });
 
-export async function checkInvite(text: string): Promise<Invite> {
-  const invite = await decodeInvite(text);
-  useRemote.setState({ invite, error: '' });
-  return invite;
-}
-
-/** Creates the offer code for the invite (or for the saved receiver, for a device the host already knows). */
-export async function createOffer(source: { invite: Invite } | { saved: SavedReceiver }, deviceName: string) {
-  await resetConnection();
-  name = deviceName.trim() || 'Browser';
-  target = 'invite' in source
-    ? { host: source.invite.host, label: source.invite.label, inviteId: source.invite.id }
-    : { host: source.saved.host, label: source.saved.label };
-  try {
-    const identity = await openIdentity('device');
-    offer = await createClientOffer();
-    const code = await encodePairOffer(identity, { hostKey: target.host, name, inviteId: target.inviteId, offer: offer.offer });
-    useRemote.setState({ phase: 'offered', offerCode: code, error: '', role: undefined, safetyNumber: '' });
-  } catch (error) { await resetConnection(); fail(error); }
-}
-
 /** Opens the link with the host's answer and runs the signed handshake against the pinned host key. */
-async function establish(pending: ClientOffer, answer: SignalDescription, pinned: { host: string; label: string }, remember: boolean, identity: Identity) {
+async function establish(pending: ClientOffer, answer: SignalDescription, pinned: SavedReceiver, identity: Identity) {
   const link = await pending.complete(answer);
   const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode() });
   connection = next;
@@ -187,8 +163,8 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   });
   const session = await next.connect();
   if (connection !== next) return;
-  if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', role: next.role ?? session.role, safetyNumber: remember ? session.safetyNumber : '', offerCode: '', error: '' });
+  if (pinned.endpoint) { try { localStorage.setItem(savedKey, JSON.stringify(pinned)); } catch { /* Storage may be disabled. */ } }
+  useRemote.setState({ phase: 'connected', role: next.role ?? session.role, error: '' });
   if (session.role.permissions.includes('audio.listen')) startAudio(next);
 }
 
@@ -310,35 +286,21 @@ export async function loadHistory(more = false) {
   }
 }
 
-export async function completeWithAnswer(answerCode: string) {
-  const pending = offer;
-  const pinned = target;
-  if (!pending || !pinned) return;
-  useRemote.setState({ phase: 'connecting', error: '' });
-  try {
-    await establish(pending, await decodeSignal(answerCode), pinned, true, await openIdentity('device'));
-  } catch (error) {
-    await resetConnection();
-    fail(error);
-  }
-}
-
 /**
- * Internet mode: the offer goes to the host through the signaling adapter and the answer comes back the same way. The host key
+ * The offer goes to the host through the signaling adapter and the answer comes back the same way. The host key
  * is the one pinned from the invite link, so a signaling server that answers for someone else fails the handshake.
  */
-export async function connectThrough(signaling: (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>, server: { host: string; label: string }, deviceName: string, identityName = 'device') {
+export async function connectThrough(signaling: (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>, server: SavedReceiver, deviceName: string, identityName = 'device') {
   await resetConnection();
   name = deviceName.trim() || 'Browser';
-  target = { host: server.host, label: server.label };
-  useRemote.setState({ phase: 'connecting', error: '', offerCode: '', invite: undefined, role: undefined, safetyNumber: '' });
+  useRemote.setState({ phase: 'connecting', error: '', role: undefined });
   try {
     const identity = await openIdentity(identityName);
-    const pending = await createClientOffer({ rtcConfig: internetRtcConfig });
+    const pending = await createClientOffer({ rtcConfig: server.endpoint ? undefined : internetRtcConfig });
     offer = pending;
     const answer = await (await signaling(identity)).offer(pending.offer);
     if (offer !== pending) { pending.cancel(); return false; }
-    await establish(pending, answer, target, false, identity);
+    await establish(pending, answer, server, identity);
     return true;
   } catch (error) {
     await resetConnection();
@@ -417,7 +379,7 @@ export async function chooseReceiver(id: string) {
 
 export async function disconnect() {
   await resetConnection();
-  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, history: emptyHistory(),
+  useRemote.setState({ phase: 'idle', error: '', role: undefined, live: { calls: [], events: [] }, names: {}, history: emptyHistory(),
     lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined });
 }
 

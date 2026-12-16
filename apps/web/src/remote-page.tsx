@@ -1,88 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { keyFingerprint } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { InternetConnect } from './internet-connect';
-import { QrCode } from './qr-code';
-import { internetAvailable, onJoinLink, pendingJoin, type InternetInvite } from './remote-internet';
+import { onJoinLink, pendingJoin, type InternetInvite } from './remote-internet';
 import { RemotePlots } from './signal-plots';
 import { modeView, parseKeywords, parseRadioIds, parseTalkgroups } from './client-rules';
 import { RemoteRecordings } from './remote-recordings';
 import {
-  checkInvite, chooseReceiver, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, resumeAudio,
-  setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote, type SavedReceiver,
+  chooseReceiver, disconnect, enableNotifications, loadHistory, resumeAudio,
+  setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote,
 } from './remote-client';
 import { RemoteCallControls, RemoteControls } from './remote-controls';
 import { eventSource, Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
 
-const deviceKey = 'dsdweb.remote.device-name';
-const defaultName = () => { try { return localStorage.getItem(deviceKey) ?? 'Browser'; } catch { return 'Browser'; } };
-
 function Connect({ opened }: { opened?: InternetInvite }) {
-  const { phase, error, offerCode, invite } = useRemote();
-  const [text, setText] = useState('');
-  const [name, setName] = useState(defaultName);
-  const [answer, setAnswer] = useState('');
-  const [saved, setSaved] = useState<SavedReceiver | undefined>(loadSavedReceiver);
-  const [fingerprint, setFingerprint] = useState('');
-  // A device that already paired offline goes straight back to that flow; otherwise the invite box leads.
-  const [offline, setOffline] = useState(() => !internetAvailable || Boolean(loadSavedReceiver()));
-  const check = useRunner();
-  const hostKey = invite?.host ?? saved?.host;
-  useEffect(() => { setFingerprint(''); if (hostKey) void keyFingerprint(hostKey).then(setFingerprint); }, [hostKey]);
-  const begin = (source: Parameters<typeof createOffer>[0]) => {
-    try { localStorage.setItem(deviceKey, name); } catch { /* Storage may be disabled. */ }
-    return createOffer(source, name);
-  };
-
+  const { phase, error } = useRemote();
   return <div className="page">
+    <Head title="Connect to a shared receiver" />
+    {phase === 'closed' && <p className="alert" role="alert">{error || 'The connection ended.'}</p>}
+    {phase === 'idle' && error && <p className="alert" role="alert">{error}</p>}
     <div className="page-grid">
-      {internetAvailable && <InternetConnect opened={opened} />}
-      <section aria-labelledby="connect-title">
-        <Head title={offline ? 'Connect to a shared receiver' : 'Offline pairing'} id="connect-title" />
-        {phase === 'closed' && <p className="alert" role="alert">{error || 'The connection ended.'}</p>}
-        {phase === 'idle' && error && <p className="alert" role="alert">{error}</p>}
-        {internetAvailable && !offline && <button type="button" className="btn" disabled={phase === 'connecting'} onClick={() => setOffline(true)}>Pair without internet</button>}
-        {offline && <>
-        {saved && phase !== 'offered' && <>
-          <Readout label="Saved receiver" items={[['Receiver', saved.label || 'Unnamed'], ['Key', fingerprint || '…']]} />
-          <div className="btns">
-            <button type="button" className="btn" onClick={() => void begin({ saved })}>Reconnect</button>
-            <button type="button" className="btn" onClick={() => { forgetSavedReceiver(); setSaved(undefined); }}>Forget</button>
-          </div>
-        </>}
-        {phase !== 'offered' && phase !== 'connecting' && <form onSubmit={(event) => {
-          event.preventDefault();
-          void check.run(async () => { await begin({ invite: await checkInvite(text) }); }, 'Offer created.');
-        }}>
-          <textarea className="code" aria-label="Invite" rows={4} value={text} spellCheck={false} placeholder="Paste the invite from the receiver's owner"
-            onChange={(event) => setText(event.target.value)} />
-          <Row label="Device name"><input type="text" aria-label="Device name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} /></Row>
-          <div className="btns single"><button className="btn go" type="submit" disabled={check.busy || !text.trim() || !name.trim()}>Create offer</button></div>
-        </form>}
-        <Outcome message="" error={check.error} />
-        </>}
-      </section>
-
-      {offline && <section aria-labelledby="offer-title">
-        <Head title="Offer and answer" id="offer-title" />
-        {(phase === 'offered' || phase === 'connecting') && invite && <Readout label="Receiver" items={[
-          ['Receiver', invite.label || 'Unnamed'], ['Key', fingerprint || '…'], ['Role', invite.role],
-        ]} />}
-        {phase === 'offered' || phase === 'connecting' ? <>
-          <p className="note">1. Give this offer code to the receiver's owner. 2. Paste the answer code they give back.</p>
-          <textarea className="code" aria-label="Offer code" readOnly rows={4} value={offerCode} onFocus={(event) => event.currentTarget.select()} />
-          <div className="btns single"><button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(offerCode)}>Copy offer</button></div>
-          <QrCode text={offerCode} label="Offer QR code" />
-          <textarea className="code" aria-label="Answer code" rows={4} value={answer} spellCheck={false} placeholder="Paste the answer code"
-            onChange={(event) => setAnswer(event.target.value)} />
-          <div className="btns">
-            <button type="button" className="btn go" disabled={phase === 'connecting' || !answer.trim()} onClick={() => void completeWithAnswer(answer)}>
-              {phase === 'connecting' ? 'Connecting…' : 'Connect'}</button>
-            <button type="button" className="btn" onClick={() => void disconnect()}>Cancel</button>
-          </div>
-          <Outcome message="" error={phase === 'offered' ? error : ''} />
-        </> : <p className="empty-row">No offer yet.</p>}
-      </section>}
+      <InternetConnect opened={opened} />
     </div>
   </div>;
 }
@@ -179,7 +116,7 @@ function ReceiverHealth() {
 }
 
 function View() {
-  const { role, safetyNumber, live, mode, names, receivers, health } = useRemote();
+  const { role, live, mode, names, receivers, health } = useRemote();
   const permissions = role?.permissions ?? [];
   const targetReceiver = health && { receiver: health.receiver.id, selection: receivers?.selection ?? 0 };
   const receiverKey = targetReceiver && `${targetReceiver.receiver}:${targetReceiver.selection}`;
@@ -208,7 +145,7 @@ function View() {
           <button type="button" className="btn small" onClick={() => void disconnect()}>Disconnect</button>
         </Head>
         <Readout label="Connection" items={[
-          ['Role', role?.name ?? '—'], ...(safetyNumber ? [['Safety number', safetyNumber] as [string, string]] : []),
+          ['Role', role?.name ?? '—'],
         ]} />
         <ReceiverHealth />
         <div className="btns" role="group" aria-label="Bandwidth">{modes.map(([id, label]) =>
