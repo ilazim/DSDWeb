@@ -148,7 +148,7 @@ function Controls({ permissions }: { permissions: readonly string[] }) {
   </section>;
 }
 
-const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only']] as const;
+const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only'], ['text', 'Text only']] as const;
 
 function AudioSection() {
   const { audio, stats, playing, names, recording, role } = useRemote();

@@ -64,6 +64,7 @@ export class HostConnection {
   #readyListeners: (() => void)[] = [];
   #closeListeners: (() => void)[] = [];
   #roleListeners: ((role: Role) => void)[] = [];
+  #modeListeners: ((mode: BandwidthMode) => void)[] = [];
   #rtcListeners: ((message: { kind: 'answer'; sdp: string }) => void)[] = [];
   readonly #options: HostOptions;
   readonly #recordings: HostRecordings;
@@ -124,6 +125,7 @@ export class HostConnection {
   }
 
   onRoleChange(listener: (role: Role) => void) { this.#roleListeners.push(listener); }
+  onModeChange(listener: (mode: BandwidthMode) => void) { this.#modeListeners.push(listener); }
 
   /** Receives the client's answers to audio renegotiation offers (see `HostAudio`). */
   onRtc(listener: (message: { kind: 'answer'; sdp: string }) => void) { this.#rtcListeners.push(listener); }
@@ -140,7 +142,7 @@ export class HostConnection {
    */
   publishAudible(delayMs: number, calls: readonly AudibleCall[]): boolean {
     const role = this.#role;
-    if (this.#state !== 'ready' || !role || !hasPermission(role, 'audio.listen')) return false;
+    if (this.#state !== 'ready' || !role || this.#mode === 'text' || !hasPermission(role, 'audio.listen')) return false;
     const allowed = calls.filter((call) => talkgroupAllowed(role, call.tg_id) && !role.mutedTalkgroups?.includes(call.tg_id));
     return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, 8) });
   }
@@ -333,7 +335,12 @@ export class HostConnection {
       case 'request': return message.command === 'history.recording'
         ? await this.#recordings.request(message.id, message.params) : await this.#request(role, message);
       case 'history': return await this.#history(role, message);
-      case 'mode': this.#mode = message.mode; return;
+      case 'mode':
+        if (this.#mode !== message.mode) {
+          this.#mode = message.mode;
+          this.#modeListeners.forEach((listener) => listener(message.mode));
+        }
+        return;
       case 'receiver': {
         const ok = this.chooseReceiver(message.receiver);
         return ok ? this.#reply(message.id, true, { status: 'selected' }) : this.#reply(message.id, false, { code: 'denied', message: 'not permitted' });

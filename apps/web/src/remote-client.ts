@@ -83,7 +83,7 @@ let statsTimer: ReturnType<typeof setInterval> | undefined;
 let alertId = 0;
 const alerted = new Set<string>();
 const alertedEvents = new Set<string>();
-const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('dsdweb.remote.mode'); return v === 'low' || v === 'audio' ? v : 'full'; } catch { return 'full'; } };
+const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('dsdweb.remote.mode'); return v === 'low' || v === 'audio' || v === 'text' ? v : 'full'; } catch { return 'full'; } };
 
 const fail = (error: unknown) => useRemote.setState({ phase: 'idle', error: error instanceof Error ? error.message : String(error) });
 
@@ -188,6 +188,7 @@ export async function resumeAudio() { await audio?.resume(); useRemote.setState(
 export function setMode(mode: BandwidthMode) {
   if (!connection) return;
   connection.setMode(mode);
+  if (mode === 'text' && recording) void stopRecording();
   try { localStorage.setItem('dsdweb.remote.mode', mode); } catch { /* Storage may be disabled. */ }
   useRemote.setState((view) => ({ mode, live: { ...view.live, spectrum: mode === 'full' ? view.live.spectrum : undefined } }));
 }
