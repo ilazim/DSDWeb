@@ -14,6 +14,11 @@ const forceTransportFailure = (page: Page) => page.evaluate(() => {
   current.dispatchEvent(new Event('connectionstatechange'));
 });
 
+const signalNetwork = (page: Page, online: boolean) => page.evaluate((online) => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: online });
+  window.dispatchEvent(new Event(online ? 'online' : 'offline'));
+}, online);
+
 test('LAN reconnects after a dropped peer and reload; Forget, sharing off, and a ban stop it', async ({ browser }, info) => {
   const url = String(info.config.metadata.previewURL);
   const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`)]);
@@ -78,6 +83,61 @@ test('LAN reconnects after a dropped peer and reload; Forget, sharing off, and a
   } finally { await Promise.all([host.context.close(), client.context.close()]); }
 });
 
+test('a prolonged LAN outage slows retries across reload and resumes on a wake event', async ({ browser }, info) => {
+  const url = String(info.config.metadata.previewURL);
+  const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`)]);
+  let offers = 0;
+  let responding = false;
+  let releaseOffer!: () => void;
+  const holdOffer = new Promise<void>((resolve) => { releaseOffer = resolve; });
+  client.context.on('request', (request) => { if (request.url().endsWith('/lan-pair/offer')) offers++; });
+  try {
+    await pair(host.page, client.page, 'Listener', 'Waiting LAN phone', false, 2);
+    await client.page.clock.install();
+    await client.page.route('**/lan-pair/offer', async (route) => {
+      if (!responding) await route.fulfill({ status: 503 });
+      else { await holdOffer; await route.fallback(); }
+    });
+    await forceTransportFailure(client.page);
+    const status = client.page.getByRole('status');
+    for (const [delay, attempt] of [[1000, 2], [4000, 3], [12_000, 4], [24_000, 5]] as const) {
+      await client.page.clock.fastForward(delay);
+      await expect.poll(() => offers).toBe(attempt);
+      await expect(status).toContainText(attempt < 5 ? `Attempt ${attempt} of 4` : 'Waiting to retry automatically.');
+    }
+    await expect(client.page.getByLabel('Connection')).toBeHidden();
+
+    // The first slow retry happens without a wake event. Fast-forward only the client clock.
+    await client.page.clock.fastForward(60_000);
+    await expect.poll(() => offers).toBe(6);
+    await expect(status).toContainText('Waiting to retry automatically.');
+    await client.page.reload();
+    await expect(status).toContainText('Waiting to retry automatically.');
+    await client.page.evaluate(() => document.dispatchEvent(new Event('resume')));
+    await client.page.clock.fastForward(10_000);
+    expect(offers).toBe(6);
+
+    responding = true;
+    await client.page.clock.fastForward(20_000);
+    await expect.poll(() => offers).toBe(7);
+    await expect(status).toHaveText('Reconnecting to Roof receiver…');
+    // Hold this attempt open while firing more wake events. There must still be one outstanding offer.
+    await client.page.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.dispatchEvent(new Event('resume'));
+    });
+    await client.page.clock.fastForward(5000);
+    expect(offers).toBe(7);
+    releaseOffer();
+    await expectConnected(client.page, host.page);
+    await expect(host.page.getByRole('table', { name: 'Open invites' })).toContainText('1/2');
+  } finally {
+    releaseOffer();
+    await Promise.all([host.context.close(), client.context.close()]);
+  }
+});
+
 test('internet reconnect uses the same grant and stops after explicit Disconnect or revocation', async ({ browser }, info) => {
   test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses local migrated PostgreSQL and controlled signaling faults.');
   test.setTimeout(90_000);
@@ -121,12 +181,30 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     const grant = host.page.getByRole('table', { name: 'Invite devices' }).getByRole('row').nth(1);
     await expect(grant).toContainText('Listener');
 
+    await client.page.clock.install();
+    await signalNetwork(client.page, false);
+    await forceTransportFailure(client.page);
+    const offline = client.page.getByText(`This device is offline. Waiting to reconnect to ${name}.`);
+    await expect(offline).toBeVisible();
+    await client.page.clock.fastForward(10 * 60_000);
+    await expect(offline).toBeVisible();
+    expect(offers).toBe(3);
+    await client.context.addInitScript(() => { Object.defineProperty(navigator, 'onLine', { configurable: true, value: false }); });
+    await client.page.reload();
+    await expect(offline).toBeVisible();
+    expect(offers).toBe(3);
+    await signalNetwork(client.page, true);
+    await expectConnected(client.page, host.page);
+    expect(offers).toBe(4);
+    expect(claims).toBe(1);
+
     await forceTransportFailure(client.page);
     await client.page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     const disconnectCount = offers;
     await client.page.reload();
     const reconnect = client.page.getByRole('button', { name: `Reconnect to ${name}` });
     await expect(reconnect).toBeEnabled();
+    await signalNetwork(client.page, true);
     expect(offers).toBe(disconnectCount);
     await reconnect.click();
     await expectConnected(client.page, host.page);
@@ -135,6 +213,7 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     await expect(client.page.getByRole('alert')).toContainText('This device no longer has access.');
     await client.page.reload();
     await expect(reconnect).toBeEnabled();
+    await signalNetwork(client.page, true);
     const revokeCount = offers;
     await reconnect.click();
     await expect(client.page.getByRole('alert')).toContainText('Invite access is unavailable');
@@ -153,7 +232,7 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
   }
 });
 
-test('saved internet access stops locally at its effective expiry', async ({ browser }, info) => {
+test('parked internet access stops locally at its effective expiry', async ({ browser }, info) => {
   test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses local migrated PostgreSQL and an advanced client clock.');
   test.setTimeout(90_000);
   const backend = await hostedTestBackend();
@@ -181,11 +260,16 @@ test('saved internet access stops locally at its effective expiry', async ({ bro
     const { expires_at } = await (await claimed).json() as { expires_at: string };
     expect(Number.isFinite(Date.parse(expires_at))).toBe(true);
     await expectConnected(client.page, host.page);
-    await client.page.clock.setFixedTime(new Date(Date.parse(expires_at) + 1000));
-    await client.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await client.page.clock.install();
+    await signalNetwork(client.page, false);
+    await forceTransportFailure(client.page);
+    await expect(client.page.getByText(/This device is offline/)).toBeVisible();
+    const remaining = Date.parse(expires_at) - await client.page.evaluate(() => Date.now());
+    await client.page.clock.fastForward(remaining + 1000);
     await expect(client.page.getByRole('alert')).toContainText('Invite access has expired.');
     await expect(client.page.getByLabel('Connection')).toBeHidden();
     await expect(client.page.getByRole('button', { name: `Reconnect to ${name}` })).toBeDisabled();
+    await signalNetwork(client.page, true);
     expect(offers).toBe(1);
   } finally {
     await Promise.all([host.context.close(), client.context.close()]);

@@ -36,7 +36,7 @@ export interface RemoteLive {
 interface RemoteView {
   phase: RemotePhase;
   error: string;
-  retry?: { label: string; attempt: number; total: number };
+  retry?: { label: string; attempt: number; total: number; state: 'quick' | 'waiting' | 'offline' | 'trying' };
   role?: RoleSummary;
   live: RemoteLive;
   mode: BandwidthMode;
@@ -80,6 +80,14 @@ export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', l
 export interface SavedReceiver { host: string; label: string; endpoint?: string }
 export type ReconnectTarget = `lan:${string}` | `invite:${string}`;
 const reconnectKey = 'dsdweb.remote.reconnect';
+const retryKey = 'dsdweb.remote.retry';
+const retryDelays = [1000, 4000, 12_000, 24_000];
+const waitingDelay = 60_000;
+const wakeDelay = 30_000;
+const mailboxDelay = 40_000;
+const maxTimerDelay = 2_147_483_647;
+const reconnectWindowEvents = ['online', 'offline', 'pageshow'] as const;
+const reconnectDocumentEvents = ['visibilitychange', 'resume'] as const;
 
 export function loadReconnectTarget(): ReconnectTarget | undefined {
   try {
@@ -92,6 +100,23 @@ function rememberReconnectTarget(target?: ReconnectTarget) {
   try {
     if (target) localStorage.setItem(reconnectKey, target);
     else localStorage.removeItem(reconnectKey);
+  } catch { /* Storage may be disabled. */ }
+}
+
+interface RetrySchedule { attempt: number; at: number; wakeAt: number }
+
+function savedRetry(target: ReconnectTarget): RetrySchedule | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(retryKey) ?? 'null');
+    if (saved?.target === target && Number.isInteger(saved.attempt) && saved.attempt >= 0 && saved.attempt <= retryDelays.length
+      && Number.isFinite(saved.at) && Number.isFinite(saved.wakeAt)) return saved;
+  } catch { /* Storage may be disabled. */ }
+}
+
+function rememberRetry(target?: ReconnectTarget, schedule?: RetrySchedule) {
+  try {
+    if (target && schedule) localStorage.setItem(retryKey, JSON.stringify({ target, ...schedule }));
+    else localStorage.removeItem(retryKey);
   } catch { /* Storage may be disabled. */ }
 }
 
@@ -129,8 +154,10 @@ interface ConnectionRun {
   identityName: string;
   access?: ReconnectAccess;
   readyToRetry: boolean;
+  schedule?: RetrySchedule;
   timer?: ReturnType<typeof setTimeout>;
-  wake?: () => void;
+  expiryTimer?: ReturnType<typeof setTimeout>;
+  wake?: (event?: Event) => void;
   attempt: number;
 }
 
@@ -444,11 +471,20 @@ export function connectThrough(signaling: Signaling, server: SavedReceiver, devi
   { identityName = 'device', access, resume, needsAdmission }: ConnectionOptions = {}) {
   if (pageLeaving || (resume && (run || !access || loadReconnectTarget() !== access.target))) return Promise.resolve(false);
   stopRun();
-  if (!resume) rememberReconnectTarget(needsAdmission ? undefined : access?.target);
+  if (!resume) {
+    rememberRetry();
+    rememberReconnectTarget(needsAdmission ? undefined : access?.target);
+  }
+  const saved = resume && access ? savedRetry(access.target) : undefined;
   const current: ConnectionRun = { abort: new AbortController(), server, name: deviceName.trim() || 'Browser', identityName, access,
-    attempt: 0, readyToRetry: !needsAdmission };
+    attempt: saved?.attempt ?? 0, readyToRetry: !needsAdmission };
   run = current;
-  if (resume) { reconnect(current); return Promise.resolve(false); }
+  // An absolute access deadline applies even to a parked client or an in-flight offer.
+  scheduleAccessExpiry(current);
+  if (resume || (access && isInternetOffline(current))) {
+    waitToReconnect(current, saved ?? nextRetry(current));
+    return Promise.resolve(false);
+  }
   useRemote.setState({ phase: 'connecting', error: '', retry: undefined });
   return attemptConnection(current, signaling);
 }
@@ -458,6 +494,18 @@ function assertAccess(current: ConnectionRun) {
   if (expires !== undefined && (!Number.isFinite(expires) || expires <= Date.now())) {
     throw new RemoteError('denied', 'Invite access has expired. Ask the owner for a new invite.');
   }
+}
+
+function scheduleAccessExpiry(current: ConnectionRun) {
+  const expires = current.access?.expiresAt;
+  if (expires === undefined) return;
+  const check = () => {
+    if (run !== current) return;
+    try { assertAccess(current); }
+    catch (error) { connectionEnded(current, error); return; }
+    scheduleAccessExpiry(current);
+  };
+  current.expiryTimer = setTimeout(check, Math.min(maxTimerDelay, Math.max(0, expires - Date.now())));
 }
 
 async function attemptConnection(current: ConnectionRun, signaling: Signaling) {
@@ -471,6 +519,7 @@ async function attemptConnection(current: ConnectionRun, signaling: Signaling) {
     const pending = await createClientOffer({ rtcConfig: current.server.endpoint ? undefined : internetRtcConfig });
     if (signal.aborted) { pending.cancel(); return false; }
     offer = pending;
+    assertAccess(current);
     // Leave time for the mailbox's 35 s answer window but bound stalled HTTP requests too.
     const answer = await adapter.offer(pending.offer, AbortSignal.any([signal, AbortSignal.timeout(42_000)]));
     signal.throwIfAborted();
@@ -483,36 +532,57 @@ async function attemptConnection(current: ConnectionRun, signaling: Signaling) {
   }
 }
 
-const retryDelays = [1000, 4000, 12_000, 24_000];
+function isInternetOffline(current: ConnectionRun) {
+  // A LAN bridge can still be usable when the browser reports no internet connection.
+  return !current.server.endpoint && navigator.onLine === false;
+}
 
-function reconnect(current: ConnectionRun, minimumDelay = 0) {
+function nextRetry(current: ConnectionRun, minimumDelay = 0): RetrySchedule {
+  const now = Date.now();
+  const quickDelay = retryDelays[current.attempt];
+  return { attempt: current.attempt, at: now + Math.max(minimumDelay, quickDelay ?? waitingDelay),
+    wakeAt: now + Math.max(minimumDelay, quickDelay ?? wakeDelay) };
+}
+
+function waitToReconnect(current: ConnectionRun, schedule: RetrySchedule) {
   if (!current.access || run !== current) return;
   const access = current.access;
-  const delay = Math.max(minimumDelay, retryDelays[current.attempt] ?? 0);
-  const readyAt = Date.now() + delay;
-  const offlineUntil = readyAt + 60_000;
-  useRemote.setState({ phase: 'reconnecting', error: '', retry: {
-    label: current.server.label, attempt: ++current.attempt, total: retryDelays.length,
-  } });
-  const wake = () => {
-    if (run !== current) return;
+  // Only a still-intended receiver may publish retry state that a reload can restore.
+  if (loadReconnectTarget() === access.target) rememberRetry(access.target, schedule);
+  const quick = current.attempt < retryDelays.length;
+  const retry = { label: current.server.label, attempt: current.attempt + 1, total: retryDelays.length };
+  const show = (state: NonNullable<RemoteView['retry']>['state']) => {
+    useRemote.setState({ phase: 'reconnecting', error: '', retry: { ...retry, state } });
+  };
+  let due = schedule.at;
+  const wake = (event?: Event) => {
+    if (run !== current || current.wake !== wake || (event?.type === 'visibilitychange' && document.hidden)) return;
     clearTimeout(current.timer);
     try { assertAccess(current); }
     catch (error) { connectionEnded(current, error); return; }
     const now = Date.now();
-    // A LAN bridge can still be usable when the browser reports no internet connection.
-    const offline = !current.server.endpoint && navigator.onLine === false;
-    const due = now < readyAt ? readyAt : offline ? offlineUntil : now;
-    if (due > now) {
-      current.timer = setTimeout(wake, Math.min(due, access.expiresAt ?? Infinity) - now);
+    const offline = isInternetOffline(current);
+    // Wake events can shorten the long wait, but cannot bypass the rate limit or an occupied mailbox.
+    if (event && event.type !== 'offline' && !offline && due > schedule.wakeAt) {
+      due = schedule.wakeAt;
+      if (loadReconnectTarget() === access.target) rememberRetry(access.target, { ...schedule, at: due });
+    }
+    if (offline || due > now) {
+      show(offline ? 'offline' : quick ? 'quick' : 'waiting');
+      if (!offline) current.timer = setTimeout(wake, Math.min(maxTimerDelay, due - now));
       return;
     }
     cancelReconnectTimer(current);
-    if (offline) finishConnection(current, 'This device is offline. Reconnect when the network returns.');
-    else void attemptConnection(current, access.signaling);
+    if (quick) current.attempt++;
+    // Reloading while an offer is in flight must not reset a slow retry to the initial burst.
+    current.schedule = nextRetry(current);
+    if (loadReconnectTarget() === access.target) rememberRetry(access.target, current.schedule);
+    show(quick ? 'quick' : 'trying');
+    void attemptConnection(current, access.signaling);
   };
   current.wake = wake;
-  window.addEventListener('online', wake);
+  for (const event of reconnectWindowEvents) window.addEventListener(event, wake);
+  for (const event of reconnectDocumentEvents) document.addEventListener(event, wake);
   wake();
 }
 
@@ -521,18 +591,17 @@ function connectionEnded(current: ConnectionRun, error: unknown) {
   const phase = useRemote.getState().phase;
   const transient = (error instanceof RemoteError && ['closed', 'timeout', 'busy'].includes(error.code))
     || (error instanceof DOMException && error.name === 'TimeoutError');
-  if (current.access && current.readyToRetry && transient && current.attempt < retryDelays.length) {
+  if (current.access && current.readyToRetry && transient) {
     try {
       assertAccess(current);
       clearConnection();
       // An unanswered hosted offer occupies its grant's mailbox for 40 s, including across reloads.
-      reconnect(current, error instanceof RemoteError && error.code === 'busy' ? 40_000 : 0);
+      waitToReconnect(current, nextRetry(current, error instanceof RemoteError && error.code === 'busy' ? mailboxDelay : 0));
       return;
     } catch (expired) { error = expired; }
   }
   const detail = error instanceof Error ? error.message : 'Could not connect to the receiver.';
-  finishConnection(current, transient && current.attempt >= retryDelays.length ? `Could not reconnect. ${detail}` : detail,
-    phase === 'connecting' && !current.attempt ? 'idle' : 'closed');
+  finishConnection(current, detail, phase === 'connecting' ? 'idle' : 'closed');
 }
 
 function finishConnection(current: ConnectionRun, detail: string, phase: RemotePhase = 'closed') {
@@ -543,24 +612,13 @@ function finishConnection(current: ConnectionRun, detail: string, phase: RemoteP
 /** An ICE failure can be immediate; a disconnected ICE state or a suspended tab needs a fresh liveness check. */
 function watchConnection(next: ClientConnection, current: ConnectionRun) {
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
   let confirmed = false;
   let lastProbeAt = 0;
   const lost = () => connectionEnded(current, new RemoteError('closed', 'Connection lost.'));
-  const stillAllowed = () => {
-    try { assertAccess(current); }
-    catch (error) { connectionEnded(current, error); return false; }
-    return true;
-  };
-  const scheduleExpiry = () => {
-    const expires = current.access?.expiresAt;
-    if (expires !== undefined && stillAllowed()) {
-      expiry = setTimeout(scheduleExpiry, Math.min(2_147_483_647, Math.max(0, expires - Date.now())));
-    }
-  };
   const probe = () => {
     clearTimeout(heartbeat);
-    if (!stillAllowed()) return;
+    try { assertAccess(current); }
+    catch (error) { connectionEnded(current, error); return; }
     try {
       lastProbeAt = Date.now();
       heartbeat = setTimeout(() => {
@@ -569,7 +627,11 @@ function watchConnection(next: ClientConnection, current: ConnectionRun) {
         else lost();
       }, 7000);
       next.ping(() => {
-        if (confirmed) current.attempt = 0;
+        if (confirmed && current.attempt) {
+          current.attempt = 0;
+          current.schedule = undefined;
+          if (loadReconnectTarget() === current.access?.target) rememberRetry();
+        }
         confirmed = true;
         clearTimeout(heartbeat);
         heartbeat = setTimeout(probe, 5000);
@@ -585,14 +647,14 @@ function watchConnection(next: ClientConnection, current: ConnectionRun) {
   peer?.addEventListener('connectionstatechange', stateChanged);
   window.addEventListener('online', probe);
   document.addEventListener('visibilitychange', visible);
+  document.addEventListener('resume', probe);
   heartbeat = setTimeout(probe, 5000);
-  if (current.access?.expiresAt !== undefined) expiry = setTimeout(scheduleExpiry, 0);
   return () => {
     clearTimeout(heartbeat);
-    clearTimeout(expiry);
     peer?.removeEventListener('connectionstatechange', stateChanged);
     window.removeEventListener('online', probe);
     document.removeEventListener('visibilitychange', visible);
+    document.removeEventListener('resume', probe);
   };
 }
 
@@ -678,19 +740,28 @@ function clearConnection() {
 function stopRun() {
   const old = run;
   run = undefined;
-  if (old) cancelReconnectTimer(old);
+  if (old) {
+    cancelReconnectTimer(old);
+    clearTimeout(old.expiryTimer);
+  }
   old?.abort.abort();
   clearConnection();
 }
 
 function cancelReconnectTimer(current: ConnectionRun) {
   clearTimeout(current.timer);
-  if (current.wake) window.removeEventListener('online', current.wake);
+  const wake = current.wake;
+  if (!wake) return;
+  for (const event of reconnectWindowEvents) window.removeEventListener(event, wake);
+  for (const event of reconnectDocumentEvents) document.removeEventListener(event, wake);
   current.wake = undefined;
 }
 
 export function stopRememberedConnection(target?: ReconnectTarget) {
-  if (!target || loadReconnectTarget() === target) rememberReconnectTarget();
+  if (!target || loadReconnectTarget() === target) {
+    rememberRetry();
+    rememberReconnectTarget();
+  }
   if (!target || run?.access?.target === target) {
     stopRun();
     useRemote.setState({ phase: 'idle', error: '', retry: undefined });
@@ -722,10 +793,22 @@ export async function chooseReceiver(id: string) {
 
 export function disconnect() { clearPendingJoin(); stopRememberedConnection(); }
 
-// A page leaving (including bfcache) releases its transport; only an explicit stop clears the saved target.
+// A page leaving (including bfcache) releases its transport without clearing the saved intent.
 window.addEventListener('pagehide', () => {
   pageLeaving = true;
   if (!run) return;
+  const target = run.access?.target;
+  if (target && loadReconnectTarget() === target && run.attempt === retryDelays.length && !run.wake) {
+    // A reload can happen during a long HTTP/RTC attempt after its initial cooldown has elapsed.
+    // Preserve a full cooldown from page exit without losing an existing mailbox delay.
+    const schedule = nextRetry(run);
+    const previous = run.schedule;
+    if (previous) {
+      schedule.at = Math.max(schedule.at, previous.at);
+      schedule.wakeAt = Math.max(schedule.wakeAt, previous.wakeAt);
+    }
+    rememberRetry(target, schedule);
+  }
   stopRun();
   useRemote.setState({ phase: 'idle', error: '', retry: undefined });
 });

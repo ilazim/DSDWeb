@@ -201,10 +201,15 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
     void join(opened);
   });
 
+  const connectionStatus = !retry ? 'Connecting to the receiver…'
+    : retry.state === 'offline' ? `This device is offline. Waiting to reconnect to ${retry.label}.`
+    : retry.state === 'waiting' ? `${retry.label} hasn’t answered. Waiting to retry automatically.`
+    : retry.state === 'trying' ? `Reconnecting to ${retry.label}…`
+    : `Reconnecting to ${retry.label}… Attempt ${retry.attempt} of ${retry.total}.`;
   return <section aria-labelledby="internet-title">
     <Head title="Connect with an invite" id="internet-title" />
     {(retry || connecting) && <div className="btns">
-      <p className="note" role="status">{retry ? `Reconnecting to ${retry.label}… Attempt ${retry.attempt} of ${retry.total}.` : 'Connecting to the receiver…'}</p>
+      <p className="note" role="status">{connectionStatus}</p>
       <button type="button" className="btn" onClick={() => { setLink(''); disconnect(); }}>Disconnect</button>
     </div>}
     <p className="note">Open the owner’s link or paste their invite key below. The same form works on a local network or over the internet. No account is needed.</p>
