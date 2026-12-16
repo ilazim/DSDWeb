@@ -104,6 +104,9 @@ function ExtraReceiver({ id, name, service, remove }: { id: string; name: string
     <SourcePanel receiver={id} busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'}
       live={replay.live} onStart={replay.start} onStop={replay.stop} />
     <AudioPanel audio={replay.audio} error={replay.audioError} />
+    <label className="check"><input type="checkbox" checked={replay.recording}
+      onChange={(event) => replay.setRecording(event.target.checked)} /> Record calls on {name}</label>
+    {replay.captureError && <p className="alert" role="alert">{replay.captureError}</p>}
     <LockSection service={service} receiver={id} />
   </section>;
 }

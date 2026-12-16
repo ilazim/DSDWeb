@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Link } from './channel';
 import { AuditLog } from './audit';
-import { HostConnection, type AuditEntry } from './host';
+import { HostConnection, type AuditEntry, type HostOptions } from './host';
 import type { HostDatabase, MemberRecord } from './host-db';
 import type { DirectoryEntry } from './directory';
 import { safetyNumber, type Identity } from './identity';
@@ -14,6 +14,7 @@ import { acceptOffer, type PeerOptions } from './peer';
 import { maxReceivers, type InputKind, type ReceiverEntry, type Topic } from './protocol';
 import { summarizePeerStats, type PeerStats } from './dashboard';
 import { encodeSignal, type SignalingAdapter } from './signaling';
+import type { RecordingSource } from './recordings';
 import { downsampleSpectrum, encodeSpectrum, spectrumBins } from './spectrum';
 
 export interface HostServiceOptions {
@@ -27,7 +28,8 @@ export interface HostServiceOptions {
   /** The host's talkgroup names, shared read-only with clients and limited per role by the connection. */
   names?(): { id: number; name: string }[];
   /** Pages of past events or recordings. Each item is filtered for the asking role before it is sent. */
-  history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver?: string): Promise<{ items: unknown[]; next?: number }>;
+  history?: HostOptions['history'];
+  recording?: RecordingSource;
   /** A `HostAudio`: every connection is attached to it, so each client gets the audio its role allows. */
   audio?: { attach(connection: HostConnection, receiver?: string): () => void; setReceiver?(connection: HostConnection, receiver: string): void };
   /** How often each client gets a health line, in ms (default 3000). */
@@ -363,6 +365,7 @@ export class HostService {
       execute: (command, params, { receiver }) => receiver === defaultReceiverId
         ? this.#options.command(command, params) : this.#options.command(command, params, receiver),
       ...(this.#options.history ? { history: this.#options.history } : {}),
+      recording: this.#options.recording,
       audit: (event) => this.#record(event, entry.info),
     });
     entry.connection = connection;
