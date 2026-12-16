@@ -2,6 +2,7 @@
 import { expect, firefox, test, webkit, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { openShare } from './remote-helpers';
 
 const shots = process.env.DSDWEB_SHOT_DIR;
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
@@ -23,7 +24,7 @@ async function open(browser: Browser, url: string, width = 1280) {
 
 async function pair(host: Page, client: Page, role: string, name: string, firstTime = true) {
   if (firstTime) {
-    await host.getByRole('tab', { name: 'Share' }).click();
+    await openShare(host);
     await host.getByLabel('Share this receiver').check();
   }
   await host.getByLabel('Invite role').selectOption({ label: role });
@@ -31,8 +32,10 @@ async function pair(host: Page, client: Page, role: string, name: string, firstT
   await host.getByRole('button', { name: 'Create invite' }).click();
   const invite = await host.getByLabel('Invite text').inputValue();
   await client.getByRole('tab', { name: 'Remote' }).click();
+  const offline = client.getByRole('button', { name: 'Pair without internet' });
+  if (await offline.isVisible()) await offline.click();
   await client.getByLabel('Invite', { exact: true }).fill(invite);
-  await client.getByLabel('Device name').fill(name);
+  await client.getByLabel('Device name', { exact: true }).fill(name);
   await client.getByRole('button', { name: 'Create offer' }).click();
   await host.getByLabel('Offer code').fill(await client.getByLabel('Offer code').inputValue());
   await host.getByRole('button', { name: 'Review offer' }).click();
@@ -142,7 +145,7 @@ test('host radio names appear on a permitted call and its event history', async 
     const source = (await clientCall.getByRole('cell').nth(3).textContent())?.trim();
     expect(source).toMatch(/^[1-9]\d*$/);
     await expect(host.getByRole('status')).toHaveText('Replay complete', { timeout: 30_000 });
-    await host.getByRole('tab', { name: 'Share' }).click();
+    await openShare(host);
     const names = host.getByRole('region', { name: 'Radio names' });
     await expect(names.getByLabel('Radio name system')).toHaveValue(/P25 /);
     const csv = `id,name\n${source},Engine 21\n`;
@@ -161,7 +164,7 @@ test('host radio names appear on a permitted call and its event history', async 
     await names.getByRole('button', { name: 'Save radio names' }).click();
     await expect(names.getByText('Saved radio names.')).toBeVisible();
     await host.reload();
-    await host.getByRole('tab', { name: 'Share' }).click();
+    await openShare(host);
     await expect(names.getByLabel('Radio names CSV')).toHaveValue(csv);
   } finally { await close(); }
 });

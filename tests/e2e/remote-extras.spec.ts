@@ -2,7 +2,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { openApp, pair } from './remote-helpers';
+import { openApp, pair, openShare } from './remote-helpers';
 
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
 const receiverIdentity = (panel: Locator) => panel.getByLabel('Receiver identity').locator('dd').innerText();
@@ -44,7 +44,7 @@ test('the dashboard and Wake Lock follow sharing; two clients hear only their ch
       } } });
       Object.assign(window, { wakeTest: { count: () => requests, release: () => current?.release() } });
     });
-    await h.getByRole('tab', { name: 'Share' }).click();
+    await openShare(h);
     const hostHealth = h.getByLabel('Host health');
     await expect(hostHealth).toContainText('Off');
     await h.getByLabel('Share this receiver').check();
@@ -80,13 +80,13 @@ test('the dashboard and Wake Lock follow sharing; two clients hear only their ch
     await expect(delayed.page.getByLabel('Receiver health')).toContainText('Main receiver · Up');
     await expect(delayed.page.getByRole('row', { name: 'Slot 1 call' })).toContainText('TG 1');
     const liveAt = Date.now();
-    await h.getByRole('tab', { name: 'Share' }).click();
+    await openShare(h);
     const secondStart = Date.now();
     await second.getByRole('button', { name: 'Start decode' }).click();
     await expect(direct.page.getByLabel('Receiver health')).toContainText('Receiver 2 · Up');
     await h.getByRole('tab', { name: 'Monitor' }).click();
     await expect(direct.page.getByLabel('Receiver health')).toContainText('Receiver 2 · Up');
-    await h.getByRole('tab', { name: 'Share' }).click();
+    await openShare(h);
     expect(await receiverIdentity(second)).toBe(secondId);
     await expect(second.getByLabel('Input source')).toHaveValue('iq');
     await expect(direct.page.getByLabel('Select receiver')).toHaveValue(secondId);
@@ -124,7 +124,7 @@ test('a saved receiver restriction does not grant the replacement that reuses it
   const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, url)]);
   try {
     const h = host.page;
-    await h.getByRole('tab', { name: 'Share' }).click();
+    await openShare(h);
     await h.getByRole('button', { name: 'Add receiver' }).click();
     const second = h.getByRole('region', { name: 'Receiver 2', exact: true });
     const oldId = await receiverIdentity(second);

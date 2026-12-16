@@ -19,7 +19,10 @@ export interface DirectoryRows {
   members: { user_id: string; role_id: string; expires_at: string | null }[];
   devices: { user_id: string; device_key: string; proof: string | null; claim: string | null }[];
   roles: Parameters<typeof roleFromRow>[0][];
+  grants?: { id: string; device_key: string; role_id: string; expires_at: string | null }[];
 }
+
+export const inviteGrantId = (grantId: string) => `invite:${grantId}`;
 
 /**
  * Turns the account rows into what the host acts on. A device is listed only if its key proof verifies for exactly one account,
@@ -34,19 +37,30 @@ export async function buildDirectory(rows: DirectoryRows, now = Date.now()): Pro
     if (!member || !device.proof) continue;
     claims.push({ userId: device.user_id, deviceKey: device.device_key, proof: device.proof, claim: device.claim, roleId: member.role_id, expiresAt: member.expires_at });
   }
-  const out: DirectoryEntry[] = [];
+  const entries: DirectoryEntry[] = [];
   for (const key of new Set(claims.map((claim) => claim.deviceKey))) {
     const holder = await deviceHolder(rows.serverId, key, claims, now);
     if (!holder) continue;
-    const entry: DirectoryEntry = { clientKey: key, userId: holder.userId, role: holder.roleId };
-    if (holder.expiresAt) entry.expiresAt = Date.parse(holder.expiresAt);
-    if (!isBuiltinRoleId(holder.roleId)) {
-      const row = rows.roles.find((role) => role.id === holder.roleId);
-      const def = row && roleFromRow(row);
-      if (!def) continue;
-      entry.roleDef = def;
-    }
-    out.push(entry);
+    entries.push({ clientKey: key, userId: holder.userId, role: holder.roleId,
+      ...(holder.expiresAt ? { expiresAt: Date.parse(holder.expiresAt) } : {}) });
   }
-  return out;
+  for (const grant of rows.grants ?? []) {
+    const expiresAt = grant.expires_at ? Date.parse(grant.expires_at) : undefined;
+    if (expiresAt !== undefined && expiresAt <= now) continue;
+    // The mailbox requires a signed offer from this exact device and the live handshake challenges it again.
+    entries.push({ clientKey: grant.device_key, userId: inviteGrantId(grant.id), role: grant.role_id,
+      ...(expiresAt === undefined ? {} : { expiresAt }) });
+  }
+  const keys = new Map<string, number>();
+  for (const entry of entries) keys.set(entry.clientKey, (keys.get(entry.clientKey) ?? 0) + 1);
+  return entries.flatMap((entry) => {
+    if (keys.get(entry.clientKey) !== 1) return [];
+    if (!isBuiltinRoleId(entry.role)) {
+      const row = rows.roles.find((role) => role.id === entry.role);
+      const roleDef = row && roleFromRow(row);
+      if (!roleDef) return [];
+      return [{ ...entry, roleDef }];
+    }
+    return [entry];
+  });
 }

@@ -34,6 +34,9 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
 test('the explicit remote link works on a desktop browser without mounting a host', async ({ page }, info) => {
   await page.goto(`${String(info.config.metadata.previewURL)}/?remote=1`);
   await expect(page.getByRole('main', { name: 'Remote client' })).toBeVisible();
+  // With the hosted project configured the one-invite box leads and the offline pairing form sits behind a button.
+  const offline = page.getByRole('button', { name: 'Pair without internet' });
+  if (await offline.isVisible()) await offline.click();
   await expect(page.getByLabel('Invite', { exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Monitor' })).toHaveCount(0);
 });

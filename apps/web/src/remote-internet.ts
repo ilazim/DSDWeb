@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { RealtimeClientLike } from '@dsdweb/remote';
-import { createRemoteDirectory, type AccountSession } from '@dsdweb/sync';
+import { createInviteAccess, createRemoteDirectory, createSyncClient, type AccountSession } from '@dsdweb/sync';
 import { useEffect, useState } from 'react';
 import { defaultAdapter, syncClient } from './account-sync';
 
 /** Internet mode needs the hosted project. Without its configuration (the accounts flag is off) it stays hidden. */
 export const internetAvailable = Boolean(syncClient && defaultAdapter);
 export const directory = syncClient && createRemoteDirectory(syncClient);
+// A second client with no session: invite redemption sends only the publishable key, even in a signed-in browser.
+const inviteClient = createSyncClient({
+  VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
+}, { accessToken: async () => null });
+export const inviteAccess = inviteClient && createInviteAccess(inviteClient);
 
 const joinKey = 'dsdweb.remote.join';
 const tokenPattern = /^[A-Za-z0-9_-]{22,64}$/;
@@ -33,7 +38,7 @@ let pending: InternetInvite | undefined;
 
 /**
  * The token travels in the URL fragment, which the browser never sends to a server. It is taken out of the address bar at once,
- * and kept for this tab only, so that a sign-in in between does not lose it.
+ * and kept for this tab only, so a failed or interrupted redemption can be retried.
  */
 function takeFromLocation() {
   try {
@@ -48,6 +53,19 @@ function takeFromLocation() {
 if (typeof location !== 'undefined' && internetAvailable) takeFromLocation();
 
 export const pendingJoin = () => pending;
+const joinListeners = new Set<(invite: InternetInvite) => void>();
+/** Calls back when an invite link is opened in an already open tab. The fragment is parsed once, so every subscriber sees it. */
+export function onJoinLink(listener: (invite: InternetInvite) => void): () => void {
+  joinListeners.add(listener);
+  return () => { joinListeners.delete(listener); };
+}
+if (typeof window !== 'undefined' && internetAvailable) {
+  window.addEventListener('hashchange', () => {
+    if (!location.hash.includes('join=')) return;
+    takeFromLocation();
+    if (pending) for (const listener of joinListeners) listener(pending);
+  });
+}
 export function clearPendingJoin() {
   pending = undefined;
   try { sessionStorage.removeItem(joinKey); } catch { /* Storage may be disabled. */ }
@@ -66,7 +84,7 @@ export function internetHostKey(serverId: string, directoryKey: string, inviteKe
   // A failed redemption must not let a later click on the joined receiver bypass the invite's pin.
   if (inviteKey && !saved) rememberInternetHost(serverId, inviteKey);
   if ((saved && saved !== directoryKey) || (inviteKey && inviteKey !== directoryKey)) {
-    throw new Error('The receiver key does not match the invite or a previous connection. Ask the owner to verify the receiver.');
+    throw new Error('The receiver key does not match the invite or a previous connection. Ask the owner for a new invite.');
   }
   return inviteKey ?? saved ?? directoryKey;
 }

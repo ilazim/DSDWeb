@@ -19,6 +19,7 @@ export {
   RealtimeSignaling, signalingTopic, type RealtimeChannelLike, type RealtimeClientLike, type RealtimeSignalingOptions, type PresenceEntry,
 } from './realtime-signaling';
 export type { SignalSender } from './signaling';
+export { InviteSignaling } from './invite-signaling';
 export { createInvite, decodeInvite, inviteRoleIds, type Invite } from './invite';
 export * from './roles';
 export * from './lock';
@@ -33,5 +34,5 @@ export {
 } from './spectrum';
 export { HostService, type HostServiceOptions, type PairReview, type ConnectedClient, type ClientDetails, type ReceiverInfo, type ReceiverState, type DirectorySource } from './host-service';
 export { encodePairOffer, decodePairOffer, type PairOffer } from './pairing';
-export { createClientOffer, acceptOffer, type ClientOffer, type HostAnswer, type PeerOptions } from './peer';
+export { createClientOffer, acceptOffer, internetRtcConfig, type ClientOffer, type HostAnswer, type PeerOptions } from './peer';
 export * from './dashboard';
