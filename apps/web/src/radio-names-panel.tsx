@@ -10,11 +10,12 @@ export function RadioNamesPanel({ receiver, store }: { receiver: string; store: 
   const events = store((state) => state.events);
   const lists = useRadioNames((state) => state.receivers.get(receiver));
   const [selected, setSelected] = useState('');
-  const scopes = [...new Set([...calls, ...events].flatMap(({ radio_scope }) => radio_scope ? [radio_scope] : []))];
-  for (const scope of lists?.keys() ?? []) if (!scopes.includes(scope)) scopes.push(scope);
+  const known = new Set(lists?.keys());
+  for (const { radio_scope } of [...calls, ...events]) if (radio_scope) known.add(radio_scope);
+  if (selected) known.add(selected);
+  const scopes = [...known];
   // Pin the scope once the host interacts with the editor; new telemetry may reorder the options.
   const scope = selected || scopes[0];
-  if (scope && !scopes.includes(scope)) scopes.push(scope);
   const saved = scope ? lists?.get(scope)?.csv : undefined;
 
   return <section aria-label="Radio names">
