@@ -23,6 +23,10 @@ export interface HostServiceOptions {
   /** The latest frame of each topic, sent to a client when it joins. Filtered per role like every other frame. */
   snapshot?(): [Topic, unknown][];
   peer?: PeerOptions;
+  /** The host's talkgroup names, shared read-only with clients and limited per role by the connection. */
+  names?(): { id: number; name: string }[];
+  /** Pages of past events or recordings. Each item is filtered for the asking role before it is sent. */
+  history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }): Promise<{ items: unknown[]; next?: number }>;
   /** A `HostAudio`: every connection is attached to it, so each client gets the audio its role allows. */
   audio?: { attach(connection: HostConnection): () => void };
   maxClients?: number;
@@ -238,6 +242,7 @@ export class HostService {
         return role;
       },
       execute: (command, params) => this.#options.command(command, params),
+      ...(this.#options.history ? { history: this.#options.history } : {}),
       audit: (event) => this.#record(event, entry.info),
     });
     entry.connection = connection;
@@ -247,6 +252,7 @@ export class HostService {
       entry.info.role = connection.role ?? entry.info.role;
       entry.info.since = this.#now();
       void this.members.touch(expectedKey).catch(() => undefined);
+      if (this.#options.names) connection.publishNames(this.#options.names());
       for (const [topic, data] of this.#options.snapshot?.() ?? []) connection.publish(topic, data);
       this.#pushLock();
       this.#changed();
@@ -429,9 +435,15 @@ export class HostService {
     for (const { connection } of this.#connections) connection.publish(topic, data);
   }
 
+  /** Sends the current talkgroup names to every client again, after the host's lists changed. */
+  publishNames() {
+    const names = this.#options.names?.();
+    if (names) for (const { connection } of this.#connections) connection.publishNames(names);
+  }
+
   /** Offers a spectrum snapshot: at most 10 per second, 256 bins, and only to roles with `live.spectrum`. */
   publishSpectrum(values: ArrayLike<number>, rate: number, centerHz?: number): boolean {
-    const wanted = [...this.#connections].filter(({ connection }) => connection.role && hasPermission(connection.role, 'live.spectrum'));
+    const wanted = [...this.#connections].filter(({ connection }) => connection.wantsSpectrum);
     const now = this.#now();
     if (!wanted.length || now - this.#lastSpectrum < (this.#options.spectrumIntervalMs ?? 100) || values.length < 2) return false;
     this.#lastSpectrum = now;

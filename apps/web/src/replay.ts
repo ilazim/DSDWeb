@@ -4,7 +4,8 @@ import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
 import { useEffect, useRef, useState } from 'react';
 import { sessionPolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
-import { forwardTelemetry, liveHostService, setHostCommand } from './remote-host';
+import { bindEngineAudio } from '@dsdweb/remote';
+import { forwardTelemetry, hostAudio, liveHostService, setHostCommand } from './remote-host';
 import { appendLog, LOG_LIMIT, receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
 
@@ -37,6 +38,7 @@ export function useReplay(plots: boolean) {
       forwardTelemetry(message);
     });
     setHostCommand(engine.command);
+    const bound = bindEngineAudio(engine, hostAudio);
     let pending: string[] = [];
     let flush: ReturnType<typeof setTimeout> | undefined;
     const unlog = engine.onLog((line) => {
@@ -75,6 +77,7 @@ export function useReplay(plots: boolean) {
       revision.current++;
       setHostCommand(undefined);
       unsubscribe();
+      bound.unbind();
       unlog();
       clearTimeout(flush);
       unstatus();
@@ -94,6 +97,7 @@ export function useReplay(plots: boolean) {
     const timer = setInterval(() => {
       const service = liveHostService();
       if (!service?.enabled) return;
+      if (!service.clients().length) return;
       const frame = tap.read();
       if (frame && frame.spectrum.length > 1) service.publishSpectrum(frame.spectrum, frame.rate, useReceiver.getState().system?.center_freq_hz);
     }, 50);
@@ -137,7 +141,7 @@ export function useReplay(plots: boolean) {
       const keys = await selectedSessionKeys().catch(() => undefined);
       if (current !== revision.current) return;
       await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, visuals: plotsNow.current,
-        onPcm: recorder.pcm, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
+        onPcm: (bytes, format) => { recorder.pcm(bytes, format); hostAudio.onPcm(bytes, format); }, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
     } catch (error) {
       if (current === revision.current && useReceiver.getState().phase === 'Starting') {
         const source = liveInput.current;

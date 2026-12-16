@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiCommand } from '@dsdweb/shared';
-import { HostService, openHostDb, openIdentity, type Topic } from '@dsdweb/remote';
+import { HostAudio, HostService, openHostDb, openIdentity, type Topic } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
+import { useLists } from './lists-store';
 import { useReceiver } from './receiver-store';
 
 const bridge: { command?: ApiCommand } = {};
@@ -30,6 +31,25 @@ async function run(name: string, params?: Record<string, unknown>) {
   return reply;
 }
 
+/** One mixer for every client. The app feeds it through `bindEngineAudio` and `onPcm` in `replay.ts`; it costs nothing with no client attached. */
+export const hostAudio = new HostAudio();
+
+/** Talkgroup names from the selected group list, or from all saved lists when none is selected. Only plain numeric selectors have a single id. */
+function names(): { id: number; name: string }[] {
+  const { groups, groupId } = useLists.getState();
+  const rows = (groups.find((list) => list.id === groupId) ? [groups.find((list) => list.id === groupId)!] : groups).flatMap((list) => list.rows);
+  return rows.filter((row) => /^\d+$/.test(row.selector) && row.name).map((row) => ({ id: Number(row.selector), name: row.name }));
+}
+
+/** Past events for clients with `history.events`: the host's in-memory event list, newest first; `before` is the offset to continue from. */
+async function history(kind: 'events' | 'recordings', page: { before?: number; limit: number }) {
+  if (kind !== 'events') return { items: [] };
+  const { events } = useReceiver.getState();
+  const start = page.before ?? 0;
+  const items = events.slice(start, start + page.limit);
+  return { items, ...(start + items.length < events.length ? { next: start + items.length } : {}) };
+}
+
 /** Tests only: with the remote debug flag on, the lock may lapse sooner than 60 s (never later). */
 function testLockIdle(): number | undefined {
   try {
@@ -42,7 +62,8 @@ function testLockIdle(): number | undefined {
 export function hostService(): Promise<HostService> {
   pending ??= (async () => {
     const [identity, db] = await Promise.all([openIdentity('host'), openHostDb()]);
-    current = new HostService({ identity, db, command: run, snapshot, ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
+    current = new HostService({ identity, db, command: run, snapshot, audio: hostAudio, names, history, ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
+    useLists.subscribe((state, before) => { if (state.groups !== before.groups || state.groupId !== before.groupId) current?.publishNames(); });
     return current;
   })();
   pending.catch(() => { pending = undefined; });
