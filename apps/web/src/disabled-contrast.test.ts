@@ -20,13 +20,15 @@ const contrast = (a: string, b: string) => {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 };
 
-it.each(['dark', 'light', 'amber', 'red', 'oled', 'oled-red'])('disabled text keeps 4.5:1 contrast in the %s theme', (theme) => {
+const darkThemes = ['graphite', 'steel', 'phosphor', 'warm-night', 'high-contrast'];
+
+it.each(['dark', 'light', 'amber', 'red', 'oled', 'oled-red', ...darkThemes])('disabled text keeps 4.5:1 contrast in the %s theme', (theme) => {
   const body = block(theme);
   const disabled = token(body, 'disabled');
   expect(disabled).not.toBe('');
   for (const surface of ['bg', 'pane', 'field']) expect(contrast(disabled, token(body, surface))).toBeGreaterThanOrEqual(4.5);
   expect(contrast(disabled, token(body, 'text'))).toBeLessThan(contrast(token(body, 'muted'), token(body, 'bg')) + 3);
-  if (theme.startsWith('oled')) {
+  if (theme.startsWith('oled') || darkThemes.includes(theme)) {
     for (const surface of ['bg', 'pane', 'field']) expect(contrast(token(body, 'muted'), token(body, surface))).toBeGreaterThanOrEqual(4.5);
   }
   expect(css).toMatch(/:disabled[^}]*border-style:\s*dashed/);

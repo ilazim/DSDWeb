@@ -18,7 +18,8 @@ Planned: an instance with a radio can share it with other users. See the [Roadma
 | ![Light theme](docs/screenshots/monitor-light.png) | ![Amber theme](docs/screenshots/monitor-amber.png) | ![Red theme](docs/screenshots/monitor-red.png) |
 
 The screenshots show a replay of a test recording from the dsd-neo fixtures. Pick a color theme in the top bar,
-or choose System to follow the operating system's light or dark setting.
+or choose System to follow the operating system's light or dark setting. Dark themes include Graphite (the default),
+Steel, Phosphor, Warm night, High contrast, Dark (classic), OLED dark and OLED red.
 
 ## Status
 
@@ -29,7 +30,7 @@ trunked systems from an RTL-SDR in Chrome and Edge, and follows voice grants on 
 | --- | --- |
 | Decoder | dsd-neo in a Web Worker: P25 Phase 1 and 2, DMR, NXDN, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA presets, with the upstream I/Q fixtures passing in Node, Chrome and Edge |
 | Inputs | RTL-SDR over WebUSB (frequency, gain, PPM with automatic correction, bias tee, sample rate, recovery from dongle faults); microphone or virtual audio cable; WAV and I/Q files; the [local bridge](bridge/README.md) for rtl_tcp and SDR++ audio with rigctl |
-| Monitor | Readout with the exact system name (for example "DMR Tier III · Capacity Max") and site identity, calls with hold, skip and lock out, event and decoder logs, spectrum and waterfall with control and voice channel markers, constellation, eye diagram, signal quality, UTC and local clock; dark, light, amber, red, OLED dark and OLED red themes with a self-hosted font |
+| Monitor | Readout with the exact system name (for example "DMR Tier III · Capacity Max") and site identity, calls with hold, skip and lock out, event and decoder logs, spectrum and waterfall with control and voice channel markers, constellation, eye diagram, signal quality, UTC and local clock; light, amber, red, Graphite (the default dark theme), Steel, Phosphor, Warm night, High contrast, Dark (classic), OLED dark and OLED red themes with a self-hosted font |
 | Trunking | Follows voice grants with channel maps (edited in the app or imported as dsd-neo CSV) and talkgroup lists; follows only listed talkgroups, skips or mutes encrypted calls. **In-band follow** moves to voice channels inside the captured span without retuning the dongle; a span planner picks the tuner center and sample rate from the channel map and the grants heard |
 | Audio and recording | AudioWorklet playback with volume and mute; decoded calls recorded as WAV files in browser storage, with playback and download |
 | Keys and privacy | Single keys, keyrings, DMR talkgroup key maps and keystreams; key profiles stay in this browser and move between devices only as a passphrase-protected key file; positions from decoded traffic on a map; everything works without an account |

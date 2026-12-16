@@ -38,7 +38,7 @@ it('tracks system changes while set to System and ignores unknown saved values',
   localStorage.setItem('dsdweb.theme', 'neon');
   expect(loadTheme()).toBe('system');
   render(<Harness />);
-  expect(document.documentElement.dataset.theme).toBe('dark');
+  expect(document.documentElement.dataset.theme).toBe('graphite');
   prefersLight = true;
   listeners.forEach((listener) => listener());
   expect(document.documentElement.dataset.theme).toBe('light');
