@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Channel, Link } from './channel';
 import { randomToken } from './encoding';
-import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum } from './filter';
+import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum, type RadioNameLookup } from './filter';
 import { clientStatement, hostStatement, verifySignature, type Identity } from './identity';
 import { hasControl, mayTakeOver, type ControlLock } from './lock';
 import { defaultReceiverId, hasPermission, mayChooseReceiver, talkgroupAllowed, talkgroupLimit, type Role } from './permissions';
@@ -29,6 +29,7 @@ export interface HostOptions {
   /** A recording provider receives the role to page over permitted entries. Results are filtered again before sending. */
   history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver?: string, role?: Role): Promise<{ items: unknown[]; next?: number }>;
   recording?: RecordingSource;
+  radioNames?(receiver: string): RadioNameLookup;
   audit?(entry: AuditEntry): void;
   handshakeTimeoutMs?: number;
   /** The control lock shared by the connections of one host. Without it control commands are not serialized. */
@@ -238,7 +239,7 @@ export class HostConnection {
     const { reliable } = this.#options.link;
     if (this.#state !== 'ready' || !role || !reliable.open) return false;
     if (!modeAllowsTopic(this.#mode, topic)) return false;
-    const filtered = filterFrame(role, topic, data);
+    const filtered = filterFrame(role, topic, data, this.#options.radioNames?.(this.#receiver));
     if (!filtered) return false;
     return this.#send({ ...envelope('live'), topic, data: filtered });
   }
@@ -403,7 +404,8 @@ export class HostConnection {
       if (!current || this.#state !== 'ready') return;
       if (receiverRevision !== this.#receiverRevision || !hasPermission(current, decision.permission)) return this.#reply(id, false, { code: 'denied', message: 'not permitted' });
       if (command === 'get') {
-        const filtered = filterGetResult(current, result);
+        const names = modeAllowsTopic(this.#mode, 'call') ? this.#options.radioNames?.(receiver) : undefined;
+        const filtered = filterGetResult(current, result, names);
         return filtered === undefined ? this.#reply(id, false, { code: 'denied', message: 'not permitted' }) : this.#reply(id, true, filtered);
       }
       const { cmd, status } = (typeof result === 'object' && result !== null ? result : {}) as { cmd?: unknown; status?: unknown };
@@ -465,7 +467,8 @@ export class HostConnection {
       if (receiverRevision !== this.#receiverRevision || !hasPermission(current, needed) || (kind === 'recordings' && roleRevision !== this.#roleRevision)) {
         return this.#error('denied', 'not permitted', id);
       }
-      const items = page.items.slice(0, message.limit).map((item) => filterHistoryItem(current, kind, item)).filter((item) => item !== undefined);
+      const names = kind === 'events' && modeAllowsTopic(this.#mode, 'event') ? this.#options.radioNames?.(receiver) : undefined;
+      const items = page.items.slice(0, message.limit).map((item) => filterHistoryItem(current, kind, item, names)).filter((item) => item !== undefined);
       this.#send({ ...envelope('history_page'), id, kind, items, ...(page.next === undefined ? {} : { next: page.next }) });
     } catch { this.#error('failed', 'history failed', id); } finally { this.#pending--; }
   }

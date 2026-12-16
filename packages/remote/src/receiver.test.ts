@@ -11,6 +11,36 @@ import { builtinRoles, mayChooseReceiver } from './permissions';
 import { decodeHostMessage, encodeMessage, envelope, type ReceiverEntry } from './protocol';
 import { linkPair } from './testing';
 
+test('radio labels follow the selected receiver in snapshots, get and event history and stay out of audio mode', async () => {
+  const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const db = await openHostDb('scoped-radio-names');
+  const call = { type: 'call', seq: 0, slots: [{ slot: 0, state: 2, src_id: 42, tg_id: 100, radio_scope: 'System A' }] };
+  const row = { source_id: 42, target_id: 100, radio_scope: 'System A' };
+  const service = new HostService({ db, identity, snapshot: () => [['call', call]],
+    command: async () => ({ what: 'call', data: call }), history: async () => ({ items: [row] }),
+    radioNames: (receiver) => (scope, id) => scope === 'System A' && id === 42 ? `${receiver} unit` : undefined });
+  service.setReceiver({ id: 'spare', name: 'Spare', input: 'iq', up: true });
+  service.setEnabled(true);
+  const { host, client } = linkPair();
+  try {
+    await service.members.put({ clientKey: device.publicKey, name: 'Owner', role: 'owner' });
+    service.attach(host, device.publicKey);
+    const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+    const snapshots: unknown[] = [];
+    connection.onLive(({ topic, data }) => { if (topic === 'call') snapshots.push(data.slots); });
+    await connection.connect();
+    await connection.chooseReceiver('spare');
+    expect(snapshots).toEqual([[{ slot: 0, state: 2, src_id: 42, tg_id: 100, src_label: 'main unit' }],
+      [{ slot: 0, state: 2, src_id: 42, tg_id: 100, src_label: 'spare unit' }]]);
+    expect(JSON.stringify(await connection.request('get', { what: 'call' }))).toContain('spare unit');
+    expect((await connection.history('events')).items).toEqual([{ source_id: 42, target_id: 100, src_label: 'spare unit' }]);
+    connection.setMode('audio');
+    expect(JSON.stringify(await connection.request('get', { what: 'call' }))).not.toContain('spare unit');
+    expect((await connection.history('events')).items).toEqual([{ source_id: 42, target_id: 100 }]);
+    expect(host.reliable.sent.join('\n')).not.toContain('System A');
+  } finally { service.setEnabled(false); db.close(); }
+});
+
 test('a health frame carries receiver state without exposing USB errors', () => {
   const health = { ...envelope('health'), receiver: { id: 'main', name: 'Main receiver' }, input: 'iq', up: true, lastDecodeAgoMs: 250 } as const;
   expect(decodeHostMessage(encodeMessage(health))).toEqual({ ok: true, message: health });

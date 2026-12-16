@@ -2,6 +2,7 @@
 import type { Link } from './channel';
 import { AuditLog } from './audit';
 import { HostConnection, type AuditEntry, type HostOptions, type ReceiverControls } from './host';
+import type { RadioNameLookup } from './filter';
 import type { HostDatabase, MemberRecord } from './host-db';
 import type { DirectoryEntry } from './directory';
 import { safetyNumber, type Identity } from './identity';
@@ -28,6 +29,7 @@ interface ServiceOptions {
   peer?: PeerOptions;
   /** The host's talkgroup names, shared read-only with clients and limited per role by the connection. */
   names?(): { id: number; name: string }[];
+  radioNames?(receiver: string): RadioNameLookup;
   /** Pages of past events or recordings. Each item is filtered for the asking role before it is sent. */
   history?: HostOptions['history'];
   recording?: RecordingSource;
@@ -384,6 +386,7 @@ export class HostService {
         : receiver === defaultReceiverId ? this.#options.command(command, params) : this.#options.command(command, params, receiver),
       ...(this.#options.history ? { history: this.#options.history } : {}),
       recording: this.#options.recording,
+      radioNames: this.#options.radioNames,
       audit: (event) => this.#record(event, entry.info),
     });
     entry.connection = connection;
@@ -396,6 +399,7 @@ export class HostService {
       this.#sendHealth(id);
       this.#pushLock();
     });
+    connection.onModeChange((mode) => { if (mode !== 'audio') this.#sendSnapshot(connection); });
     connection.onReady(() => {
       entry.info.role = connection.role ?? entry.info.role;
       entry.info.since = this.#now();

@@ -67,7 +67,10 @@ export function receive(message: ReceiverMessage, store = useReceiver) {
           if (call.state === 1) continue;
           const previous = slots.get(call.slot);
           if (previous && call.state === 3 && !call.tg_id && !call.src_id && !call.tg_text && !call.src_text) continue;
-          slots.set(call.slot, call);
+          // The decoder may lose the carrier record at EOF. Retain the scope of the same ended call, never a new call.
+          const scope = call.radio_scope ?? (call.state === 3 && call.call_epoch !== undefined
+            && call.call_epoch === previous?.call_epoch && call.src_id === previous.src_id ? previous.radio_scope : undefined);
+          slots.set(call.slot, scope === call.radio_scope ? call : { ...call, radio_scope: scope });
         }
         const nac = message.slots.find((call) => call.receive_kind === 3 && call.receive_known)?.receive_value;
         return { calls: [...slots.values()].sort((left, right) => left.slot - right.slot),
