@@ -3,7 +3,7 @@ import { inviteTokenHash, keyFingerprint, openIdentity, RealtimeSignaling, signD
 import type { RemoteServerRow } from '@dsdweb/sync';
 import { useCallback, useEffect, useState } from 'react';
 import { connectThrough } from './remote-client';
-import { clearPendingJoin, directory, parseJoinLink, pendingJoin, realtimeClient, setPendingJoin, useAccountSession } from './remote-internet';
+import { clearPendingJoin, directory, internetHostKey, parseJoinLink, pendingJoin, realtimeClient, rememberInternetHost, setPendingJoin, useAccountSession } from './remote-internet';
 import { Head, Outcome, Readout, Row, useRunner } from './ui';
 
 const deviceKey = 'dsdweb.remote.device-name';
@@ -33,11 +33,13 @@ export function InternetConnect() {
     return () => { current = false; };
   }, [servers]);
 
-  const open = (server: { id: string; name: string; host_key: string }) => {
+  const open = async (server: { id: string; name: string; host_key: string }, inviteKey?: string) => {
+    const hostKey = internetHostKey(server.id, server.host_key, inviteKey);
     try { localStorage.setItem(deviceKey, name); } catch { /* Storage may be disabled. */ }
-    return connectThrough(async (identity) => new RealtimeSignaling({
-      client: await realtimeClient(), serverId: server.id, hostKey: server.host_key, identity, userId, name: name.trim() || 'Browser',
-    }), { host: server.host_key, label: server.name }, name);
+    const connected = await connectThrough(async (identity) => new RealtimeSignaling({
+      client: await realtimeClient(), serverId: server.id, hostKey, identity, userId, name: name.trim() || 'Browser',
+    }), { host: hostKey, label: server.name }, name);
+    if (connected) rememberInternetHost(server.id, hostKey);
   };
 
   if (!directory) return null;
@@ -59,11 +61,12 @@ export function InternetConnect() {
         const identity = await openIdentity('device');
         if (!userId) throw new Error('Sign in first.');
         // Proof that this device holds its key: a signature over the invite and the account, checked by the host.
-        const proof = await signDeviceClaim(identity, { kind: 'invite', tokenHash: await inviteTokenHash(value) }, userId);
-        const joined = await directory!.redeem(value, identity.publicKey, proof);
+        const proof = await signDeviceClaim(identity, { kind: 'invite', tokenHash: await inviteTokenHash(value.token) }, userId);
+        const joined = await directory!.redeem(value.token, identity.publicKey, proof);
+        internetHostKey(joined.server_id, joined.host_key, value.hostKey);
         clearPendingJoin(); setToken(undefined); setLink('');
         await load();
-        await open({ id: joined.server_id, name: joined.name, host_key: joined.host_key });
+        await open({ id: joined.server_id, name: joined.name, host_key: joined.host_key }, value.hostKey);
       }, 'Joined. Connecting…');
     }}>
       {token ? <p className="note" role="status">An invite link is ready to accept.</p>
