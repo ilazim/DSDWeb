@@ -36,7 +36,12 @@ test('the explicit remote link works on a desktop browser without mounting a hos
   await expect(page.getByRole('main', { name: 'Remote client' })).toBeVisible();
   // With the hosted project configured the one-invite box leads and the offline pairing form sits behind a button.
   const offline = page.getByRole('button', { name: 'Pair without internet' });
-  if (await offline.isVisible()) await offline.click();
+  if (await offline.isVisible()) {
+    await expect(page.getByLabel('Invite key or link')).toBeVisible();
+    await expect(page.getByLabel('Offer code')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Create offer' })).toBeHidden();
+    await offline.click();
+  }
   await expect(page.getByLabel('Invite', { exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Monitor' })).toHaveCount(0);
 });

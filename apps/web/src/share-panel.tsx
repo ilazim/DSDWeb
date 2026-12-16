@@ -70,17 +70,17 @@ export function SharePanel() {
         <Row label="Sharing"><span><input type="checkbox" aria-label="Share this receiver" checked={service.enabled}
           onChange={(event) => service.setEnabled(event.target.checked)} /> {service.enabled ? 'On' : 'Off'}</span></Row>
         <Readout label="Host key" items={[['Key', <span title={service.hostKey}>{fingerprint || '…'}</span>], ['Clients', String(clients.length)]]} />
-        <p className="note">{mode === 'internet' ? 'An invite connects the recipient automatically, including on the same LAN when both browsers have internet access.'
-          : 'Offline LAN pairing exchanges offer and answer codes by copy-paste or QR code.'}</p>
+        <p className="note">{mode === 'internet' ? 'Use one invite to connect a device, even on the same Wi-Fi. The recipient opens the link and connects without signing in or asking for approval.'
+          : 'Manual pairing is for devices on the same network when internet access is unavailable. It requires exchanging offer and answer codes.'}</p>
 
         {internetAvailable && <div className="btns" role="group" aria-label="Sharing mode">
-          <button type="button" className="btn" aria-pressed={mode === 'lan'} onClick={() => setMode('lan')}>LAN</button>
-          <button type="button" className="btn" aria-pressed={mode === 'internet'} onClick={() => { setInternetOpened(true); setMode('internet'); }}>Internet</button>
+          <button type="button" className="btn" aria-pressed={mode === 'internet'} onClick={() => { setInternetOpened(true); setMode('internet'); }}>Invite link or key</button>
+          <button type="button" className="btn" aria-pressed={mode === 'lan'} onClick={() => setMode('lan')}>Manual offline pairing</button>
         </div>}
         {internetOpened && <div hidden={mode !== 'internet'}><InternetShare service={service} revision={revision} /></div>}
 
         {mode === 'lan' && <>
-        <Head title="New invite" />
+        <Head title="New offline invite" />
         <form onSubmit={(event) => {
           event.preventDefault();
           void invites.run(async () => {

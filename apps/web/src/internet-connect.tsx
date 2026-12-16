@@ -112,17 +112,21 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
 
   return <section aria-labelledby="internet-title">
     <Head title="Connect with an invite" id="internet-title" />
+    <p className="note">Open the owner’s link or paste their invite key below. You do not need to sign in, even if the receiver is on the same Wi-Fi.</p>
     <form onSubmit={(event) => {
       event.preventDefault();
       const value = parseJoinLink(link);
       if (value) void join(value);
+      else void action.run(() => {
+        throw new Error('Ask the owner to use Share → Invite link or key. Manual offline invites only work under “Pair without internet”.');
+      }, '');
     }}>
       <label><span className="sr-only">Invite key or link</span>
         <textarea className="code" rows={2} value={link} spellCheck={false} placeholder="Paste the invite key or link"
           onChange={(event) => setLink(event.target.value)} disabled={busy} />
       </label>
       <Row label="Device name"><input type="text" aria-label="Internet device name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} disabled={busy} /></Row>
-      <div className="btns single"><button className="btn go" type="submit" disabled={busy || !parseJoinLink(link)}>
+      <div className="btns single"><button className="btn go" type="submit" disabled={busy || !link.trim()}>
         {busy ? 'Connecting…' : 'Connect with invite'}</button></div>
     </form>
     <Outcome message="" error={action.error} />

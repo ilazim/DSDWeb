@@ -25,7 +25,9 @@ function Connect({ opened }: { opened?: InternetInvite }) {
   const [saved, setSaved] = useState<SavedReceiver | undefined>(loadSavedReceiver);
   const [fingerprint, setFingerprint] = useState('');
   // A device that already paired offline goes straight back to that flow; otherwise the invite box leads.
-  const [offline, setOffline] = useState(() => !internetAvailable || Boolean(loadSavedReceiver()));
+  const invitePending = Boolean(opened && opened === pendingJoin());
+  const [offline, setOffline] = useState(() => !internetAvailable || Boolean(saved));
+  const showOffline = offline && !invitePending;
   const check = useRunner();
   const hostKey = invite?.host ?? saved?.host;
   useEffect(() => { setFingerprint(''); if (hostKey) void keyFingerprint(hostKey).then(setFingerprint); }, [hostKey]);
@@ -38,11 +40,14 @@ function Connect({ opened }: { opened?: InternetInvite }) {
     <div className="page-grid">
       {internetAvailable && <InternetConnect opened={opened} />}
       <section aria-labelledby="connect-title">
-        <Head title={offline ? 'Connect to a shared receiver' : 'Offline pairing'} id="connect-title" />
+        <Head title={showOffline ? 'Connect to a shared receiver' : 'Manual offline pairing'} id="connect-title" />
         {phase === 'closed' && <p className="alert" role="alert">{error || 'The connection ended.'}</p>}
         {phase === 'idle' && error && <p className="alert" role="alert">{error}</p>}
-        {internetAvailable && !offline && <button type="button" className="btn" disabled={phase === 'connecting'} onClick={() => setOffline(true)}>Pair without internet</button>}
-        {offline && <>
+        {internetAvailable && !invitePending && !showOffline && <>
+          <p className="note">Use an invite link or key above even on the same Wi-Fi. Pair manually only if internet access is unavailable.</p>
+          <button type="button" className="btn" disabled={phase === 'connecting'} onClick={() => setOffline(true)}>Pair without internet</button>
+        </>}
+        {showOffline && <>
         {saved && phase !== 'offered' && <>
           <Readout label="Saved receiver" items={[['Receiver', saved.label || 'Unnamed'], ['Key', fingerprint || '…']]} />
           <div className="btns">
@@ -54,7 +59,7 @@ function Connect({ opened }: { opened?: InternetInvite }) {
           event.preventDefault();
           void check.run(async () => { await begin({ invite: await checkInvite(text) }); }, 'Offer created.');
         }}>
-          <textarea className="code" aria-label="Invite" rows={4} value={text} spellCheck={false} placeholder="Paste the invite from the receiver's owner"
+          <textarea className="code" aria-label="Invite" rows={4} value={text} spellCheck={false} placeholder="Paste the offline invite from the receiver's owner"
             onChange={(event) => setText(event.target.value)} />
           <Row label="Device name"><input type="text" aria-label="Device name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} /></Row>
           <div className="btns single"><button className="btn go" type="submit" disabled={check.busy || !text.trim() || !name.trim()}>Create offer</button></div>
@@ -63,7 +68,7 @@ function Connect({ opened }: { opened?: InternetInvite }) {
         </>}
       </section>
 
-      {offline && <section aria-labelledby="offer-title">
+      {showOffline && <section aria-labelledby="offer-title">
         <Head title="Offer and answer" id="offer-title" />
         {(phase === 'offered' || phase === 'connecting') && invite && <Readout label="Receiver" items={[
           ['Receiver', invite.label || 'Unnamed'], ['Key', fingerprint || '…'], ['Role', invite.role],

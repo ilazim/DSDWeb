@@ -93,7 +93,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
     return () => { current = false; stopAccount?.(); stopInvite(); signaling.current = undefined; setOnline([]); };
   }, [serverId, hostName, userId, service, service.enabled]);
 
-  if (!directory || !session) return <p className="note">Sign in from the status bar to share over the internet.</p>;
+  if (!directory || !session) return <p className="note">Sign in from the status bar as the receiver owner to create an invite. The device using the invite does not need an account.</p>;
 
   const custom: RoleEntry[] = roles.flatMap((row) => {
     if (Object.hasOwn(builtinRoles, row.id)) return [];
@@ -114,7 +114,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       <div className="btns single"><button className="btn" type="submit" disabled={setup.busy || !name.trim()}>Register this receiver</button></div>
       <Outcome message={setup.message} error={setup.error} />
     </form> : <>
-      <p className="note" aria-label="Internet status">{server.name} · {service.enabled ? 'Sharing on' : 'Turn sharing on to accept members.'}</p>
+      <p className="note" aria-label="Internet status">{server.name} · {service.enabled ? 'Sharing on' : 'Turn sharing on so invited devices can connect.'}</p>
       <Head title="Invite key or link" />
       <form onSubmit={(event) => {
         event.preventDefault();
