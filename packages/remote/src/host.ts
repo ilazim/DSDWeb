@@ -67,6 +67,7 @@ export class HostConnection {
   #preferencesByReceiver = new Map<string, ReceivePreferences>();
   #visibleEvents = new Set<string>();
   #latestEvents = new Map<string, unknown>();
+  #latestCall?: unknown;
   #receiverListeners: ((id: string) => void)[] = [];
   #clientKey = '';
   #clientNonce = '';
@@ -243,6 +244,7 @@ export class HostConnection {
     this.#receiveRevision++;
     this.#visibleEvents.clear();
     this.#latestEvents.clear();
+    this.#latestCall = undefined;
     this.sendReceivers();
     this.#send({ ...envelope('receive_state'), receive: this.#receiveState(role) });
   }
@@ -269,6 +271,7 @@ export class HostConnection {
     const role = this.#role;
     const { reliable } = this.#options.link;
     if (this.#state !== 'ready' || !role || !reliable.open) return false;
+    if (topic === 'call') this.#latestCall = data;
     const filtered = filterFrame(role, topic, data, this.#options.radioNames?.(this.#receiver), this.#receivePreferences.selection);
     if (topic === 'event') {
       const row = (data as { row?: unknown } | null)?.row;
@@ -479,6 +482,7 @@ export class HostConnection {
     const receiverRevision = this.#receiverRevision;
     const roleRevision = this.#roleRevision;
     const bandwidthRevision = this.#bandwidthRevision;
+    const callAtRequest = this.#latestCall;
     const holdsGrant = control ? lock?.lease(clientKey) : undefined;
     const stillAllowed = () => this.#state === 'ready' && this.#receiverRevision === receiverRevision && this.#roleRevision === roleRevision && Boolean(this.#role
       && hasPermission(this.#role, decision.permission) && (!holdsGrant || holdsGrant()));
@@ -490,7 +494,9 @@ export class HostConnection {
       if (receiverRevision !== this.#receiverRevision || !hasPermission(current, decision.permission)) return this.#reply(id, false, { code: 'denied', message: 'not permitted' });
       if (command === 'get') {
         const topic = decision.params?.what as Topic;
-        const filtered = filterGetResult(current, result, this.#options.radioNames?.(receiver), this.#receivePreferences.selection, topic);
+        const latest = this.#latestCall;
+        const data = topic === 'call' && latest !== undefined && latest !== callAtRequest ? { what: 'call', data: latest } : result;
+        const filtered = filterGetResult(current, data, this.#options.radioNames?.(receiver), this.#receivePreferences.selection, topic);
         if (bandwidthRevision !== this.#bandwidthRevision || !modeAllowsTopic(this.#mode, topic)) {
           return this.#reply(id, false, { code: 'denied', message: 'Unavailable in this bandwidth mode' });
         }

@@ -90,6 +90,20 @@ test('an event update can remove a displayed row and supersedes a stale history 
   client.close();
 });
 
+test('a call that becomes protected while get is pending cannot leave from a stale reply', async () => {
+  let complete!: (result: unknown) => void;
+  const execute = vi.fn(() => new Promise((resolve) => { complete = resolve; }));
+  const { host, client } = await setup(only(100), role, { execute });
+  await client.connect();
+  host.publish('call', call);
+  const pending = client.request('get', { what: 'call' });
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  host.publish('call', { ...call, slots: [slot(100, 2, true)] });
+  complete({ what: 'call', data: call });
+  await expect(pending).resolves.toMatchObject({ what: 'call', data: { slots: [] } });
+  client.close();
+});
+
 test('preference edits are rate-limited and cannot grant permissions', async () => {
   const { client, host } = await setup(only(100));
   await client.connect();

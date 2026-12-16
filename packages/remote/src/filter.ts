@@ -88,6 +88,7 @@ function filterEventRow(role: Role, source: Obj, lookup?: RadioNameLookup, selec
   // Control and data rows can describe several calls, even when they carry a single numeric target.
   const voice = source.category === 2;
   if (scoped && (!voice || source.gi !== 0)) return undefined;
+  if (scoped && (source.crc_invalid === 1 || source.crc_invalid === true)) return undefined;
   const enc = source.enc === true || source.enc === 1 ? true : source.enc === false || source.enc === 0 ? false : null;
   if (voice) {
     if (!validTalkgroup(source.target_id) || !callPolicy(role, selection)({ tg_id: source.target_id,
