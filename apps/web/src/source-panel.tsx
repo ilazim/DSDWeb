@@ -53,11 +53,13 @@ export interface SourceInfo {
   input: string; device?: string; frequencyHz?: number; sampleRate?: number; gainDb?: number | null; ppm?: number; autoPpm?: boolean; sampleRateKnown: boolean;
 }
 
-export function SourcePanel({ busy, stopping, running = false, live, onStart, onStop, onInfo }: {
+export function SourcePanel({ busy, stopping, running = false, live, onStart, onStop, onInfo, receiver }: {
   busy: boolean; stopping: boolean; running?: boolean; live?: LiveInput;
   onStart(read: ReadInput, mode: VoiceMode, connect?: () => Promise<LiveInput>): void; onStop(): void;
   onInfo?(info: SourceInfo): void;
+  receiver?: string;
 }) {
+  const titleId = receiver ? `source-title-${receiver}` : 'source-title';
   const [source, setSource] = useState<SourceId>('wav');
   const [mode, setMode] = useState<VoiceMode>('auto');
   const [files, setFiles] = useState<Record<string, File>>({});
@@ -69,10 +71,11 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   const [radioId, setRadioId] = useState<string>();
   const [settings, setSettings] = useState(loadRadioSettings);
   useEffect(() => {
+    if (receiver) return;
     const refresh = () => setSettings(loadRadioSettings());
     window.addEventListener(radioSettingsEvent, refresh);
     return () => window.removeEventListener(radioSettingsEvent, refresh);
-  }, []);
+  }, [receiver]);
   const [bridgeUrl, setBridgeUrl] = useState(defaultBridgeUrl);
   const [bridgeToken, setBridgeToken] = useState('');
   const [bridgeFrequency, setBridgeFrequency] = useState(() => String(settings.frequencyHz / 1e6));
@@ -148,8 +151,8 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
   }
 
   return (
-    <section aria-labelledby="source-title">
-      <Head title="Source" id="source-title" />
+    <section aria-labelledby={titleId}>
+      <Head title="Source" id={titleId} />
       {(capabilities.browser === 'other' || !capabilities.webUsb || !capabilities.crossOriginIsolated) && (
         <div className="alert"><ul aria-label="Input capabilities">
           {capabilities.browser === 'other' && <li>Unsupported browser. Use Chrome or Edge for live input.</li>}
@@ -157,7 +160,7 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
           {!capabilities.crossOriginIsolated && <li>Cross-origin isolation is required to decode.</li>}
         </ul></div>
       )}
-      <form id="source-form" onSubmit={(event) => {
+      <form id={receiver ? `source-form-${receiver}` : 'source-form'} onSubmit={(event) => {
         event.preventDefault();
         if (ready && !busy) {
           if (isLive) onStart(readInput, mode, connect);
@@ -200,7 +203,7 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
           </Row>
           <RadioControls settings={settings} input={radio} busy={busy} running={running} onChange={(next) => {
             setSettings(next);
-            saveRadioSettings(next);
+            if (!receiver) saveRadioSettings(next);
           }} />
         </>}
         {source === 'bridge' && <BridgeSourceFields url={bridgeUrl} token={bridgeToken} setUrl={setBridgeUrl}

@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import 'fake-indexeddb/auto';
+import { expect, test } from 'vitest';
+import { ClientConnection, type Health } from './client';
+import { openHostDb } from './host-db';
+import { HostConnection } from './host';
+import { HostService } from './host-service';
+import { generateIdentity } from './identity';
+import { builtinRoles, mayChooseReceiver } from './permissions';
+import { decodeHostMessage, encodeMessage, envelope, type ReceiverEntry } from './protocol';
+import { linkPair } from './testing';
+
+test('a health frame carries only receiver identity, input, uptime and decode age', () => {
+  const health = { ...envelope('health'), receiver: { id: 'main', name: 'Main receiver' }, input: 'iq', up: true, lastDecodeAgoMs: 250 } as const;
+  expect(decodeHostMessage(encodeMessage(health))).toEqual({ ok: true, message: health });
+  expect(decodeHostMessage(JSON.stringify({ ...health, lastDecodeAgoMs: -1 }))).toMatchObject({ ok: false });
+  expect(decodeHostMessage(JSON.stringify({ ...health, input: 'file.mp3' }))).toMatchObject({ ok: false });
+  expect(decodeHostMessage(JSON.stringify({ ...health, token: 'bad' }))).toMatchObject({ ok: false });
+});
+
+test('only control.session can choose another receiver, and an allowlist can narrow that permission', () => {
+  expect(mayChooseReceiver(builtinRoles.listener, 'main', 'main')).toBe(true);
+  expect(mayChooseReceiver({ ...builtinRoles.listener, receivers: ['spare'] }, 'spare', 'main')).toBe(false);
+  expect(mayChooseReceiver(builtinRoles.operator, 'spare', 'main')).toBe(false);
+  expect(mayChooseReceiver(builtinRoles.owner, 'spare', 'main')).toBe(true);
+  expect(mayChooseReceiver({ ...builtinRoles.owner, receivers: [] }, 'spare', 'main')).toBe(false);
+});
+
+test('spectrum is accepted only for the announced selection, including after switching away and back', async () => {
+  const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const { host, client } = linkPair();
+  const main: ReceiverEntry = { id: 'main', name: 'Main', input: 'iq', up: true };
+  const spare = { ...main, id: 'spare', name: 'Spare' };
+  let receivers = [main];
+  const session = new HostConnection({ link: host, identity, authorize: () => builtinRoles.owner, execute: async () => ({}),
+    receivers: { defaultId: main.id, list: () => receivers } });
+  const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+  const received: number[] = [];
+  connection.onSpectrum(({ seq }) => received.push(seq));
+  const publish = (seq: number) => expect(session.publishSpectrum({ kind: 'spectrum', seq, bins: 'AAAA' })).toBe(true);
+  try {
+    await connection.connect();
+    publish(0);
+    await Promise.resolve();
+    expect(received).toEqual([0]); // The original single-receiver envelope still works.
+    const legacy = host.spectrum.sent.at(-1)!;
+    expect(JSON.parse(legacy)).not.toHaveProperty('selection');
+
+    receivers = [main, spare];
+    session.recheckReceiver();
+    publish(1);
+    await Promise.resolve();
+    const firstMain = host.spectrum.sent.at(-1)!;
+    await connection.chooseReceiver('spare');
+    publish(2);
+    await Promise.resolve();
+    const firstSpare = host.spectrum.sent.at(-1)!;
+    client.spectrum.deliver(firstMain);
+    await connection.chooseReceiver('main');
+    client.spectrum.deliver(legacy);
+    client.spectrum.deliver(firstMain);
+    client.spectrum.deliver(firstSpare);
+    publish(3);
+    await Promise.resolve();
+    expect(received).toEqual([0, 1, 2, 3]);
+
+    await connection.chooseReceiver('spare');
+    publish(4);
+    await Promise.resolve();
+    const oldSpare = host.spectrum.sent.at(-1)!;
+    receivers = [main];
+    session.recheckReceiver();
+    await Promise.resolve();
+    client.spectrum.deliver(oldSpare);
+    client.spectrum.deliver(firstMain);
+    publish(5);
+    await Promise.resolve();
+    expect(received).toEqual([0, 1, 2, 3, 4, 5]);
+  } finally { session.close(); }
+});
+
+test('health and telemetry follow the selected receiver, locks are independent, and revoking selection moves the client back', async () => {
+  const [identity, owner, listener] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
+  let now = 5000;
+  const db = await openHostDb('host-receiver-test');
+  let finishHistory: (page: { items: unknown[] }) => void = () => {};
+  const pendingHistory = new Promise<{ items: unknown[] }>((resolve) => { finishHistory = resolve; });
+  const service = new HostService({ db, identity, command: async () => ({}), history: () => pendingHistory, now: () => now });
+  service.setReceiver({ id: 'spare', name: 'Spare', input: 'iq', up: true });
+  service.setEnabled(true);
+  async function connect(device: typeof owner, role: 'owner' | 'listener') {
+    await service.members.put({ clientKey: device.publicKey, name: role, role });
+    const { host, client } = linkPair();
+    const attached = service.attach(host, device.publicKey)!;
+    const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+    const health: Health[] = [];
+    const telemetry: string[] = [];
+    connection.onHealth((frame) => health.push(frame));
+    connection.onLive(({ topic }) => telemetry.push(topic));
+    expect(attached.publishHealth({ name: 'Main', input: 'none', up: false })).toBe(false);
+    await connection.connect();
+    return { connection, health, telemetry };
+  }
+  try {
+    const desk = await connect(owner, 'owner');
+    const feed = await connect(listener, 'listener');
+    await expect(feed.connection.chooseReceiver('spare')).rejects.toMatchObject({ code: 'denied' });
+    await expect(desk.connection.chooseReceiver('missing')).rejects.toMatchObject({ code: 'denied' });
+    expect(await desk.connection.lock('request')).toBe('held');
+    await desk.connection.chooseReceiver('spare');
+    expect(service.lock.snapshot().holder).toBeUndefined();
+    service.lock.takeOver(service.hostKey, 'Host');
+    expect(await desk.connection.lock('request')).toBe('held');
+    expect(service.lockOf('spare').snapshot().holder?.clientKey).toBe(owner.publicKey);
+    service.noteDecode('spare');
+    now += 750;
+    service.setThrottled(true);
+    service.publish('status', { type: 'status', seq: 1, synctype: 1 }, 'spare');
+    await Promise.resolve();
+    expect(desk.health.at(-1)).toMatchObject({ receiver: { id: 'spare' }, input: 'iq', up: true, lastDecodeAgoMs: 750, throttled: true });
+    expect(feed.health.at(-1)).toMatchObject({ receiver: { id: 'main' }, input: 'none', up: false });
+    expect(desk.telemetry).toEqual(['status']);
+    expect(feed.telemetry).toEqual([]);
+    const history = expect(desk.connection.history('events')).rejects.toMatchObject({ code: 'denied' });
+    await desk.connection.chooseReceiver('main');
+    await desk.connection.chooseReceiver('spare');
+    finishHistory({ items: [{ target_id: 100 }] });
+    await history;
+    expect(await desk.connection.lock('request')).toBe('held');
+    await service.setRole(owner.publicKey, 'listener');
+    expect(desk.health.at(-1)?.receiver.id).toBe('main');
+    expect(service.lockOf('spare').snapshot().holder).toBeUndefined();
+    await expect(desk.connection.chooseReceiver('spare')).rejects.toMatchObject({ code: 'denied' });
+  } finally {
+    service.close();
+    db.close();
+  }
+});

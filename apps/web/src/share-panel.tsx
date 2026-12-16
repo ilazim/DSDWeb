@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { AuditSection } from './audit-section';
 import { InternetShare } from './internet-share';
 import { QrCode } from './qr-code';
-import { LockSection } from './lock-section';
+import { ExtraReceivers, HostDashboard } from './host-dashboard';
 import { RolesEditor, roleOptions, type RoleEntry } from './roles-editor';
 import { useHostService } from './remote-host';
 import { internetAvailable } from './remote-internet';
@@ -58,7 +58,7 @@ export function SharePanel() {
   }, [service, revision, typeFilter, memberFilter]);
 
   if (!service) return <div className="page"><p className="empty-row">{loadError || 'Opening the host store…'}</p></div>;
-  const clients = service.clients();
+  const clients = service.clientDetails();
   const online = new Set(clients.map((client) => client.clientKey));
 
   return <div className="page">
@@ -155,6 +155,7 @@ export function SharePanel() {
       </section>
 
       <section aria-labelledby="members-title">
+        <HostDashboard service={service} />
         <Head title="Members" id="members-title">{members.length}</Head>
         {members.length ? <table className="grid" aria-label="Members">
           <thead><tr><th>Name</th><th>Key</th><th>Role</th><th>Last seen</th><th /></tr></thead>
@@ -168,20 +169,10 @@ export function SharePanel() {
           </tr>)}</tbody>
         </table> : <p className="empty-row">No members yet.</p>}
 
-        <Head title="Connected" id="clients-title">{clients.length}</Head>
-        {clients.length ? <table className="grid" aria-label="Connected clients">
-          <thead><tr><th>Name</th><th>Role</th><th>Since</th><th /></tr></thead>
-          <tbody>{clients.map((client) => <tr key={client.clientKey}>
-            <td className="wrap">{client.name || short(client.clientKey)}</td><td>{client.role.name}</td>
-            <td className="muted">{when(client.since)}</td>
-            <td><button type="button" className="btn small" aria-label={`Disconnect ${client.name || short(client.clientKey)}`}
-              onClick={() => service.disconnect(client.clientKey)}>Disconnect</button></td>
-          </tr>)}</tbody>
-        </table> : <p className="empty-row">Nobody is connected.</p>}
         <Outcome message={actions.message} error={actions.error} />
 
-        <LockSection service={service} />
-        {mode === 'lan' && <RolesEditor roles={custom} onSave={(id, value) => service.saveRole(id, value)} onDelete={(id) => service.deleteRole(id)} />}
+        <ExtraReceivers service={service} />
+        {mode === 'lan' && <RolesEditor roles={custom} receivers={service.receivers()} onSave={(id, value) => service.saveRole(id, value)} onDelete={(id) => service.deleteRole(id)} />}
         <AuditSection service={service} audit={audit} members={members} typeFilter={typeFilter} memberFilter={memberFilter}
           onType={setTypeFilter} onMember={setMemberFilter} />
       </section>

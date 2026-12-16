@@ -191,6 +191,41 @@ describe('per-client mix', () => {
     expect(writes.every(({ frame }) => peak(frame) === 0)).toBe(true);
   });
 
+  test('tightening a role drops already-ready audio and clears the audible label immediately', () => {
+    const { mix, writes, audible } = mixFor(builtinRoles.listener);
+    mix.tick(0);
+    mix.offer(tone(), [call(100)], 1);
+    mix.offer(tone(), [call(100)], 1);
+    mix.offer(tone(), [call(200)], 1);
+    mix.tick(20);
+    expect(mix.queuedMs).toBe(40);
+    expect(audible.at(-1)?.tgs).toEqual([100]);
+
+    mix.setRole(role({ permissions: [...listen], mutedTalkgroups: [100] }));
+    expect(audible.at(-1)?.tgs).toEqual([]);
+    expect(mix.queuedMs).toBe(20);
+    mix.setRole(builtinRoles.listener);
+    mix.tick(60);
+    expect(writes.filter(({ frame }) => peak(frame) > 0).map(({ at }) => at)).toEqual([20, 40]);
+    expect(audible.at(-1)?.tgs).toEqual([200]);
+  });
+
+  test('increasing delay holds frames already released into the ready queue until their new due time', () => {
+    const { mix, writes, audible } = mixFor(builtinRoles.listener);
+    mix.tick(0);
+    mix.offer(tone(), [call(100)], 1);
+    mix.tick(1); // A frame is ready, but there is no output slot until 20 ms.
+    mix.setRole(role({ permissions: [...listen], delaySeconds: 5 }));
+    mix.offer(tone(), [call(200)], 20);
+    mix.tick(5000);
+    expect(writes.every(({ frame }) => peak(frame) === 0)).toBe(true);
+    expect(audible).toEqual([]);
+    mix.tick(5020);
+    mix.tick(5040);
+    expect(writes.filter(({ frame }) => peak(frame) > 0).map(({ at }) => at)).toEqual([5020, 5040]);
+    expect(audible).toEqual([{ delayMs: 5000, tgs: [100] }, { delayMs: 5000, tgs: [200] }]);
+  });
+
   test('losing audio.listen removes the track and drops the queue', () => {
     const { mix, tracks } = mixFor(builtinRoles.listener);
     mix.offer(tone(), [call(1)], 0);

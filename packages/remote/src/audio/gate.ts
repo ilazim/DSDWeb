@@ -136,6 +136,16 @@ export class DelayLine<T> {
 
   clear() { this.#items = []; this.#head = 0; this.#queuedMs = 0; }
 
+  /** Permanently drops queued values that are no longer allowed, retaining arrival times and order. */
+  discard(matches: (value: T) => boolean): number {
+    const before = this.size;
+    const kept = this.#items.slice(this.#head).filter((entry) => !matches(entry.value));
+    this.#items = kept;
+    this.#head = 0;
+    this.#queuedMs = kept.reduce((total, entry) => total + entry.durationMs, 0);
+    return before - kept.length;
+  }
+
   #drop() {
     const entry = this.#items[this.#head]!;
     this.#items[this.#head++] = undefined as never;

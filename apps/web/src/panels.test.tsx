@@ -341,7 +341,7 @@ it('keeps the plots setting on by default and remembers turning it off', async (
 });
 
 it('updates audio gain and mute and displays buffer counters', async () => {
-  const audio: EngineAudio = { attach: vi.fn(), detach: vi.fn(), volume: 1, muted: false,
+  const audio: EngineAudio = { attach: vi.fn(), detach: vi.fn(), volume: 1, muted: false, ringFill: 0,
     stats: { writtenFrames: 10, underrunFrames: 7, overrunFrames: 5, playedFrames: 3, drained: true } };
   render(<AudioPanel audio={audio} error="" />);
   fireEvent.change(screen.getByRole('slider', { name: 'Volume' }), { target: { value: '0.25' } });

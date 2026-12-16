@@ -2,6 +2,7 @@
 import type { Link } from './channel';
 import { randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
+import { defaultReceiverId } from './permissions';
 import {
   decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type RoleSummary, type Topic,
 } from './protocol';
@@ -16,6 +17,8 @@ export class RemoteError extends Error {
 type Live = Extract<HostMessage, { type: 'live' }>;
 type Spectrum = Extract<HostMessage, { type: 'spectrum' }>;
 type Audible = Extract<HostMessage, { type: 'audible' }>;
+export type Health = Omit<Extract<HostMessage, { type: 'health' }>, 'v' | 'type'>;
+export type Receivers = Omit<Extract<HostMessage, { type: 'receivers' }>, 'v' | 'type'>;
 
 export interface ClientOptions {
   link: Link;
@@ -45,13 +48,17 @@ export class ClientConnection {
   readonly #spectrum: ((frame: Spectrum) => void)[] = [];
   readonly #closed: ((reason: string) => void)[] = [];
   readonly #audible: ((frame: Audible) => void)[] = [];
+  #lastAudible?: Audible;
   readonly #rtc: ((sdp: string) => void)[] = [];
+  readonly #health: ((health: Health) => void)[] = [];
+  readonly #receivers: ((receivers: Receivers) => void)[] = [];
   readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
   readonly #pendingRtc: string[] = [];
   #handshake?: { resolve(message: HostMessage): void; reject(error: Error): void };
   #open = true;
   #next = 0;
   #role?: RoleSummary;
+  #receiverContext?: Receivers;
 
   constructor(options: ClientOptions) {
     this.#options = options;
@@ -65,7 +72,30 @@ export class ClientConnection {
   onSpectrum(listener: (frame: Spectrum) => void) { this.#spectrum.push(listener); }
   onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
   /** Calls audible now, with the delay the audio carries (see `HostAudio.publishAudible`). */
-  onAudible(listener: (frame: Audible) => void) { this.#audible.push(listener); }
+  onAudible(listener: (frame: Audible) => void) {
+    this.#audible.push(listener);
+    if (this.#lastAudible) listener(this.#lastAudible);
+  }
+  /** The state of the receiver that serves this client: up or down, last decode, input kind. */
+  onHealth(listener: (health: Health) => void) { this.#health.push(listener); }
+  /** The receivers this client may choose, with the current one and its selection context. */
+  onReceivers(listener: (receivers: Receivers) => void) { this.#receivers.push(listener); }
+
+  /** Asks to be served by another receiver. Rejects with `denied` when the role does not allow it. */
+  async chooseReceiver(receiver: string, timeoutMs = 15_000): Promise<void> {
+    const reply = await this.#call({ ...envelope('receiver'), id: this.#id(), receiver }, timeoutMs);
+    if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
+    if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
+  }
+
+  /** Tells the host how the audio sounds here, for its dashboard. */
+  sendReport(report: { concealedPct: number; delayMs: number }) {
+    if (!this.#open || !this.#role) return;
+    this.#options.link.reliable.send(encodeMessage({ ...envelope('report'),
+      concealedPct: Math.min(100, Math.max(0, Number.isFinite(report.concealedPct) ? report.concealedPct : 0)),
+      delayMs: Math.min(130_000, Math.max(0, Math.round(Number.isFinite(report.delayMs) ? report.delayMs : 0))) }));
+  }
+
   /** Called whenever the host reports the control lock (only roles with control permissions get it). */
   onLock(listener: (state: LockStateMessage) => void) { this.#lockListeners.push(listener); }
 
@@ -180,14 +210,25 @@ export class ClientConnection {
     if (!decoded.ok) return channel === 'reliable' ? this.#end(`protocol error: ${decoded.error.message}`) : undefined;
     const message = decoded.message;
     if (channel === 'spectrum') {
-      if (message.type === 'spectrum' && this.#role) this.#spectrum.forEach((listener) => listener(message));
+      if (message.type === 'spectrum' && this.#open && this.#role && this.#matchesSelection(message)) this.#spectrum.forEach((listener) => listener(message));
       return;
     }
     if (this.#handshake) return this.#handshake.resolve(message);
     if (!this.#role) return;
     switch (message.type) {
       case 'live': this.#live.forEach((listener) => listener(message)); return;
-      case 'audible': this.#audible.forEach((listener) => listener(message)); return;
+      case 'audible': this.#lastAudible = message; this.#audible.forEach((listener) => listener(message)); return;
+      case 'health': {
+        const { v: _v, type: _type, ...health } = message;
+        this.#health.forEach((listener) => listener(health));
+        return;
+      }
+      case 'receivers': {
+        const { v: _v, type: _type, ...receivers } = message;
+        this.#receiverContext = receivers;
+        this.#receivers.forEach((listener) => listener(receivers));
+        return;
+      }
       case 'names': this.#names.forEach((listener) => listener(message.talkgroups)); return;
       case 'lock_state': this.#lockListeners.forEach((listener) => listener(message.state)); return;
       case 'rtc':
@@ -201,6 +242,13 @@ export class ClientConnection {
         return;
       default: return;
     }
+  }
+
+  #matchesSelection(frame: Spectrum): boolean {
+    const context = this.#receiverContext;
+    // Untagged (or previously main-tagged) frames are only safe until a host announces receiver choices.
+    if (!context) return frame.selection === undefined && (frame.receiver === undefined || frame.receiver === defaultReceiverId);
+    return context.selection !== undefined && frame.selection === context.selection && frame.receiver === context.current;
   }
 
   #settle(id: string, message: HostMessage) {

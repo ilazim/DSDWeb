@@ -24,18 +24,19 @@ interface Receiver {
 
 export const LOG_LIMIT = 500;
 
-export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [], log: [], grantedHz: [] }));
+export const createReceiver = () => create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [], log: [], grantedHz: [] }));
+export const useReceiver = createReceiver();
 
-export function startReceiver() {
-  useReceiver.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
+export function startReceiver(store = useReceiver) {
+  store.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
     lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [] });
 }
 
 /** Append decoder text lines, newest last, keeping the most recent LOG_LIMIT. Blank lines are dropped. */
-export function appendLog(lines: string[]) {
+export function appendLog(lines: string[], store = useReceiver) {
   const text = lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd()).filter(Boolean);
   if (!text.length) return;
-  useReceiver.setState(({ log }) => ({ log: [...log, ...text].slice(-LOG_LIMIT) }));
+  store.setState(({ log }) => ({ log: [...log, ...text].slice(-LOG_LIMIT) }));
 }
 
 /** The distinct voice channels a session's grants named, lowest first; 0 and repeats add nothing. */
@@ -43,23 +44,23 @@ export function grantedFrequencies(known: readonly number[], vc?: number) {
   return vc && vc > 0 && !known.includes(vc) ? [...known, vc].sort((a, b) => a - b) : known as number[];
 }
 
-export function receive(message: ReceiverMessage) {
+export function receive(message: ReceiverMessage, store = useReceiver) {
   switch (message.type) {
     case 'metrics':
-      useReceiver.setState({ metrics: message });
+      store.setState({ metrics: message });
       break;
     case 'quality':
-      useReceiver.setState({ quality: message });
+      store.setState({ quality: message });
       break;
     case 'position':
       if (!Number.isFinite(message.lat) || !Number.isFinite(message.lon)
         || Math.abs(message.lat) > 90 || Math.abs(message.lon) > 180) break;
-      useReceiver.setState(({ positions }) => ({
+      store.setState(({ positions }) => ({
         positions: [message, ...positions.filter((entry) => positionKey(entry) !== positionKey(message))].slice(0, 200),
       }));
       break;
     case 'call':
-      useReceiver.setState(({ calls }) => {
+      store.setState(({ calls }) => {
         // Keep the last identified call in each slot after idle/EOF telemetry clears it.
         const slots = new Map<number, CallSlot>(calls.map((call) => [call.slot, { ...call, state: 3 }]));
         for (const call of message.slots) {
@@ -74,7 +75,7 @@ export function receive(message: ReceiverMessage) {
       });
       break;
     case 'system':
-      useReceiver.setState(({ system, lastSync, grantedHz }) => ({
+      store.setState(({ system, lastSync, grantedHz }) => ({
         // EOF emits a no-carrier snapshot; keep the last reception's system information.
         system: message.synctype < 0 && system?.synctype !== undefined && system.synctype >= 0 ? system : message,
         lastSync: message.synctype >= 0 ? message.synctype : lastSync,
@@ -82,10 +83,10 @@ export function receive(message: ReceiverMessage) {
       }));
       break;
     case 'status':
-      useReceiver.setState(({ lastSync }) => ({ status: message, lastSync: message.synctype >= 0 ? message.synctype : lastSync }));
+      store.setState(({ lastSync }) => ({ status: message, lastSync: message.synctype >= 0 ? message.synctype : lastSync }));
       break;
     case 'event':
-      useReceiver.setState(({ events }) => {
+      store.setState(({ events }) => {
         const index = events.findIndex((row) => eventKey(row) === eventKey(message.row));
         if (index === -1) {
           const nac = message.row.access_code_kind === 2 ? message.row.access_code : undefined;

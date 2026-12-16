@@ -6,6 +6,7 @@ import { createTrackSink, frameMs, frameSamples, type TrackSink } from './sink';
 
 /** One 20 ms block of mono 48 kHz audio and the calls on the air when it arrived. The samples are shared by all clients and never written. */
 export interface Frame { samples: Float32Array; calls: readonly CallInfo[] }
+type QueuedFrame = Frame & { at: number };
 
 export interface MixOptions {
   /** Called when the client gains or loses its audio track. */
@@ -28,10 +29,9 @@ const silence = new Float32Array(frameSamples);
  * Per frame it costs a gate check and a queue push; the samples are not copied until they reach the track.
  */
 export class ClientMix {
-  #role?: Role;
   #gate = compileGate(undefined);
-  #line = new DelayLine<Frame>(0);
-  #ready: Frame[] = [];
+  #line = new DelayLine<QueuedFrame>(0);
+  #ready: QueuedFrame[] = [];
   #sink?: TrackSink;
   #outAt?: number;
   #signature = '';
@@ -47,9 +47,9 @@ export class ClientMix {
   get delayMs() { return this.#line.delayMs; }
   get queuedMs() { return this.#line.queuedMs + this.#ready.length * frameMs; }
 
-  /** Applies a role at once: gate, delay and the track itself. Audio already queued is judged again at release. */
+  /** Applies a role at once: revoke queued audio and re-time it before anything else reaches the track. */
   setRole(role: Role | undefined) {
-    this.#role = role;
+    const previousDelay = this.delayMs;
     this.#gate = compileGate(role);
     this.#line.setDelay(clampDelayMs(role?.delaySeconds));
     const listens = Boolean(role && hasPermission(role, 'audio.listen'));
@@ -60,14 +60,27 @@ export class ClientMix {
     } else if (!listens && this.#sink) {
       this.#drop();
       this.#options.onTrack(undefined);
-    } else if (this.#sent) this.#sendAudible(this.#lastCalls);
+    } else if (listens) {
+      const denied = (frame: QueuedFrame) => !this.#gate(frame.calls).pass;
+      this.stats.gated += this.#line.discard(denied);
+      const kept = this.#ready.filter((frame) => !denied(frame));
+      this.stats.gated += this.#ready.length - kept.length;
+      this.#ready = kept;
+      if (this.#sent) {
+        if (this.delayMs > previousDelay || !this.#gate(this.#lastCalls).pass) {
+          this.#lastCalls = [];
+          this.#signature = '';
+        }
+        this.#sendAudible(this.#lastCalls);
+      }
+    }
   }
 
   /** Offers a frame as it arrived. It is kept only if this client's gate lets it through. */
   offer(samples: Float32Array, calls: readonly CallInfo[], at: number) {
     if (!this.#sink) return;
     if (!this.#gate(calls).pass) { this.stats.gated++; return; }
-    this.#line.push({ samples, calls }, at, frameMs);
+    this.#line.push({ samples, calls, at }, at, frameMs);
   }
 
   /** Writes the frames that are due at `now`: delayed audio when its time has come, silence otherwise. */
@@ -82,7 +95,9 @@ export class ClientMix {
     let outAt: number = this.#outAt === undefined || now - this.#outAt > 1000 ? now - frameMs : this.#outAt;
     while (outAt + frameMs <= now) {
       const slot: number = outAt + frameMs;
-      const frame = this.#ready.shift();
+      // Frames already in the ready queue may have been released under a shorter delay.
+      const next = this.#ready[0];
+      const frame = next && slot >= next.at + this.delayMs ? this.#ready.shift() : undefined;
       if (!sink.write(frame?.samples ?? silence, slot)) this.stats.sinkDropped++;
       this.#written++;
       this.stats.written = this.#written;
@@ -95,6 +110,16 @@ export class ClientMix {
   }
 
   close() { this.#drop(); }
+
+  /** Forgets everything queued and tells the client nothing is audible now. The track stays. */
+  reset() {
+    this.#line.clear();
+    this.#ready = [];
+    this.#outAt = undefined;
+    this.#signature = '';
+    this.#lastCalls = [];
+    if (this.#sink && this.#sent) this.#sendAudible([]);
+  }
 
   #lastCalls: readonly CallInfo[] = [];
 

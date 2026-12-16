@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
   ClientAudio, ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
-  type AudibleCall, type BandwidthMode, type ClientOffer, type Identity, type Invite, type LockStateMessage, type RoleSummary, type SignalDescription, type SignalingAdapter,
+  type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type Receivers, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 import { startClientRecording, type ClientRecording } from './client-recording';
@@ -39,6 +39,9 @@ interface RemoteView {
   alerts: { id: number; text: string }[];
   /** The control lock, for roles with control permissions. */
   lock?: LockStateMessage;
+  health?: Health;
+  receivers?: Receivers;
+  lastDecodeAt?: number;
 }
 
 const savedKey = 'dsdweb.remote.receiver';
@@ -108,6 +111,19 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode() });
   connection = next;
   offer = undefined;
+  useRemote.setState({ lock: undefined, health: undefined, receivers: undefined, lastDecodeAt: undefined,
+    live: { calls: [], events: [] }, mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
+  alerted.clear();
+  next.onHealth((health) => useRemote.setState({ health, lastDecodeAt: health.lastDecodeAgoMs === undefined ? undefined : Date.now() - health.lastDecodeAgoMs }));
+  next.onReceivers((receivers) => {
+    const previous = useRemote.getState();
+    const last = previous.receivers?.current ?? previous.health?.receiver.id;
+    if (last && last !== receivers.current) {
+      alerted.clear();
+      audio?.clearPlaying();
+      useRemote.setState({ receivers, live: { calls: [], events: [] }, history: emptyHistory(), playing: [], lock: undefined, health: undefined, lastDecodeAt: undefined });
+    } else useRemote.setState({ receivers });
+  });
   next.onLive(({ topic, data }) => receiveLive(topic, data));
   next.onLock((state) => useRemote.setState({ lock: state }));
   next.onSpectrum((frame) => {
@@ -123,9 +139,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   });
   const session = await next.connect();
   if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', lock: undefined, role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] },
-    mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
-  alerted.clear();
+  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '' });
   if (session.role.permissions.includes('audio.listen')) startAudio(next);
 }
 
@@ -135,9 +149,15 @@ function startAudio(session: ClientConnection) {
   useRemote.setState({ audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: false } });
   player.onPlaying(({ calls }) => useRemote.setState({ playing: calls }));
   void player.resume().catch(() => undefined);
+  let reportedAt = 0;
   const refresh = async () => {
     if (audio !== player) return;
     const stats = await player.stats().catch(() => undefined);
+    if (audio !== player) return;
+    if (stats?.active && Date.now() - reportedAt >= 2000) {
+      reportedAt = Date.now();
+      session.sendReport({ delayMs: stats.totalDelayMs, concealedPct: stats.totalSamples ? stats.concealedSamples / stats.totalSamples * 100 : 0 });
+    }
     useRemote.setState((view) => ({ stats, audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: player.hasTrack },
       recording: recording ? { ...view.recording, bytes: recording.bytes() } : view.recording }));
   };
@@ -309,6 +329,11 @@ export async function resetConnection() {
 export async function requestLock(action: 'request' | 'release' | 'takeover') {
   if (!connection) throw new Error('Not connected.');
   return connection.lock(action);
+}
+
+export async function chooseReceiver(id: string) {
+  if (!connection) throw new Error('Not connected.');
+  await connection.chooseReceiver(id);
 }
 
 export async function disconnect() {

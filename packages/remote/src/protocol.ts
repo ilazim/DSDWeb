@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
-import { maxDelaySeconds, permissions } from './permissions';
+import { maxDelaySeconds, permissions, receiverIdPattern } from './permissions';
 import { utf8Length } from './encoding';
 
 export const PROTOCOL_VERSION = 1;
@@ -75,6 +75,14 @@ export const lockStateSchema = z.strictObject({
 });
 export type LockStateMessage = z.infer<typeof lockStateSchema>;
 export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const;
+/** What feeds a receiver, as the host reports it in the health line. */
+export const inputKinds = ['none', 'wav', 'iq', 'rtl-sdr', 'bridge', 'microphone'] as const;
+export type InputKind = (typeof inputKinds)[number];
+const receiverId = z.string().regex(receiverIdPattern);
+const selection = z.number().int().nonnegative();
+const receiverEntry = z.strictObject({ id: receiverId, name: text(64), input: z.enum(inputKinds), up: z.boolean() });
+export type ReceiverEntry = z.infer<typeof receiverEntry>;
+export const maxReceivers = 16;
 
 /** Sent by a client to the host. */
 export const clientMessageSchema = z.discriminatedUnion('type', [
@@ -89,6 +97,10 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
   message('ping', { t: z.number() }),
   message('rtc', rtcBody('answer')),
   message('mode', { mode: z.enum(bandwidthModes) }),
+  /** Asks to be served by another receiver. The host decides; the reply is `ok` or `denied`. */
+  message('receiver', { id: requestId, receiver: receiverId }),
+  /** What the client measures on its side, for the host's dashboard. Numbers only, clamped by the schema. */
+  message('report', { concealedPct: z.number().min(0).max(100), delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000 + 10_000) }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
@@ -99,6 +111,8 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   message('live', { topic: z.enum(topics), data: z.record(z.string(), z.unknown()) }),
   message('spectrum', {
     kind: z.enum(spectrumKinds), seq: z.number().int().min(0),
+    receiver: receiverId.optional(),
+    selection: selection.optional(),
     centerHz: z.number().optional(), spanHz: z.number().optional(), bins: base64url(1, 8192),
   }),
   z.discriminatedUnion('ok', [
@@ -118,6 +132,16 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000),
     calls: z.array(audibleCall).max(8),
   }),
+  /** The state of the receiver this client is served by. Sent on change and every few seconds, so the age of the last decode stays current. */
+  message('health', {
+    receiver: z.strictObject({ id: receiverId, name: text(64) }),
+    up: z.boolean(), input: z.enum(inputKinds),
+    lastDecodeAgoMs: z.number().int().min(0).max(31 * 86_400_000).optional(),
+    /** The host tab is hidden and its timers are being throttled, so audio and data may stall. */
+    throttled: z.boolean().optional(),
+  }),
+  /** The current receiver and selection, ordered ahead of the new receiver's data on the reliable channel. */
+  message('receivers', { current: receiverId, selection: selection.optional(), list: z.array(receiverEntry).max(maxReceivers) }),
 ]);
 export type HostMessage = z.infer<typeof hostMessageSchema>;
 

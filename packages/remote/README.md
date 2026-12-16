@@ -32,6 +32,9 @@ spectrum frames at most 16 KiB. A malformed or oversized frame closes the connec
 | `auth` | client | Signature that binds the device key to this connection |
 | `ready` | host | The role name and permissions that apply |
 | `live` | host | `topic` (`status`, `system`, `call`, `event`, `metrics`, `quality`, `positions`) and the filtered frame |
+| `health` | host | Selected receiver, whether its decoder is running, input kind, age of last decode, and hidden-tab throttling flag |
+| `receiver` / `receivers` | client / host | Receiver selection request (answered by `reply`), and the permitted choices with the current selection |
+| `report` | client | Client-measured audio delay and percent of concealed samples for the host dashboard |
 | `spectrum` | host | Spectrum, waterfall or constellation row, on the unreliable channel |
 | `request` / `reply` | client / host | Control command with an id, and its result or error |
 | `history` / `history_page` | client / host | A page of `events` or `recordings`, at most 200 items |
@@ -60,7 +63,9 @@ Error codes: `bad_message`, `unsupported_version`, `too_large`, `unauthorized`, 
 | `members.manage` | ✓ | | | | |
 
 `audio.decrypted` is in no built-in role; the owner grants it with a custom role. A role may also carry a
-talkgroup list, a listener delay and a receiver list (parsed by `parseRole`, applied by the callers).
+talkgroup list, a listener delay and a receiver allowlist. All clients start on `main`. Choosing another receiver
+requires `control.session` and, if the role has an allowlist, that receiver's ID. The host rechecks access when the role
+or receiver list changes. A client loses access to a removed or newly disallowed receiver immediately and returns to `main`.
 `audio.talkgroups` with no list allows no talkgroup.
 
 ## What the host filter does
@@ -133,10 +138,26 @@ Gating (`audio/gate.ts`, applied in `ClientMix`, which only the host runs; the c
 - `audio.talkgroups`: only listed talkgroups (no list means none), judged by the call the decoder reports per slot when the block arrives;
 - encrypted calls need `audio.decrypted`; `mutedTalkgroups` of the role are silent;
 - audio with no known call is not passed; one disallowed slot silences the whole block, since stereo output can repeat one slot on both channels;
-- the role's `delaySeconds` (0 to 120) is a bounded delay line: queued audio never exceeds the delay plus 2 s, at most 20 000 frames; the gate is checked again when a frame leaves, so a role change applies to queued audio.
+- the role's `delaySeconds` (0 to 120) uses a bounded delay line. Role edits immediately discard newly forbidden frames from both the delay line and the ready queue. Pending frames that are still allowed cannot play before their arrival time plus the new delay.
 
 The `audible` message tells the client which calls are in the audio it hears now. The host sends it when the matching audio leaves
 (after the delay), and `HostConnection.publishAudible` refuses calls the role may not hear.
+
+## Host dashboard and receivers
+
+The Share tab lists the authenticated clients, their bandwidth mode, selected ICE route and RTT, outgoing Opus bitrate,
+and client-reported delay and concealment. It also shows the tab's Wake Lock and timer lag, plus each receiver's
+decoder state, audio ring fill and dropped frames. The host requests a screen Wake Lock while sharing and retries when
+the tab becomes visible. Health goes to clients on connect, on receiver changes and periodically while sharing.
+
+The main receiver is configured in Monitor. In Share, **Add receiver** opens the same source controls for another
+independent decoder session (including a second USB device, bridge or I/Q replay). Each added receiver has an ID that
+stays with it while it exists; deleting it and adding another gives the replacement a new ID, even if the label matches.
+The role editor lists current receivers by label and ID, and marks old grants as unavailable. Switching between Share and
+Monitor leaves those receivers running. Telemetry, spectrum, history, PCM gating/delay and control locks all follow the
+selected receiver. After the host announces receiver choices, the client accepts unordered spectrum frames only when
+their receiver ID and selection number match the latest reliable announcement. A connection that only serves the main
+receiver can still use the original spectrum envelope.
 
 ## Host service and pairing (LAN mode)
 
@@ -171,6 +192,6 @@ Postgres cannot verify P-256 signatures, so the database stores the proof and th
 ## Roles, control lock and revocation
 
 - **Custom roles** (`roles.ts`): the owner picks any of the 13 permissions, a talkgroup list, muted talkgroups and a listener delay of 0 to 120 s. `parseCustomRole` is strict (unknown fields, unknown or duplicate permissions, bad ids and built-in ids are refused). Built-in roles are read-only templates. LAN roles live in the host's IndexedDB (`RolesStore`, at most 20); internet roles in `remote_roles` (at most 25 per server, built-ins protected by policy). `resolveMemberRole` is deny-by-default: a role that is missing or does not validate gives no access. `audio.decrypted` is never added; it is on only when the owner ticks it, with a warning. Saving a role applies it to open connections at once.
-- **Control lock** (`lock.ts`): one holder; the first control command takes a free lock, others get `locked`. `HostConnection` checks it in `#request` right after `decideCommand` for every `control.*` command. A client may request the lock (the holder sees it), release it, and a role with `members.manage` and a control permission may take it over; the host's owner can release or take it in the Share tab. It lapses after 60 s without a control command. Every change (`lock_acquired`, `lock_requested`, `lock_released`, `lock_taken`, `lock_expired`) is audited. Roles without a control permission get no lock state and cannot use the lock messages.
+- **Control lock** (`lock.ts`): one holder per receiver; the first decoder control command takes a free lock, others get `locked`. `HostConnection` checks it right after `decideCommand`. Receiver selection changes only that client's session and does not require holding either receiver's lock. A client may request the lock (the holder sees it), release it, and a role with `members.manage` and a control permission may take it over; the host's owner can release or take it in the Share tab. It lapses after 60 s without a control command. Every change (`lock_acquired`, `lock_requested`, `lock_released`, `lock_taken`, `lock_expired`) is audited. Roles without a control permission get no lock state and cannot use the lock messages.
 - **Revocation** (`HostService.recheck`): on a timer (30 s, never more than 60 s) and on every directory change, each open connection is checked against the member store, guest expiry, the custom role and, for internet members, the account directory. Revoked and expired members are disconnected and removed (`revoked`, `guest_expired` audit rows); a changed role applies in place; an unreachable directory closes internet connections after three failed rounds.
 - **Audit log**: filter by event type, member and time (`AuditLog.query`), export as JSON or CSV (cells that start with `=`, `+`, `-`, `@` are defused). The cap of 2000 rows is unchanged.

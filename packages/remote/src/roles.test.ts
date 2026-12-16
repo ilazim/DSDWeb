@@ -30,7 +30,8 @@ test('invalid roles are refused: ids, names, permissions, duplicates, delay, tal
   expect(() => parseCustomRole('a', { ...good, talkgroups: [0x1000000] })).toThrow();
   expect(() => parseCustomRole('a', { ...good, talkgroups: [1, 1] })).toThrow();
   expect(() => parseCustomRole('a', { ...good, mutedTalkgroups: [1.5] })).toThrow();
-  expect(() => parseCustomRole('a', { ...good, receivers: ['x'] })).toThrow();
+  expect(() => parseCustomRole('a', { ...good, receivers: ['not a receiver'] })).toThrow();
+  expect(() => parseCustomRole('a', { ...good, receivers: ['receiver-2', 'receiver-2'] })).toThrow();
   expect(() => parseCustomRole('a', { ...good, admin: true })).toThrow();
   expect(() => parseCustomRole('a', null)).toThrow();
   expect(parseCustomRole('a', { ...good, delaySeconds: 0 }).delaySeconds).toBe(0);
