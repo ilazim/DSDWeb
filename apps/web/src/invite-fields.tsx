@@ -23,7 +23,7 @@ export function InviteFields({ fields, onChange }: {
       onChange={(event) => onChange({ ...fields, guest: event.target.checked })} /> Limit each device’s time after joining</span></Row>
     {guest && <Row label="Guest minutes"><input type="number" aria-label="Guest minutes" min={1} max={43200} value={guestMinutes}
       onChange={(event) => onChange({ ...fields, guestMinutes: Math.max(1, Math.min(43200, Number(event.target.value) || 1)) })} /></Row>}
-    <p className="note">{noExpiry ? 'This invite has no time limit until you revoke it. A guest duration still limits each device’s access.'
+    <p className="note">{noExpiry ? 'This invite has no time limit. Use limits still apply, and revoking the invite ends access. A guest duration limits each device’s access after it joins.'
       : 'When the invite expires, its devices are disconnected and cannot reconnect. A shorter guest duration ends access sooner.'}</p>
   </>;
 }

@@ -172,6 +172,14 @@ export class MembersStore {
     await tx.done;
   }
 
+  async removeInternetInvite(inviteId: string) {
+    const tx = this.db.transaction('members', 'readwrite');
+    for (const member of await tx.store.getAll()) {
+      if (member.source === 'internet' && member.inviteId === inviteId) await tx.store.delete(member.clientKey);
+    }
+    await tx.done;
+  }
+
   /** Whether the membership deadline has passed. */
   expired(member: MemberRecord): boolean { return member.expiresAt !== undefined && member.expiresAt <= this.now(); }
 }
@@ -195,6 +203,7 @@ export class InviteStore {
     if (invite.guestSeconds !== undefined && (!Number.isInteger(invite.guestSeconds) || invite.guestSeconds < 60 || invite.guestSeconds > 30 * 86400)) {
       throw new RangeError('Invalid guest duration.');
     }
+    if (invite.expires === null ? !invite.boundAccess : !Number.isSafeInteger(invite.expires)) throw new RangeError('Invalid invite expiry.');
     const inviteName = clean(invite.inviteName ?? '', '');
     const hostComment = (invite.hostComment ?? '').trim().slice(0, 500);
     const tx = this.db.transaction('invites', 'readwrite');

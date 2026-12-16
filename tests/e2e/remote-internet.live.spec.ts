@@ -95,14 +95,15 @@ test.describe('hosted internet sharing', () => {
       await replay(host, 'p25p1_c4fm_vc');
       await expect(client.getByRole('row', { name: 'Slot 1 call' }).getByText('TG 1', { exact: true })).toBeVisible({ timeout: 60_000 });
 
-      // A revokes B; B is cut off within a minute.
+      // Revoking the issuing invite cuts off its live device and removes its grant.
       await host.getByRole('tab', { name: 'Share' }).click();
       const members = host.getByRole('table', { name: 'Invite devices' });
       await expect(members).toBeVisible({ timeout: 30_000 });
-      await members.getByRole('button', { name: /^Revoke invite device/ }).click();
+      await host.getByRole('button', { name: 'Revoke Weekend shift invite' }).click();
       await Promise.all([
-        expect(host.getByText('Invite device revoked.')).toBeVisible({ timeout: 30_000 }),
+        expect(host.getByText('Invite revoked.')).toBeVisible({ timeout: 30_000 }),
         expect(client.getByRole('alert')).toContainText('closed the connection', { timeout: 60_000 }),
+        expect(members).toHaveCount(0),
       ]);
     } finally {
       try {

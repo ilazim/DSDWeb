@@ -209,7 +209,11 @@ export function InternetShare({ service, revision }: { service: HostService; rev
           <td>{label(row.role_id)}{row.guest ? ` · guest ${Math.round((row.guest_seconds ?? 0) / 60)} min` : ''}</td><td>{row.use_count}/{row.max_uses}</td><td className="muted">{row.expires_at ? when(row.expires_at) : 'No expiry'}</td>
           <td><button type="button" className="btn small" aria-label={`Revoke ${row.invite_name || label(row.role_id)} invite`}
             disabled={managing.busy}
-            onClick={() => void managing.run(async () => { await backend.deleteInvite(row.id); await reload(); await service.recheck(); }, 'Invite revoked.')}>Revoke</button></td>
+            onClick={() => void managing.run(async () => {
+              await backend.deleteInvite(row.id);
+              await service.disconnectInternetInvite(row.id);
+              await reload(); await service.recheck();
+            }, 'Invite revoked.')}>Revoke</button></td>
         </tr>)}</tbody>
       </table> : <p className="empty-row">No invites yet.</p>}
 

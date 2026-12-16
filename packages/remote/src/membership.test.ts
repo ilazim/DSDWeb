@@ -278,6 +278,23 @@ test('an invite device is answered only for its own grant, is cut off when the g
   await expect(handler(offer, { clientKey: device.publicKey, name: 'x', userId: 'invite:g1' })).rejects.toThrow(/banned/);
 });
 
+test('an internet invite closes connected devices by its issuing ID, without changing the grant identity or other invites', async () => {
+  const [phone, tablet] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const first: DirectoryEntry = { clientKey: phone.publicKey, userId: 'invite:g1', role: 'listener', inviteId: 'i1', inviteName: 'First team' };
+  const second: DirectoryEntry = { clientKey: tablet.publicKey, userId: 'invite:g2', role: 'listener', inviteId: 'i2', inviteName: 'Second team' };
+  const { service, hostId } = await rig(() => [first, second], { now: 1000 });
+  try {
+    const one = await connectInternet(service, hostId, first, phone);
+    const two = await connectInternet(service, hostId, second, tablet);
+    expect(service.clientDetails().map((client) => client.inviteName)).toEqual(['First team', 'Second team']);
+    expect(await service.members.get(phone.publicKey)).toMatchObject({ inviteId: 'i1', userId: 'invite:g1' });
+    await service.disconnectInternetInvite('i1');
+    expect(one.closed).toHaveBeenCalledOnce();
+    expect(two.closed).not.toHaveBeenCalled();
+    expect(await service.members.get(phone.publicKey)).toBeUndefined();
+  } finally { service.close(); }
+});
+
 test('invites: use limit, expiry, one device counting once, list and revoke', async () => {
   let clock = 1000;
   const invites = new InviteStore(await openHostDb(`inv-${counter++}`), () => clock);
@@ -354,7 +371,9 @@ test('new LAN invites cut off live access and reconnect, attribute by invite ID,
     await expect(finite.request('get', { what: 'status' })).rejects.toMatchObject({ code: 'closed' });
     await expect(service.members.admitLan(phone.publicKey, 'Phone')).rejects.toThrow(/not a member/);
     await expect(service.members.admitLan(phone.publicKey, 'Phone', 'Finite invite')).rejects.toThrow(/expired/);
-    await expect(service.members.admitLan(tablet.publicKey, 'Tablet')).resolves.toMatchObject({ changed: false });
+    await expect(service.members.admitLan(tablet.publicKey, 'Renamed tablet')).resolves.toMatchObject({
+      member: { name: 'Renamed tablet', role: 'listener', inviteId: 'No expiry' }, changed: false,
+    });
     const closed = vi.fn();
     forever.onClose(closed);
     await service.revokeLanInvite('No expiry');

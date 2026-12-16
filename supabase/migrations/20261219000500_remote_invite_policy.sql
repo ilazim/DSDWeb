@@ -42,8 +42,7 @@ grant execute on function public.remote_host_create_invite_with_policy(uuid, tex
 create function public.remote_bound_invite_grant() returns trigger
 language plpgsql set search_path = '' as $$
 begin
-  select least(new.expires_at, case when i.bound_access then i.expires_at end) into new.expires_at
-    from public.remote_invites i where i.id = new.invite_id;
+  new.expires_at := least(new.expires_at, (select i.expires_at from public.remote_invites i where i.id = new.invite_id and i.bound_access));
   return new;
 end;
 $$;

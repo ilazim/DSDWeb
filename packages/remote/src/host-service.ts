@@ -84,6 +84,7 @@ interface ActiveConnection {
   inviteName?: string;
   inviteId?: string;
   boundLanInvite?: string;
+  source?: 'internet';
 }
 
 const roleIdOf = (name: string): string | undefined =>
@@ -270,7 +271,7 @@ export class HostService {
       const role = await this.roles.resolve(member.role);
       this.#log({ type: 'member_added', clientKey: member.clientKey, name: member.name, detail: role?.name ?? member.role });
       const invite = member.inviteId ? await this.invites.get(member.inviteId) : undefined;
-      if (role) for (const entry of this.#connections) if (entry.info.clientKey === member.clientKey) {
+      if (role) for (const entry of this.#connections) if (entry.connection.ready && entry.info.clientKey === member.clientKey) {
         this.#applyMembership(entry, member, invite?.inviteName);
         this.#applyRole(entry, role);
       }
@@ -310,7 +311,7 @@ export class HostService {
       if (!before || before.role !== entry.role) {
         this.#log({ type: before ? 'role_changed' : 'member_added', clientKey: member.clientKey, name: member.name, detail: role.name });
       }
-      for (const live of this.#connections) if (live.info.clientKey === member.clientKey) {
+      for (const live of this.#connections) if (live.connection.ready && live.info.clientKey === member.clientKey) {
         this.#applyMembership(live, member, member.inviteName);
         this.#applyRole(live, role);
       }
@@ -344,6 +345,10 @@ export class HostService {
         if (!this.#enabled || clientKey !== expectedKey) return undefined;
         const member = await this.members.get(clientKey);
         if (!member || this.members.expired(member) || (expectedUserId && member.userId !== expectedUserId)) return undefined;
+        // A revoke racing the async invite and role checks must also close this pending handshake.
+        entry.inviteId = member.inviteId;
+        entry.boundLanInvite = member.boundInvite ? member.inviteId : undefined;
+        entry.source = member.source;
         // An internet membership may have been revoked or changed since its offer was answered.
         const directory = member.source === 'internet' ? await this.#directory?.().catch(() => undefined) : undefined;
         const state = await this.#stillMember(member, directory);
@@ -445,6 +450,7 @@ export class HostService {
     entry.inviteName = inviteName;
     entry.inviteId = member.inviteId;
     entry.boundLanInvite = member.boundInvite ? member.inviteId : undefined;
+    entry.source = member.source;
     entry.connection.setAccessDeadline(member.expiresAt);
   }
 
@@ -517,7 +523,7 @@ export class HostService {
   #directoryFailures = 0;
 
   async #recheck() {
-    const connections = [...this.#connections];
+    const connections = [...this.#connections].filter(({ connection }) => connection.ready);
     if (!connections.length) return;
     let directory: DirectoryEntry[] | undefined;
     let failed = false;
@@ -558,13 +564,23 @@ export class HostService {
   /** Stop new redemptions and close live sessions bound to this LAN invite. Legacy memberships stay admitted. */
   async revokeLanInvite(id: string): Promise<void> {
     if (!await this.invites.remove(id)) return;
-    for (const entry of this.#connections) {
-      if (entry.boundLanInvite === id) {
-        this.#log({ type: 'revoked', clientKey: entry.info.clientKey, name: entry.info.name, reason: 'invite revoked' });
-        entry.connection.close('revoked');
-      }
-    }
+    this.#closeInviteConnections((entry) => entry.boundLanInvite === id);
     this.#changed();
+  }
+
+  /** Called once the owner has deleted an internet invite and its grants. */
+  async disconnectInternetInvite(id: string): Promise<void> {
+    this.#closeInviteConnections((entry) => entry.inviteId === id && entry.source === 'internet');
+    await this.members.removeInternetInvite(id);
+    this.#changed();
+  }
+
+  #closeInviteConnections(matches: (entry: ActiveConnection) => boolean) {
+    for (const entry of this.#connections) {
+      if (!matches(entry)) continue;
+      this.#log({ type: 'revoked', clientKey: entry.info.clientKey, name: entry.info.name, reason: 'invite revoked' });
+      entry.connection.close('revoked');
+    }
   }
 
   #startTimers() {
