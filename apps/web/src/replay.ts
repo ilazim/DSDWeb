@@ -8,7 +8,7 @@ import { lanePolicy, sessionPolicy, usePolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
 import { defaultReceiverId } from '@dsdweb/remote';
 import { forwardTelemetry, hostAudio, liveHostService, refreshHostReceiverControls, registerHostReceiver, setHostReceiverState } from './remote-host';
-import { appendLog, grantedFrequencies, LOG_LIMIT, receive, startReceiver, useReceiver } from './receiver-store';
+import { appendLog, grantedFrequencies, LOG_LIMIT, receive, startReceiver, useReceiver, type ReceiverCall } from './receiver-store';
 import { createCallRecorder } from './recordings';
 import { prepareReceiverLanes, supportsReceiverLanes, type SpanDecodeOptions } from './receiver-lanes';
 import { selectedMap, useLists } from './lists-store';
@@ -21,9 +21,15 @@ const moduleUrl = `${import.meta.env.BASE_URL}engine/dsd-neo.mjs`;
 const emptyPlot = new Float32Array(0);
 
 const usbRetryDelays = [500, 1500, 3000];
-const spanIncompatibleCommands = new Set(['trunk_set', 'tg_hold_set', 'skip_slot', 'lockout_slot', 'rtl_set_freq',
+const spanIncompatibleCommands = new Set(['trunk_set', 'tg_hold_set', 'skip_slot', 'lockout_slot', 'rtl_set_freq', 'manual_tune',
   'all_mutes_toggle', 'rtl_set_ppm', 'rtl_set_auto_ppm']);
 interface UsbSession { source: RtlSdrInput; mode: VoiceMode; attempts: number; span?: SpanDecodeOptions }
+
+function spanCall(call: CallView): ReceiverCall {
+  return { callId: call.decoderCallId ?? call.callId, slot: call.slot ?? 0, state: 2, protocol_label: call.protocol,
+    tg_id: call.tg, src_id: call.src ?? 0, kind: call.kind === 'group' ? 2 : call.kind === 'private' ? 3 : undefined,
+    enc: call.enc ?? undefined, emergency: call.emergency };
+}
 
 // The remote host adds these callbacks with tagged audio support. Older hosts still accept whole mixed blocks.
 interface TaggedReceiverFeed {
@@ -67,6 +73,10 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     // Stop the lane coordinator before aborting startup, so intentional shutdown is not reported as a capture failure.
     const done = span.lanes?.stop();
     span.abort.abort();
+    hostAudio.resetInput(id);
+    store.setState({ spanLanes: [], calls: [] });
+    const frame = { type: 'call', seq: 0, slots: [] };
+    forwardTelemetry(id, frame, false);
     await done;
   }
   const plotsNow = useRef(plots);
@@ -255,6 +265,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       }
       const tagged = hasTaggedAudio(feed) ? feed : undefined;
       const taggedCallIds = new Map<string, string>();
+      let lastCalls = '[]';
       function streamAllowed(call: CallView) {
         if (call.stream === false) return false;
         if (!tagged) return call.kind === 'group' && call.enc === false;
@@ -293,12 +304,13 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       const lanes = await prepareReceiverLanes({ radio: source, moduleUrl, signal: span.abort.signal, control: engine,
         keys, modulation, policy: currentLanePolicy(),
         onCapture: capture => {
+          if (current !== revision.current || spanSession.current !== span) return;
           audio.reset();
           span.spectrum = undefined;
           clearTagged();
           legacyContributors = undefined;
           hostAudio.resetInput(id);
-          if (current === revision.current) store.setState({ spanCenterHz: capture.centerHz, outsideSpanHz: undefined, laneError: undefined });
+          store.setState({ spanCenterHz: capture.centerHz, outsideSpanHz: undefined, laneError: undefined });
         },
         onSpectrum: (bins, source) => {
           if (current === revision.current) span.spectrum = { bins, rate: source.rateHz };
@@ -314,11 +326,20 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
               taggedCallIds.delete(event.call.callId);
             }
           }
-          if (current !== revision.current) return;
+          if (current !== revision.current || spanSession.current !== span) return;
           if (event.type === 'callEnd' && event.reason !== 'terminator' && event.reason !== 'timeout') audio.remove(event.call.callId);
           if (event.type === 'lanes') {
-            store.setState({ spanLanes: event.lanes });
-            for (const { calls } of event.lanes) for (const call of calls) {
+            const active = event.lanes.flatMap(lane => lane.calls.filter(call => call.state === 'active'));
+            // The tagged host preserves call IDs across carriers and applies its own telemetry policy.
+            const slots = tagged ? active.map(spanCall) : [];
+            const signature = JSON.stringify(slots);
+            if (signature !== lastCalls) {
+              lastCalls = signature;
+              store.setState({ spanLanes: event.lanes, calls: slots });
+              const frame = { type: 'call', seq: 0, slots };
+              forwardTelemetry(id, frame, slots.length > 0);
+            } else store.setState({ spanLanes: event.lanes });
+            for (const call of active) {
               const callId = taggedCallIds.get(call.callId);
               if (!callId || streamAllowed(call)) continue;
               tagged?.revokeTaggedSource(callId);
@@ -332,11 +353,9 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
             ...(event.protocol === 'p25p2' && { laneError: undefined }) }));
         },
         onPcm: (block, call) => {
-          if (current !== revision.current) return;
+          if (current !== revision.current || spanSession.current !== span) return;
           if (call.record === false) recorder.endCall(call.callId);
-          else recorder.taggedPcm(call.callId, { slot: call.slot ?? 0, state: 2, protocol_label: call.protocol,
-            tg_id: call.tg, src_id: call.src ?? 0, kind: call.kind === 'private' ? 3 : call.kind === 'group' ? 2 : undefined,
-            enc: call.enc ?? undefined }, block.samples, block.samplePos);
+          else recorder.taggedPcm(call.callId, spanCall(call), block.samples, block.samplePos);
           if (tagged && hostAudio.clients && streamAllowed(call)) {
             taggedCallIds.set(call.callId, block.callId);
             tagged.setTaggedSource({ callId: block.callId, generation: block.generation, lane: block.lane, slot: block.slot,
@@ -577,6 +596,9 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
 
     if (!running) throw new Error('The decoder is not running.');
     if (spanSession.current && spanIncompatibleCommands.has(command)) throw new Error('This command is unavailable during simultaneous span decoding.');
+    if (spanSession.current && command === 'get' && params?.what === 'call') {
+      return { what: 'call', data: { type: 'call', seq: 0, slots: store.getState().calls } };
+    }
     let engineParams = params;
     const { value, talkgroup } = params ?? {};
     if (command === 'skip_slot' || command === 'lockout_slot') {

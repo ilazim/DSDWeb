@@ -6,10 +6,12 @@ import { create } from 'zustand';
 type ReceiverMessage = ApiTelemetry<'call' | 'event' | 'status' | 'system' | 'metrics' | 'quality' | 'positions'>;
 export type ReplayState = 'Ready' | 'Starting' | 'Decoding' | 'Stopping' | 'Stopped' | 'Replay complete' | 'Failed' | 'Recovering RTL-SDR';
 
+export type ReceiverCall = CallSlot & { callId?: string };
+
 interface Receiver {
   phase: ReplayState;
   error: string;
-  calls: CallSlot[];
+  calls: ReceiverCall[];
   system?: ApiTelemetry<'system'>;
   status?: ApiTelemetry<'status'>;
   lastSync?: number;
