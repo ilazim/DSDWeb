@@ -74,7 +74,7 @@ export const lockStateSchema = z.strictObject({
   idleLeftMs: z.number().int().min(0).max(3_600_000).optional(),
 });
 export type LockStateMessage = z.infer<typeof lockStateSchema>;
-export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const;
+export const spectrumKinds = ['spectrum', 'waterfall', 'constellation', 'eye'] as const;
 /** What feeds a receiver, as the host reports it in the health line. */
 export const inputKinds = ['none', 'wav', 'iq', 'rtl-sdr', 'bridge', 'microphone'] as const;
 export type InputKind = (typeof inputKinds)[number];
@@ -113,7 +113,7 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     kind: z.enum(spectrumKinds), seq: z.number().int().min(0),
     receiver: receiverId.optional(),
     selection: selection.optional(),
-    centerHz: z.number().optional(), spanHz: z.number().optional(), bins: base64url(1, 8192),
+    centerHz: z.number().optional(), spanHz: z.number().optional(), samplesPerSymbol: z.number().int().min(0).max(1024).optional(), bins: base64url(1, 8192),
   }),
   z.discriminatedUnion('ok', [
     message('reply', { id: requestId, ok: z.literal(true), result: z.unknown().optional() }),

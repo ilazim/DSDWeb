@@ -15,7 +15,9 @@ import { maxReceivers, type BandwidthMode, type InputKind, type ReceiverEntry, t
 import { summarizePeerStats, type PeerStats } from './dashboard';
 import { encodeSignal, type SignalingAdapter } from './signaling';
 import type { RecordingSource } from './recordings';
-import { downsampleSpectrum, encodeSpectrum, spectrumBins } from './spectrum';
+import {
+  downsampleConstellation, downsampleSpectrum, encodeConstellation, encodeEye, encodeSpectrum, spectrumBins, trimEye,
+} from './spectrum';
 
 export interface HostServiceOptions {
   identity: Identity;
@@ -617,14 +619,50 @@ export class HostService {
 
   /** Offers a spectrum snapshot: at most 10 per second, 256 bins, and only to roles with `live.spectrum`. */
   publishSpectrum(values: ArrayLike<number>, rate: number, centerHz?: number, receiver = defaultReceiverId): boolean {
+    return this.publishPlots({ spectrum: values, rate }, centerHz, receiver);
+  }
+
+  /**
+   * Offers one decoder visual snapshot: the spectrum row (clients scroll it into the waterfall),
+   * the constellation and the eye diagram, each bounded and peak-scaled. At most 10 snapshots a
+   * second per receiver, and only to clients whose role has `live.spectrum` in full bandwidth
+   * mode (`wantsSpectrum`); in low or audio mode nothing plot-related is sent at all.
+   */
+  publishPlots(snapshot: {
+    spectrum: ArrayLike<number>; rate: number;
+    constellation?: ArrayLike<number>; eye?: ArrayLike<number>; samplesPerSymbol?: number;
+  }, centerHz?: number, receiver = defaultReceiverId): boolean {
     const wanted = [...this.#connections].filter(({ connection }) => connection.receiver === receiver && connection.wantsSpectrum);
     const now = this.#now();
-    if (!wanted.length || now - (this.#lastSpectrum.get(receiver) ?? -Infinity) < (this.#options.spectrumIntervalMs ?? 100) || values.length < 2) return false;
+    const hasSpectrum = snapshot.spectrum.length > 1;
+    const anySignal = (values: ArrayLike<number> | undefined) => {
+      if (!values) return false;
+      for (let at = 0; at < values.length; at++) if (Number.isFinite(values[at]) && values[at] !== 0) return true;
+      return false;
+    };
+    const constellation = snapshot.constellation && snapshot.constellation.length > 1 && anySignal(snapshot.constellation)
+      ? snapshot.constellation : undefined;
+    const sps = snapshot.samplesPerSymbol ?? 0;
+    const eye = snapshot.eye && sps > 0 && snapshot.eye.length > 2 * sps && anySignal(snapshot.eye) ? snapshot.eye : undefined;
+    if (!wanted.length || (!hasSpectrum && !constellation && !eye)
+      || now - (this.#lastSpectrum.get(receiver) ?? -Infinity) < (this.#options.spectrumIntervalMs ?? 100)) return false;
     this.#lastSpectrum.set(receiver, now);
-    const bins = encodeSpectrum(downsampleSpectrum(values, spectrumBins));
-    const frame = { kind: 'spectrum', seq: this.#spectrumSeq++, ...(centerHz ? { centerHz } : {}), spanHz: rate, bins } as const;
+    const seq = this.#spectrumSeq++;
+    const frames: Parameters<HostConnection['publishSpectrum']>[0][] = [];
+    if (hasSpectrum) {
+      frames.push({ kind: 'spectrum', seq, ...(centerHz ? { centerHz } : {}), spanHz: snapshot.rate,
+        bins: encodeSpectrum(downsampleSpectrum(snapshot.spectrum, spectrumBins)) });
+    }
+    if (constellation) {
+      frames.push({ kind: 'constellation', seq, bins: encodeConstellation(downsampleConstellation(constellation)) });
+    }
+    if (eye) {
+      frames.push({ kind: 'eye', seq, samplesPerSymbol: sps, bins: encodeEye(trimEye(eye)) });
+    }
     let sent = false;
-    for (const { connection } of wanted) sent = connection.publishSpectrum(frame) || sent;
+    for (const connectionFrame of frames) {
+      for (const { connection } of wanted) sent = connection.publishSpectrum(connectionFrame) || sent;
+    }
     return sent;
   }
 
