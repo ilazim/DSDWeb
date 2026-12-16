@@ -189,8 +189,10 @@ export function setMode(mode: BandwidthMode) {
   if (!connection) return;
   connection.setMode(mode);
   if (mode === 'text' && recording) void stopRecording();
+  if (mode === 'audio') { alerted.clear(); alertedEvents.clear(); }
   try { localStorage.setItem('dsdweb.remote.mode', mode); } catch { /* Storage may be disabled. */ }
-  useRemote.setState((view) => ({ mode, live: { ...view.live, spectrum: mode === 'full' ? view.live.spectrum : undefined } }));
+  useRemote.setState((view) => mode === 'audio' ? { mode, live: { calls: [], events: [] }, alerts: [] }
+    : { mode, live: { ...view.live, spectrum: mode === 'full' ? view.live.spectrum : undefined } });
 }
 
 export function setRules(incoming: AlertRules) {
@@ -306,6 +308,7 @@ const counts = { live: 0, spectrum: 0 };
 
 function receiveLive(topic: string, data: Record<string, any>) {
   counts.live++;
+  if (useRemote.getState().mode === 'audio') return;
   useRemote.setState(({ live }) => {
     switch (topic) {
       case 'status': return { live: { ...live, status: data } };

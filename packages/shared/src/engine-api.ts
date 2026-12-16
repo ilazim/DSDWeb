@@ -21,6 +21,8 @@ export interface CallSlot {
   tg_text?: string;
   src_text?: string;
   src_label?: string;
+  /** Decoder-side lookup scope; never forwarded to remote clients. */
+  radio_scope?: string;
   enc?: boolean;
   emergency?: boolean;
   receive_kind?: number;
@@ -34,6 +36,8 @@ export interface ApiEventRow {
   push: number;
   category: number;
   source_id: number;
+  radio_scope?: string;
+  src_label?: string;
   target_id: number;
   src_str: string;
   tgt_str: string;

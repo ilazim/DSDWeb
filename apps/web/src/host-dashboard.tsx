@@ -4,8 +4,9 @@ import { useEffect, useState } from 'react';
 import { AudioPanel } from './audio-panel';
 import { useHostHealth } from './host-health';
 import { LockSection } from './lock-section';
+import { RadioNamesPanel } from './radio-names-panel';
+import { createReceiver, useReceiver } from './receiver-store';
 import { canStoreRecordings } from './recording-panel';
-import { createReceiver } from './receiver-store';
 import { receiverAudio } from './remote-host';
 import { useReplay } from './replay';
 import { SourcePanel } from './source-panel';
@@ -86,6 +87,7 @@ export function ExtraReceivers({ service }: { service: HostService }) {
     <Head title="Receivers" id="receivers-title">{receivers.length + 1}</Head>
     <p className="note">Set up the main receiver in Monitor. Add a receiver here to run another source alongside it.</p>
     <LockSection service={service} receiver={defaultReceiverId} />
+    <RadioNamesPanel receiver={defaultReceiverId} store={useReceiver} />
     {receivers.map(({ id, number }) => <ExtraReceiver key={id} id={id} name={`Receiver ${number}`} service={service}
       remove={() => setReceivers((all) => all.filter((receiver) => receiver.id !== id))} />)}
     <div className="btns single"><button className="btn small" type="button" disabled={receivers.length >= maxReceivers - 1}
@@ -109,5 +111,6 @@ function ExtraReceiver({ id, name, service, remove }: { id: string; name: string
       onChange={(event) => replay.setRecording(event.target.checked)} /> Record calls on {name}</label>
     {replay.captureError && <p className="alert" role="alert">{replay.captureError}</p>}
     <LockSection service={service} receiver={id} />
+    <RadioNamesPanel receiver={id} store={store} />
   </section>;
 }

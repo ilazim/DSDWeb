@@ -7,6 +7,7 @@ import { monitorHostHealth } from './host-health';
 import { hostRecordingHistory, openHostRecording } from './host-recordings';
 import { useLists } from './lists-store';
 import { useReceiver } from './receiver-store';
+import { forgetReceiverRadioNames, loadRadioNames, lookupRadioName, useRadioNames } from './radio-names';
 
 const sessions = new Map<string, { name: string; store: typeof useReceiver; command: ApiCommand; audio: EngineAudio; input: InputKind; up: boolean; lastDecodeAt?: number }>();
 let current: HostService | undefined;
@@ -17,6 +18,7 @@ export function registerHostReceiver(id: string, name: string, store: typeof use
   current?.setReceiver({ id, name, input: 'none', up: false });
   return () => {
     sessions.delete(id);
+    forgetReceiverRadioNames(id);
     hostAudio.resetInput(id);
     if (id === defaultReceiverId) current?.receiverState(id, { up: false, input: 'none' });
     else current?.removeReceiver(id);
@@ -90,11 +92,21 @@ function testLockIdle(): number | undefined {
 export function hostService(): Promise<HostService> {
   pending ??= (async () => {
     const [identity, db] = await Promise.all([openIdentity('host'), openHostDb()]);
-    current = new HostService({ identity, db, command: run, snapshot, audio: hostAudio, names, history, recording: openHostRecording,
+    await loadRadioNames(db).catch((error: unknown) => { db.close(); throw error; });
+    current = new HostService({ identity, db, command: run, snapshot, audio: hostAudio, names, history,
+      recording: openHostRecording, radioNames: lookupRadioName,
       ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
     for (const [id, { name, input, up, lastDecodeAt }] of sessions) current.setReceiver({ id, name, input, up, ...(lastDecodeAt === undefined ? {} : { lastDecodeAt }) });
     monitorHostHealth(current);
     useLists.subscribe((state, before) => { if (state.groups !== before.groups || state.groupId !== before.groupId) current?.publishNames(); });
+    useRadioNames.subscribe(({ receivers }, before) => {
+      if (!current?.enabled) return;
+      for (const [id, { store }] of sessions) {
+        if (receivers.get(id) === before.receivers.get(id)) continue;
+        const { calls } = store.getState();
+        if (calls.length) current.publish('call', { type: 'call', seq: 0, slots: calls }, id);
+      }
+    });
     return current;
   })();
   pending.catch(() => { pending = undefined; });
