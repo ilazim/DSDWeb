@@ -79,6 +79,36 @@ test('spectrum is accepted only for the announced selection, including after swi
   } finally { session.close(); }
 });
 
+test('constellation and eye frames are accepted only for the announced selection', async () => {
+  const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const { host, client } = linkPair();
+  const main: ReceiverEntry = { id: 'main', name: 'Main', input: 'iq', up: true };
+  const spare = { ...main, id: 'spare', name: 'Spare' };
+  const session = new HostConnection({ link: host, identity, authorize: () => builtinRoles.owner, execute: async () => ({}),
+    receivers: { defaultId: main.id, list: () => [main, spare] } });
+  const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+  const received: string[] = [];
+  connection.onSpectrum(({ kind, seq }) => received.push(`${kind}:${seq}`));
+  try {
+    await connection.connect();
+    session.recheckReceiver();
+    expect(session.publishSpectrum({ kind: 'constellation', seq: 10, bins: 'AAAA' })).toBe(true);
+    await Promise.resolve();
+    const stale = host.spectrum.sent.at(-1)!;
+    await connection.chooseReceiver('spare');
+    client.spectrum.deliver(stale);
+    expect(session.publishSpectrum({ kind: 'eye', seq: 11, bins: 'AAAA', samplesPerSymbol: 8 })).toBe(true);
+    await Promise.resolve();
+    const spareEye = host.spectrum.sent.at(-1)!;
+    await connection.chooseReceiver('main');
+    client.spectrum.deliver(spareEye);
+    client.spectrum.deliver(stale);
+    expect(session.publishSpectrum({ kind: 'constellation', seq: 12, bins: 'AAAA' })).toBe(true);
+    await Promise.resolve();
+    expect(received).toEqual(['constellation:10', 'eye:11', 'constellation:12']);
+  } finally { session.close(); }
+});
+
 test('health and telemetry follow the selected receiver, locks are independent, and revoking selection moves the client back', async () => {
   const [identity, owner, listener] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
   let now = 5000;

@@ -6,7 +6,10 @@ import { openHostDb } from './host-db';
 import { generateIdentity } from './identity';
 import { HostService } from './host-service';
 import { linkPair } from './testing';
-import { decodeSpectrum, downsampleSpectrum } from './spectrum';
+import {
+  constellationPoints, decodeConstellation, decodeEye, decodeSpectrum, downsampleConstellation, downsampleSpectrum,
+  encodeConstellation, encodeEye, eyeSamples, trimEye,
+} from './spectrum';
 import type { BuiltinRoleId } from './permissions';
 import type { SignalDescription, SignalingAdapter } from './signaling';
 
@@ -136,6 +139,81 @@ test('spectrum goes only to roles with live.spectrum, at most 10 per second, in 
   await listener.connection.connect();
   clock += 500;
   expect(listener.service.publishSpectrum(values, 2_400_000)).toBe(false);
+  await tick();
+  expect(none).toEqual([]);
+});
+
+test('constellation and eye encodings are bounded, peak-scaled and keep silence silent', () => {
+  const constellation = decodeConstellation(encodeConstellation([0.5, -1, 2, 0]));
+  expect(constellation).toHaveLength(4);
+  expect(constellation[0]).toBeCloseTo(0.25, 1);
+  expect(constellation[1]).toBeCloseTo(-0.5, 1);
+  expect(constellation[2]).toBeCloseTo(1, 1);
+  expect(decodeEye(encodeEye([0, Number.NaN, 0]))).toEqual(new Float32Array([0, 0, 0]));
+  // An odd byte count cannot form a pair and is trimmed rather than trusted.
+  expect(decodeConstellation(encodeEye([1, -1, 0.5]))).toHaveLength(2);
+});
+
+test('constellation stride and eye tail keep the newest decoder data within the bound', () => {
+  const points = Float32Array.from({ length: 16 }, (_, at) => at);
+  expect(downsampleConstellation(points, 4)).toEqual(new Float32Array([0, 1, 4, 5, 8, 9, 12, 13]));
+  expect(downsampleConstellation(points).length).toBeLessThanOrEqual(constellationPoints * 2);
+  expect(trimEye(Float32Array.from({ length: 10 }, (_, at) => at), 4)).toEqual(new Float32Array([6, 7, 8, 9]));
+  expect(trimEye(new Float32Array(4096)).length).toBe(eyeSamples);
+});
+
+test('plots go only to roles with live.spectrum in full mode, bounded, at most 10 per second', async () => {
+  let clock = 1000;
+  const monitor = await setup('monitor', () => clock);
+  const frames: { kind: string; bins: string; samplesPerSymbol?: number }[] = [];
+  monitor.connection.onSpectrum((frame) => frames.push(frame));
+  await monitor.connection.connect();
+  const snapshot = {
+    rate: 2_400_000,
+    spectrum: Float32Array.from({ length: 1024 }, (_, index) => (index === 500 ? 10 : -80)),
+    constellation: Float32Array.from({ length: 2 * 512 }, (_, at) => (at % 2 ? -0.5 : 0.25)),
+    eye: Float32Array.from({ length: 2048 }, (_, at) => ((at % 32) - 16) / 8),
+    samplesPerSymbol: 8,
+  };
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(true);
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(false);
+  clock += 101;
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(true);
+  await tick();
+  expect(frames.map((frame) => frame.kind)).toEqual(['spectrum', 'constellation', 'eye', 'spectrum', 'constellation', 'eye']);
+  expect(decodeSpectrum(frames[0]!.bins)).toHaveLength(256);
+  const constellation = decodeConstellation(frames[1]!.bins);
+  expect(constellation.length).toBeGreaterThan(1);
+  expect(constellation.length).toBeLessThanOrEqual(constellationPoints * 2);
+  expect(Math.max(...Array.from({ length: constellation.length }, (_, at) => Math.abs(constellation[at]!)))).toBeLessThanOrEqual(1);
+  expect(decodeEye(frames[2]!.bins)).toHaveLength(eyeSamples);
+  expect(frames[2]!.samplesPerSymbol).toBe(8);
+  for (const frame of frames) expect(frame.bins.length).toBeLessThanOrEqual(1024);
+
+  // Low and audio-only modes receive no plot data at all, and full restores it.
+  monitor.connection.setMode('low');
+  await tick();
+  clock += 500;
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(false);
+  monitor.connection.setMode('audio');
+  await tick();
+  clock += 500;
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(false);
+  await tick();
+  expect(frames).toHaveLength(6);
+  monitor.connection.setMode('full');
+  await tick();
+  clock += 500;
+  expect(monitor.service.publishPlots(snapshot, 450_000_000)).toBe(true);
+  await tick();
+  expect(frames).toHaveLength(9);
+
+  const listener = await setup('listener', () => clock);
+  const none: unknown[] = [];
+  listener.connection.onSpectrum((frame) => none.push(frame));
+  await listener.connection.connect();
+  clock += 500;
+  expect(listener.service.publishPlots(snapshot, 450_000_000)).toBe(false);
   await tick();
   expect(none).toEqual([]);
 });

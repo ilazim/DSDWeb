@@ -26,7 +26,10 @@ export * from './directory';
 export { openHostDb, type HostDatabase, type MemberRecord, type InviteRecord, type AuditRecord } from './host-db';
 export { MembersStore, InviteStore } from './members';
 export { AuditLog, type AuditFilter } from './audit';
-export { downsampleSpectrum, encodeSpectrum, decodeSpectrum, spectrumBins } from './spectrum';
+export {
+  downsampleSpectrum, encodeSpectrum, decodeSpectrum, spectrumBins, constellationPoints, eyeSamples,
+  downsampleConstellation, trimEye, encodeConstellation, decodeConstellation, encodeEye, decodeEye,
+} from './spectrum';
 export { HostService, type HostServiceOptions, type PairReview, type ConnectedClient, type ClientDetails, type ReceiverInfo, type DirectorySource } from './host-service';
 export { encodePairOffer, decodePairOffer, type PairOffer } from './pairing';
 export { createClientOffer, acceptOffer, type ClientOffer, type HostAnswer, type PeerOptions } from './peer';
