@@ -160,7 +160,7 @@ export class HostConnection {
   }
 
   /** Sends the health of the receiver serving this client. */
-  publishHealth(health: { name: string; up: boolean; input: InputKind; lastDecodeAgoMs?: number; throttled?: boolean }): boolean {
+  publishHealth(health: Omit<Extract<HostMessage, { type: 'health' }>, 'v' | 'type' | 'receiver'> & { name: string }): boolean {
     if (this.#state !== 'ready') return false;
     const { name, ...rest } = health;
     return this.#send({ ...envelope('health'), receiver: { id: this.#receiver, name }, ...rest });

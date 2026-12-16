@@ -91,6 +91,11 @@ Test coverage and remaining validation are listed separately.
 - **Next:** complete the remaining web features and qualify sharing on the preview. Then finish
   simultaneous decoding and the client talkgroup picker together before promoting remote access to production.
 
+The browser host can restart an RTL-SDR session after a USB fault using the same authorized,
+uniquely identified dongle. The Share dashboard and remote receiver health show when recovery is
+in progress or has failed. Browser hosts still need an open tab; Wake Lock helps keep a visible
+host awake on supported browsers.
+
 ### Web features still to complete
 
 - Let permitted clients browse, play and download recordings stored on the host.
@@ -101,8 +106,6 @@ Test coverage and remaining validation are listed separately.
   bitrate, and remote plots beyond spectrum.
 - Finish sharing host-managed radio names alongside talkgroup names, and add a persistent ban
   alongside disconnect and membership revocation.
-- Restart the decoder after a USB fault that ends a session. Browser hosts still need an open
-  tab; Wake Lock helps keep a visible host awake on supported browsers.
 - Carry the host key in the internet invite so first-time pairing can verify it independently
   of the server directory, as LAN pairing does today.
 

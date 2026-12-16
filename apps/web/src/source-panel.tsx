@@ -53,8 +53,8 @@ export interface SourceInfo {
   input: string; device?: string; frequencyHz?: number; sampleRate?: number; gainDb?: number | null; ppm?: number; autoPpm?: boolean; sampleRateKnown: boolean;
 }
 
-export function SourcePanel({ busy, stopping, running = false, live, onStart, onStop, onInfo, receiver }: {
-  busy: boolean; stopping: boolean; running?: boolean; live?: LiveInput;
+export function SourcePanel({ busy, stopping, running = false, recovering = false, live, onStart, onStop, onInfo, receiver }: {
+  busy: boolean; stopping: boolean; running?: boolean; recovering?: boolean; live?: LiveInput;
   onStart(read: ReadInput, mode: VoiceMode, connect?: () => Promise<LiveInput>): void; onStop(): void;
   onInfo?(info: SourceInfo): void;
   receiver?: string;
@@ -215,7 +215,10 @@ export function SourcePanel({ busy, stopping, running = false, live, onStart, on
         </div>
         <Head title="Decode" />
         <Row label="Mode">
-          <select aria-label="Decode mode" value={mode} disabled={busy} onChange={(event) => setMode(event.target.value as VoiceMode)}>
+          <select aria-label="Decode mode" value={mode} disabled={busy && !recovering} onChange={(event) => {
+            if (recovering) onStop();
+            setMode(event.target.value as VoiceMode);
+          }}>
             {Object.entries(voiceModes).map(([id, preset]) => (
               <option key={id} value={id} disabled={'requiresIq' in preset && !iqCapable}>
                 {preset.label}{'requiresIq' in preset && !iqCapable ? ' (I/Q only)' : ''}

@@ -3,7 +3,7 @@ import type { ApiEventRow, ApiTelemetry, CallSlot, RadioPosition } from '@dsdweb
 import { create } from 'zustand';
 
 type ReceiverMessage = ApiTelemetry<'call' | 'event' | 'status' | 'system' | 'metrics' | 'quality' | 'positions'>;
-export type ReplayState = 'Ready' | 'Starting' | 'Decoding' | 'Stopping' | 'Stopped' | 'Replay complete' | 'Failed';
+export type ReplayState = 'Ready' | 'Starting' | 'Decoding' | 'Stopping' | 'Stopped' | 'Replay complete' | 'Failed' | 'Recovering RTL-SDR';
 
 interface Receiver {
   phase: ReplayState;
@@ -27,8 +27,8 @@ export const LOG_LIMIT = 500;
 export const createReceiver = () => create<Receiver>(() => ({ phase: 'Ready', error: '', calls: [], events: [], positions: [], log: [], grantedHz: [] }));
 export const useReceiver = createReceiver();
 
-export function startReceiver(store = useReceiver) {
-  store.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
+export function startReceiver(store = useReceiver, phase: 'Starting' | 'Recovering RTL-SDR' = 'Starting') {
+  store.setState({ phase, error: '', calls: [], events: [], system: undefined, status: undefined,
     lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [] });
 }
 

@@ -157,6 +157,28 @@ describe('Engine client', () => {
     expect(workers[1].terminated).toBe(true);
   });
 
+  it('ends the engine promptly on a fatal RTL-SDR fault after input attach', async () => {
+    const { engine, workers } = setup();
+    const exit = vi.fn();
+    engine.onExit(exit);
+    const unlisten = vi.fn();
+    const onError = vi.fn((_handler: (error: string) => void) => unlisten);
+    const detach = vi.fn();
+    const started = engine.start({ ...options, input: { kind: 'rtl-sdr',
+      settings: { frequencyHz: 390_450_000, gainDb: null, ppm: 0, autoPpm: false, biasTee: false, sampleRate: 1_024_000 },
+      attach: async () => {}, detach, onError,
+    } });
+    const [worker] = workers;
+    worker.emit({ type: 'input-ring', memory: new SharedArrayBuffer(40), pointer: 0 });
+    worker.lines(welcome);
+    await started;
+    onError.mock.calls[0][0]('USB sample transfer failed');
+    expect(worker.terminated).toBe(true);
+    expect(detach).toHaveBeenCalledOnce();
+    expect(unlisten).toHaveBeenCalledOnce();
+    expect(exit).toHaveBeenCalledExactlyOnceWith({ code: null, stopped: false, error: 'USB sample transfer failed' });
+  });
+
   it('keeps overlapping subscriptions and unsubscribes the last listener', async () => {
     const { engine, workers } = setup();
     const first = engine.subscribe(['call'], () => {});

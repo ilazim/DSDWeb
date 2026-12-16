@@ -12,6 +12,9 @@ import { createCallRecorder } from './recordings';
 const carriesIq = (input: EngineInput) => input.kind === 'iq' || input.kind === 'rtl-sdr'
   || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
 
+const usbRetryDelays = [500, 1500, 3000];
+interface UsbSession { source: RtlSdrInput; mode: VoiceMode; attempts: number }
+
 export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main receiver', store = useReceiver) {
   const [engine] = useState(() => createEngine({ moduleUrl: `${import.meta.env.BASE_URL}engine/dsd-neo.mjs` }));
   const plotsNow = useRef(plots);
@@ -26,6 +29,8 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   const [live, setLive] = useState<MicrophoneInput | RtlSdrInput | BridgeInput>();
   const liveInput = useRef<typeof live>(undefined);
   const closing = useRef(Promise.resolve());
+  const usbSession = useRef<UsbSession>(undefined);
+  const retryTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [recording, setRecording] = useState(false);
   const [recordingsRevision, setRecordingsRevision] = useState(0);
   const [captureError, setCaptureError] = useState('');
@@ -33,7 +38,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   const [feed] = useState(() => hostAudio.forReceiver(id));
 
   useEffect(() => {
-    const unregister = registerHostReceiver(id, name, store, engine.command, engine.audio);
+    const unregister = registerHostReceiver(id, name, store, engine.command, engine.audio, stop);
     const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status', 'metrics', 'quality', 'positions'], (message) => {
       if (message.type === 'call') {
         recorder.calls(message.slots);
@@ -53,7 +58,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     const unstatus = engine.onStatus((status) => {
       if (status === 'running') {
         store.setState({ phase: 'Decoding' });
-        setHostReceiverState(id, { up: true });
+        setHostReceiverState(id, { up: true, recovery: null });
       }
     });
     async function release() {
@@ -62,27 +67,50 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       if (source) await source.close();
     }
     const unexit = engine.onExit(({ code, stopped, error }) => {
-      setHostReceiverState(id, { up: false });
       recorder.end();
       const current = revision.current;
       const source = liveInput.current;
-      const inputError = source?.kind === 'rtl-sdr' || source?.kind === 'bridge' ? source.error : undefined;
-      if (source) store.setState({ phase: 'Stopping' });
+      const phase = store.getState().phase;
+      const session = usbSession.current;
+      const retry = !stopped && session?.source === source ? session : undefined;
+      if (retry && (phase === 'Recovering RTL-SDR' || retry.source.error)) {
+        store.setState({ phase: 'Recovering RTL-SDR' });
+        setHostReceiverState(id, { up: false, recovery: 'retrying', resetDecode: true });
+      } else {
+        if (source) store.setState({ phase: 'Stopping' });
+        setHostReceiverState(id, { up: false });
+      }
       closing.current = release().then(() => {
         if (current !== revision.current) return;
         setLive(undefined);
-        if (error || inputError || (!stopped && code !== 0)) {
+        // The decoder can see the closed sample ring before the USB worker's error arrives.
+        const inputError = source?.kind === 'rtl-sdr' || source?.kind === 'bridge' ? source.error : undefined;
+        if (retry && inputError) {
+          recoverUsb(retry, current, inputError);
+          return;
+        }
+        usbSession.current = undefined;
+        if (retry && phase === 'Recovering RTL-SDR') {
+          setHostReceiverState(id, { recovery: 'failed' });
+          store.setState({ phase: 'Failed', error: `RTL-SDR recovery failed: ${error ?? `Decoder exited with code ${code}.`}` });
+          return;
+        }
+        setHostReceiverState(id, { recovery: null });
+        if (!stopped && (error || inputError || code !== 0)) {
           store.setState({ phase: 'Failed', error: error ?? inputError ?? `Decoder exited with code ${code}.` });
         } else store.setState({ phase: stopped || source ? 'Stopped' : 'Replay complete' });
       }).catch((failure: unknown) => {
         if (current === revision.current) {
+          usbSession.current = undefined;
           setLive(undefined);
+          setHostReceiverState(id, { recovery: null });
           store.setState({ phase: 'Failed', error: String(failure) });
         }
       });
     });
     return () => {
       revision.current++;
+      cancelUsbRecovery();
       unregister();
       unsubscribe();
       unlog();
@@ -111,10 +139,65 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     return () => clearInterval(timer);
   }, [visuals, id, store]);
 
+  function cancelUsbRecovery() {
+    clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
+    usbSession.current = undefined;
+  }
+
+  async function decode(input: EngineInput, mode: VoiceMode, current: number) {
+    const reader = carriesIq(input) ? createVisualReader() : undefined;
+    setVisuals(reader);
+    const keys = await selectedSessionKeys().catch(() => undefined);
+    if (current !== revision.current) return;
+    await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, visuals: plotsNow.current,
+      onPcm: (bytes, format) => { recorder.pcm(bytes, format); feed.onPcm(bytes, format); }, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
+  }
+
+  function recoverUsb(session: UsbSession, current: number, error: string) {
+    setVisuals(undefined);
+    hostAudio.resetInput(id);
+    if (session.attempts >= usbRetryDelays.length) {
+      usbSession.current = undefined;
+      setHostReceiverState(id, { recovery: 'failed' });
+      store.setState({ phase: 'Failed', error: `RTL-SDR recovery failed after ${session.attempts} attempts: ${error}` });
+      return;
+    }
+    store.setState({ phase: 'Recovering RTL-SDR', error: '' });
+    setHostReceiverState(id, { recovery: 'retrying', resetDecode: true });
+    retryTimer.current = setTimeout(() => {
+      retryTimer.current = undefined;
+      if (current !== revision.current) return;
+      void retryUsb(session, current);
+    }, usbRetryDelays[session.attempts++]);
+  }
+
+  async function retryUsb(session: UsbSession, current: number) {
+    startReceiver(store, 'Recovering RTL-SDR');
+    let source: RtlSdrInput | undefined;
+    try {
+      // The previous USB worker has closed. Reopen the same grant with its latest settings.
+      source = session.source.reopen();
+      session.source = liveInput.current = source;
+      await decode(source, session.mode, current);
+      if (current === revision.current && liveInput.current === source) setLive(source);
+    } catch (error) {
+      // Engine exits already release the source and decide whether another retry is warranted.
+      if (current !== revision.current || liveInput.current !== source) return;
+      liveInput.current = undefined;
+      usbSession.current = undefined;
+      setVisuals(undefined);
+      setHostReceiverState(id, { recovery: 'failed' });
+      store.setState({ phase: 'Failed', error: `RTL-SDR recovery failed: ${error}` });
+    }
+  }
+
   async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>) {
+    const phase = store.getState().phase;
+    if (phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping' || phase === 'Recovering RTL-SDR') return;
     const current = ++revision.current;
     startReceiver(store);
-    setHostReceiverState(id, { resetDecode: true, up: false });
+    setHostReceiverState(id, { resetDecode: true, up: false, recovery: null });
     hostAudio.resetInput(id);
     setAudioError('');
     setVisuals(undefined);
@@ -147,16 +230,13 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       }
       await audioReady;
       if (current !== revision.current) return;
-      const reader = carriesIq(input) ? createVisualReader() : undefined;
-      setVisuals(reader);
-      const keys = await selectedSessionKeys().catch(() => undefined);
-      if (current !== revision.current) return;
-      await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, visuals: plotsNow.current,
-        onPcm: (bytes, format) => { recorder.pcm(bytes, format); feed.onPcm(bytes, format); }, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
+      if (source?.kind === 'rtl-sdr' && source.device.serialNumber) usbSession.current = { source, mode, attempts: 0 };
+      await decode(input, mode, current);
     } catch (error) {
       if (current === revision.current && store.getState().phase === 'Starting') {
         const source = liveInput.current;
         liveInput.current = undefined;
+        usbSession.current = undefined;
         setLive(undefined);
         await source?.close().catch(() => {});
         if (current !== revision.current) return;
@@ -167,7 +247,9 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
 
   async function stop() {
     const current = ++revision.current;
-    store.setState({ phase: 'Stopping' });
+    cancelUsbRecovery();
+    store.setState({ phase: 'Stopping', error: '' });
+    setHostReceiverState(id, { up: false, recovery: null });
     await engine.stop();
     await closing.current;
     if (current !== revision.current || store.getState().phase === 'Failed') return;
@@ -175,7 +257,10 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     liveInput.current = undefined;
     setLive(undefined);
     try {
-      await source?.close();
+      if (source) {
+        closing.current = source.close();
+        await closing.current;
+      }
       if (current === revision.current) store.setState({ phase: 'Stopped' });
     } catch (error) {
       if (current === revision.current) store.setState({ phase: 'Failed', error: String(error) });

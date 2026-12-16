@@ -60,7 +60,8 @@ export function App() {
   if (!opened.has(tab)) setOpened(new Set([...opened, tab]));
   const [info, setInfo] = useState<SourceInfo>({ input: 'WAV file', sampleRateKnown: false });
   const files = useRecordingFiles(recordingsRevision);
-  const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
+  const recovering = phase === 'Recovering RTL-SDR';
+  const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping' || recovering;
   const radio = live?.kind === 'rtl-sdr' ? live : undefined;
   const radioRunning = live?.kind === 'rtl-sdr' && phase === 'Decoding';
   const bridgeRunning = phase === 'Decoding' && live?.kind === 'bridge' && live.tunable;
@@ -112,7 +113,8 @@ export function App() {
 
       <div className="monitor" role="tabpanel" id="panel-monitor" aria-labelledby="tab-monitor" hidden={tab !== 'monitor'}>
         <aside className="rail left">
-          <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} live={live} onStart={start} onStop={stop} onInfo={setInfo} />
+          <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} recovering={recovering}
+            live={live} onStart={start} onStop={stop} onInfo={setInfo} />
           <AudioPanel audio={audio} error={audioError} />
           {radio && <RadioLink input={radio} />}
         </aside>

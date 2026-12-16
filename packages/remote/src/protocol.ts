@@ -78,6 +78,8 @@ export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const
 /** What feeds a receiver, as the host reports it in the health line. */
 export const inputKinds = ['none', 'wav', 'iq', 'rtl-sdr', 'bridge', 'microphone'] as const;
 export type InputKind = (typeof inputKinds)[number];
+const usbRecoveryStates = ['retrying', 'failed'] as const;
+export type UsbRecovery = (typeof usbRecoveryStates)[number];
 const receiverId = z.string().regex(receiverIdPattern);
 const selection = z.number().int().nonnegative();
 const receiverEntry = z.strictObject({ id: receiverId, name: text(64), input: z.enum(inputKinds), up: z.boolean() });
@@ -136,6 +138,7 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   message('health', {
     receiver: z.strictObject({ id: receiverId, name: text(64) }),
     up: z.boolean(), input: z.enum(inputKinds),
+    recovery: z.enum(usbRecoveryStates).optional(),
     lastDecodeAgoMs: z.number().int().min(0).max(31 * 86_400_000).optional(),
     /** The host tab is hidden and its timers are being throttled, so audio and data may stall. */
     throttled: z.boolean().optional(),
