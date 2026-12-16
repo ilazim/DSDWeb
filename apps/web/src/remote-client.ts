@@ -144,7 +144,9 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   alerted.clear();
   alertedEvents.clear();
   next.onRole((role) => {
-    if (connection === next) useRemote.setState({ role, lock: undefined, names: {}, observedGroups: {}, live: { calls: [], events: [] } });
+    if (connection !== next) return;
+    useRemote.setState({ role, lock: undefined, names: {}, observedGroups: {}, live: { calls: [], events: [] } });
+    if (!audio && role.permissions.includes('audio.listen') && useRemote.getState().phase === 'connected') startAudio(next);
   });
   let receiveRevision = -1;
   next.onReceiveState((state) => {
@@ -233,7 +235,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   if (connection !== next) return;
   if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
   useRemote.setState({ phase: 'connected', role: next.role ?? session.role, safetyNumber: remember ? session.safetyNumber : '', offerCode: '', error: '' });
-  if (session.role.permissions.includes('audio.listen')) startAudio(next);
+  if (next.role?.permissions.includes('audio.listen')) startAudio(next);
 }
 
 function startAudio(session: ClientConnection) {

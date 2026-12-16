@@ -92,7 +92,7 @@ function filterEventRow(role: Role, source: Obj, lookup?: RadioNameLookup, selec
   if (voice) {
     if (!validTalkgroup(source.target_id) || !callPolicy(role, selection)({ tg_id: source.target_id,
       kind: source.gi === 0 ? 'group' : source.gi === 1 ? 'private' : 'other', enc })) return undefined;
-  } else if ((!hasPermission(role, 'audio.decrypted') && enc) || (source.gi === 1 && enc === null)) return undefined;
+  } else if ((enc && !hasPermission(role, 'audio.decrypted')) || (source.gi === 1 && enc === null)) return undefined;
   return namedSource(scrub(pick(source, scoped ? attributedEventFields : eventRowFields)) as Obj, source, 'source_id', lookup);
 }
 

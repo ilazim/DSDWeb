@@ -408,7 +408,7 @@ export class HostService {
       this.#sendNames(connection);
       this.#sendSnapshot(connection);
     });
-    connection.onReceivePreferences(() => this.#sendSnapshot(connection));
+    connection.onReceivePreferences(() => this.#sendSnapshot(connection, 'call'));
     connection.onReady(() => {
       entry.info.role = connection.role ?? entry.info.role;
       entry.info.since = this.#now();
@@ -429,8 +429,10 @@ export class HostService {
     return connection;
   }
 
-  #sendSnapshot(connection: HostConnection) {
-    for (const [topic, data] of this.#options.snapshot?.(connection.receiver) ?? []) connection.publish(topic, data);
+  #sendSnapshot(connection: HostConnection, only?: Topic) {
+    for (const [topic, data] of this.#options.snapshot?.(connection.receiver) ?? []) {
+      if (only === undefined || topic === only) connection.publish(topic, data);
+    }
   }
 
   #sendNames(connection: HostConnection) {
