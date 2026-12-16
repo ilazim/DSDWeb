@@ -11,7 +11,7 @@ import { builtinRoles, defaultReceiverId, hasPermission, receiverIdPattern, type
 import { isBuiltinRoleId, resolveMemberRole, RolesStore } from './roles';
 import { decodePairOffer, type PairOffer } from './pairing';
 import { acceptOffer, type PeerOptions } from './peer';
-import { maxReceivers, type InputKind, type ReceiverEntry, type Topic } from './protocol';
+import { maxReceivers, type BandwidthMode, type InputKind, type ReceiverEntry, type Topic } from './protocol';
 import { summarizePeerStats, type PeerStats } from './dashboard';
 import { encodeSignal, type SignalingAdapter } from './signaling';
 import { downsampleSpectrum, encodeSpectrum, spectrumBins } from './spectrum';
@@ -68,7 +68,7 @@ export interface ReceiverInfo { id: string; name: string; input: InputKind; up: 
 
 /** A connected client as the host dashboard shows it. */
 export interface ClientDetails extends ConnectedClient {
-  mode: 'full' | 'low' | 'audio';
+  mode: BandwidthMode;
   receiver: string;
   /** What the client measured on its side (audio concealed, total delay). */
   report?: { concealedPct: number; delayMs: number; at: number };

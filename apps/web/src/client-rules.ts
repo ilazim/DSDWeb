@@ -36,12 +36,13 @@ export function evaluateAlerts(rules: AlertRules, calls: readonly AlertCall[], s
 /** What the client console shows in each bandwidth mode. The host already stops sending the rest; this only hides empty sections. */
 export function modeView(mode: BandwidthMode, permissions: readonly string[]) {
   const has = (permission: string) => permissions.includes(permission);
+  const audio = mode !== 'text' && has('audio.listen');
   return {
     live: mode !== 'audio' && has('live.view'),
     metrics: mode === 'full' && has('live.view'),
     spectrum: mode === 'full' && has('live.spectrum'),
-    audio: has('audio.listen'),
+    audio,
     history: has('history.events'),
-    record: has('audio.record') && has('audio.listen'),
+    record: has('audio.record') && audio,
   };
 }

@@ -10,7 +10,7 @@ import { useReplay } from './replay';
 import { SourcePanel } from './source-panel';
 import { Head, Readout } from './ui';
 
-const bandwidth = { full: 'Full', low: 'Low', audio: 'Audio only' };
+const bandwidth = { full: 'Full', low: 'Low', audio: 'Audio only', text: 'Text only' };
 const wakeLabel = { held: 'Held', released: 'Released', requesting: 'Requesting', unsupported: 'Unavailable', denied: 'Denied', off: 'Off' };
 const candidate = { host: 'Host', srflx: 'srflx', relay: 'Relay', unknown: '—' };
 const inputLabel = { none: 'No input', wav: 'WAV file', iq: 'I/Q replay', 'rtl-sdr': 'RTL-SDR', bridge: 'Network bridge', microphone: 'Microphone' };
