@@ -9,6 +9,8 @@ account backs up and syncs channel maps and talkgroup lists. Decryption keys and
 Try it at <https://dsdweb.lazim99.workers.dev> in desktop Chrome or Edge. The first target is Windows 10/11; macOS,
 Linux, Android, Firefox and Safari come later.
 
+Public user documentation: [docs/guide](docs/guide/README.md).
+
 Planned: an instance with a radio can share it with other users. See the [Roadmap](#roadmap).
 
 ![The Monitor view after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-dark.png)
