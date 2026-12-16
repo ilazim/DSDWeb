@@ -59,6 +59,7 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
     const attached = await connectThrough((identity) => new InviteSignaling({ identity, hostKey, name, mailbox: {
       sendOffer: (id, offer) => backend.sendOffer(credential, id, offer),
       takeAnswer: (id) => backend.takeAnswer(credential, id),
+      presence: () => backend.presence(credential),
     } }), { host: hostKey, label: receiver.name }, name, identityName(access.key));
     if (attached) rememberInternetHost(receiver.server_id, hostKey);
   }

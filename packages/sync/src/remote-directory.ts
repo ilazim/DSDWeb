@@ -13,6 +13,7 @@ export interface RemoteInviteOffer { request_id: string; grant_id: string; devic
 export interface InviteOptions { role: string; hours: number; uses: number; guestMinutes?: number; inviteOnly?: boolean }
 /** What the host needs to decide who may connect: members, their devices with proofs, and the roles. */
 export interface RemoteDirectoryRows { serverId: string; members: RemoteMemberRow[]; devices: RemoteDeviceRow[]; roles: RemoteRoleRow[] }
+export interface RemoteHostState extends RemoteDirectoryRows { invites: RemoteInviteRow[]; grants: RemoteInviteGrantRow[] }
 
 const base64Url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
@@ -28,7 +29,7 @@ const check = <T>(result: { data: T | null; error: { message: string } | null })
   return result.data as T;
 };
 
-/** Tables and functions of the internet-mode membership schema (see supabase/migrations). Row-level security does the scoping. */
+/** Legacy account receivers and memberships, scoped by row-level security. */
 export function createRemoteDirectory(client: SupabaseClient) {
   return {
     async ownedServer(userId: string, hostKey: string): Promise<RemoteServerRow | undefined> {
@@ -119,6 +120,62 @@ export function createRemoteDirectory(client: SupabaseClient) {
 
 export type RemoteDirectory = ReturnType<typeof createRemoteDirectory>;
 
+/** Anonymous transport with a separate credential for host management. The credential is never returned by an RPC. */
+export function createDeviceHost(client: SupabaseClient, credential: string, hostKey: string) {
+  const owner = { owner_credential: credential, public_key: hostKey };
+  return {
+    async receiver(): Promise<RemoteServerRow | undefined> {
+      return check(await client.rpc('remote_host_receiver', owner)) ?? undefined;
+    },
+    async register(name: string): Promise<RemoteServerRow> {
+      return check(await client.rpc('remote_host_register', { ...owner, receiver_name: name }));
+    },
+    async remove(receiver: string): Promise<boolean> {
+      return check(await client.rpc('remote_host_remove', { receiver, owner_credential: credential }));
+    },
+    forReceiver(receiver: string) {
+      const scope = { receiver, owner_credential: credential };
+      return {
+        async state(): Promise<RemoteHostState> { return check(await client.rpc('remote_host_state', scope)); },
+        async createInvite(options: InviteOptions): Promise<string> {
+          const { token, hash } = await newInviteToken();
+          check(await client.rpc('remote_host_create_invite', {
+            ...scope, role_id: options.role, invite_hash: hash, valid_hours: options.hours, allowed_uses: options.uses,
+            guest_seconds: options.guestMinutes === undefined ? null : options.guestMinutes * 60,
+          }));
+          return token;
+        },
+        async deleteInvite(invite: string): Promise<void> {
+          check(await client.rpc('remote_host_delete_invite', { ...scope, invite }));
+        },
+        async revokeInviteDevice(id: string): Promise<void> {
+          check(await client.rpc('remote_host_revoke_device', { ...scope, grant_id: id }));
+        },
+        async takeInviteOffers(): Promise<RemoteInviteOffer[]> { return check(await client.rpc('remote_host_take_offers', scope)); },
+        async sendInviteAnswer(id: string, description: string): Promise<void> {
+          check(await client.rpc('remote_host_send_answer', { ...scope, request_id: id, description }));
+        },
+        async saveRole(role: RemoteRoleInput): Promise<void> {
+          check(await client.rpc('remote_host_save_role', { ...scope, role: {
+            id: role.id, name: role.name, permissions: role.permissions, talkgroups: role.talkgroups,
+            muted_talkgroups: role.mutedTalkgroups, delay_seconds: role.delaySeconds, receivers: role.receivers,
+          } }));
+        },
+        async deleteRole(role: string): Promise<void> { check(await client.rpc('remote_host_delete_role', { ...scope, role })); },
+        async setMemberRole(member: string, role: string | null): Promise<void> {
+          check(await client.rpc('remote_host_set_member', { ...scope, member, role }));
+        },
+      };
+    },
+  };
+}
+
+export type DeviceHost = ReturnType<typeof createDeviceHost>;
+
+export async function enableLocalHost(client: SupabaseClient, receiver: string, hostKey: string, credential: string): Promise<RemoteServerRow> {
+  return check(await client.rpc('remote_host_enable_local', { receiver, public_key: hostKey, owner_credential: credential }));
+}
+
 /** A separate client sends the publishable key only, even when this browser also has a signed-in account. */
 export function createInviteAccess(client: SupabaseClient) {
   return {
@@ -132,6 +189,9 @@ export function createInviteAccess(client: SupabaseClient) {
     },
     async takeAnswer(credential: string, requestId: string): Promise<string | null> {
       return check(await client.rpc('remote_take_invite_answer', { credential, request_id: requestId }));
+    },
+    async presence(credential: string): Promise<boolean | null> {
+      return check(await client.rpc('remote_invite_presence', { credential }));
     },
   };
 }

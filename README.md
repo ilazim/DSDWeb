@@ -21,12 +21,12 @@ a receiver. Receiver sharing and account sign-in are unavailable on the
 ### Connect with one invite
 
 1. Start a decode on the host, open **Share**, and turn on sharing. Create an invite using one of these modes:
-   - **Invite link or key:** the host signs in to the preview. This also works on the same Wi-Fi
-     with internet access. See the [account setup notes](supabase/README.md#sign-in-email-limits).
+   - **Invite link or key:** register the receiver in **Share**. Use the same browser profile to manage
+     its invites. This also works on the same Wi-Fi with internet access. See [hosted setup](supabase/README.md#device-owned-internet-sharing-migration-20261219000400_remote_device_hostssql).
    - **LAN without internet:** connect the [local HTTPS pairing bridge](bridge/README.md#one-step-lan-invites).
-     The bridge can also serve the app on the LAN; neither device needs an account.
+     The bridge can also serve the app on the LAN.
 2. The recipient opens the link, scans the QR code or pastes the invite key in **Remote**. In both modes,
-   the recipient can stay signed out and the app pairs automatically, with no manual exchange of
+   neither device needs an account and the app pairs automatically, with no manual exchange of
    connection details or separate host approval ([#89](https://github.com/ilazim/DSDWeb/pull/89)).
 
 Both modes pin the host public key ([#68](https://github.com/ilazim/DSDWeb/pull/68)) and use direct
@@ -58,7 +58,7 @@ A client can switch receivers only when its role allows it.
 | Hosted email sign-in and sync | — | ✓ | The preview offers sign-in and sync for channel maps, talkgroup lists and theme preference. The production site has sign-in disabled. |
 | Single-receiver WebRTC Share/Remote, host-pinned identity | — | ✓ | Hosted preview Chrome fixture flow verified (see Verification status); real-RF qualification still pending |
 | One-step LAN invites ([#89](https://github.com/ilazim/DSDWeb/pull/89)) | — | ✓ | HTTPS bridge; neither device needs an account. A same-machine smoke test used the real bridge |
-| Internet sharing with per-member signaling | — | ◐ | Host signs in; recipient can stay signed out. Hosted Chrome fixture flow verified; direct WebRTC uses STUN and TURN relay is planned |
+| Internet sharing with one-step invites | — | ✓ | Neither device needs an account ([#101](https://github.com/ilazim/DSDWeb/pull/101)). Direct WebRTC uses STUN; TURN relay is planned. |
 | Invites, roles, revocation, audit, control lock and persistent bans | — | ✓ | Host-enforced; tested with paired browsers and live access-control checks. Bans persist on the host profile for LAN devices and internet accounts ([#78](https://github.com/ilazim/DSDWeb/pull/78)) |
 | Client live data/audio, event history, local recording, alerts and bandwidth modes | — | ✓ | Tested with browser replays. Alerts cover talkgroups, emergencies, radio IDs and text keywords ([#71](https://github.com/ilazim/DSDWeb/pull/71)); bandwidth modes are Full, Low, Audio only and Text only, with per-mode bitrate caps ([#72](https://github.com/ilazim/DSDWeb/pull/72)) |
 | Remote receiver controls ([#77](https://github.com/ilazim/DSDWeb/pull/77)) | — | ✓ | Permission-gated tuning, gain and PPM, trunking actions, CSV list edits and session controls. Starting or changing decode mode requires host opt-in |
@@ -80,6 +80,8 @@ A client can switch receivers only when its role allows it.
   or event-history access), receipt of replayed system and call data, and owner revocation cutting off the
   client. Supabase access-control checks also passed. The one-step invite flow is deployed for hosted and
   LAN use ([#89 deployment](https://github.com/ilazim/DSDWeb/actions/runs/49746009686)).
+- **Account-free hosting:** Chrome and Edge fixture tests exercised signed-out hosting and joining
+  with migrated PostgreSQL and real WebRTC ([#101](https://github.com/ilazim/DSDWeb/pull/101)).
 - **LAN and mobile tests:** Chrome/Edge replay tests used a simulated LAN mailbox. A same-machine smoke
   test used the real Go HTTPS bridge with outside-network requests blocked, paired a signed-out client,
   and verified revocation. The mobile view has browser-emulation coverage; Firefox has a local Listener test.

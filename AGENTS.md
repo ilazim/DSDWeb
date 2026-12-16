@@ -129,7 +129,8 @@ the suite serial on shared runners; failure artifacts contain reports and decode
 A push to main that passes `verify` deploys the site to Cloudflare Workers (`deploy` job, repository secrets
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). A push to `remote-access` deploys the same way to a separate
 preview Worker, `dsdweb-preview`, at `https://dsdweb-preview.lazim99.workers.dev`; live remote access tests use that
-preview, never production. Pull requests never deploy and never see the secrets. Account
-sign-in is built in only while the repository variable `DSDWEB_ACCOUNTS` is `on`; otherwise the deploy build drops
-`apps/web/.env.production` and fails if the Supabase project reference still appears in `dist/`. Don't deploy by hand
+preview, never production. Pull requests never deploy and never see the secrets. Internet receiver sharing
+is built into the preview independently of account sign-in. The preview keeps optional account sign-in unless
+`DSDWEB_ACCOUNTS` is `off`; other builds only enable it with `DSDWEB_ACCOUNTS=on`. With neither feature, the deploy build drops `apps/web/.env.production`
+and fails if the Supabase project reference still appears in `dist/`. Don't deploy by hand
 while CI deploys, or the two may overwrite each other.

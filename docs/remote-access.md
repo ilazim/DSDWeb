@@ -15,7 +15,7 @@ Client apps never decode:
 1. **Host.** The full web app runs in desktop Chrome or Edge with an RTL-SDR or a network bridge. "Share this receiver" creates a server entry with a name, invite links and a **host identity key**. The key is generated in the browser, can't be exported, and stays in IndexedDB.
    - Later: a headless host (Phase 13).
 2. **Finding each other (signaling).** Host and client exchange connection offers through a replaceable signaling adapter (new package `@dsdweb/remote`):
-   - **Internet mode:** the owner signs in and issues a key, link or QR. Invited devices exchange connection details through a private Supabase mailbox, without signing in. Existing account members use private Realtime channels.
+   - **Internet mode:** the owner registers the receiver in their browser and issues a key, link or QR. Both devices use a private Supabase mailbox without signing in. Existing account members can still use their private Realtime channels with a signed-in legacy host.
    - **LAN mode:** no accounts and no internet. The [local HTTPS bridge](../bridge/README.md#one-step-lan-invites) exchanges connection details. A client starts the connection by scanning or pasting the owner's invite.
    - Signaling carries no radio data.
 3. **Connection.** WebRTC, with DTLS/SRTP encryption.
@@ -82,15 +82,10 @@ Each role also has two settings:
 
 ## Accounts, membership and invites
 
-- **Internet mode** needs an account for the owner. A client with a device invite does not need an account. **LAN mode** needs neither accounts nor internet: the host keeps its LAN members (device keys and roles) in its own local store.
-- New Postgres tables for internet mode, all protected by row-level security:
-  - `remote_servers`: owner, name, host public key.
-  - `remote_roles`.
-  - `remote_members`: user, role, device public keys.
-  - `remote_invites`: hashed token, role, expiry, use limit and count, guest flag.
-  - Built in supabase/migrations/20261217000100_remote_access.sql and 20261218000100_remote_members.sql (per-member signaling topics, device key proofs, role guards); joining goes through the `remote_redeem_invite` function, and the signaling channel is authorized by policies on `realtime.messages`. See [supabase/README.md](../supabase/README.md).
+- Neither **internet** nor **LAN** requires an account. A hosted receiver's owner credential stays in the browser that registered it; LAN stores the roles and device keys locally and can use the HTTPS bridge without internet.
+- Internet mode stores public receiver identity, roles, invite hashes and recipient credential hashes in Postgres. Only the matching host credential can manage a device-owned listing or take offers. The recipient gets only their own connection details. See [Supabase setup](../supabase/README.md#remote-access-internet-mode).
 - **Invites:** links and QR codes, with an expiry, a use limit and a guest flag. A guest invite grants a time-limited membership that ends by itself.
-- **Online status:** from Realtime presence in internet mode, and from the live connection on a LAN.
+- **Online status:** the hosted mailbox records receiver presence while the host polls; the browser shows live client connections for both transports. Legacy account connections use private Realtime presence.
 - **Removal:** removing a member closes their connection at once and blocks reconnects.
 - **Audit log:** control actions, connections and permission denials. It stays on the host and can be exported.
 

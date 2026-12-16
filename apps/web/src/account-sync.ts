@@ -55,9 +55,9 @@ export const accountOps: AccountOps = {
   },
 };
 
-const client = createSyncClient({
+const client = import.meta.env.VITE_DSDWEB_ACCOUNTS === 'off' ? undefined : createSyncClient({
   VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
 });
-/** Undefined without a Supabase configuration, which is also what hides accounts and internet mode. */
+/** Optional account sync and legacy account membership use this separate Auth session. */
 export const syncClient = client;
 export const defaultAdapter = client && createSupabaseAccount(client, `${location.origin}${location.pathname}`);

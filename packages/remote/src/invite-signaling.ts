@@ -9,6 +9,7 @@ import type { SignalDescription, SignalingAdapter } from './signaling';
 interface InviteClientMailbox {
   sendOffer(id: string, description: string): Promise<void>;
   takeAnswer(id: string): Promise<string | null>;
+  presence?(): Promise<boolean | null>;
 }
 
 interface InviteHostMailbox {
@@ -41,7 +42,9 @@ export class InviteSignaling implements SignalingAdapter {
       }
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
-    throw new Error('The receiver did not answer. It may be offline, or sharing may be off.');
+    const online = await mailbox.presence?.().catch(() => null);
+    throw new Error(online === true ? 'The receiver is online but did not answer this device.'
+      : 'The receiver did not answer. It may be offline, or sharing may be off.');
   }
 
   listen(handler: Parameters<SignalingAdapter['listen']>[0]): () => void {

@@ -143,18 +143,19 @@ jobs:
       - name: Playwright tests
         id: playwright
         run: pnpm test:e2e 2>&1 | tee build/test-results/playwright.log
-      # Account sign-in always ships on the remote-access preview. Elsewhere it ships only when the repository
-      # variable DSDWEB_ACCOUNTS is "on".
+      # Internet sharing ships on the preview independently of account sync. Keep the existing account UI on
+      # the preview unless explicitly disabled, so existing account receivers can be linked to their browsers.
       - name: Build the site for deploy
         if: github.event_name == 'push'
         env:
-          DSDWEB_ACCOUNTS: ${{ github.ref == 'refs/heads/remote-access' && 'on' || vars.DSDWEB_ACCOUNTS }}
+          VITE_DSDWEB_INTERNET: ${{ github.ref == 'refs/heads/remote-access' && 'on' || 'off' }}
+          VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
         run: |
           project=$(sed -n 's#^VITE_SUPABASE_URL=https://\([a-z0-9]*\)\..*#\1#p' apps/web/.env.production)
-          if [ "$DSDWEB_ACCOUNTS" != on ]; then rm apps/web/.env.production; fi
+          if [ "$VITE_DSDWEB_INTERNET" = off ] && [ "$VITE_DSDWEB_ACCOUNTS" = off ]; then rm apps/web/.env.production; fi
           pnpm build
-          if [ "$DSDWEB_ACCOUNTS" != on ] && [ -n "$project" ] && grep -rq "$project" apps/web/dist; then
-            echo "The account settings are in a build that should hide accounts." >&2
+          if [ "$VITE_DSDWEB_INTERNET" = off ] && [ "$VITE_DSDWEB_ACCOUNTS" = off ] && [ -n "$project" ] && grep -rq "$project" apps/web/dist; then
+            echo "Hosted settings are in a local-only build." >&2
             exit 1
           fi
       - uses: actions/upload-artifact@v4
