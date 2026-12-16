@@ -23,7 +23,7 @@ export * from './roles';
 export * from './lock';
 export * from './device-claim';
 export * from './directory';
-export { openHostDb, type HostDatabase, type MemberRecord, type InviteRecord, type AuditRecord } from './host-db';
+export { openHostDb, type HostDatabase, type MemberRecord, type InviteRecord, type AuditRecord, type MemberBan } from './host-db';
 export { MembersStore, InviteStore } from './members';
 export { AuditLog, type AuditFilter } from './audit';
 export { downsampleSpectrum, encodeSpectrum, decodeSpectrum, spectrumBins } from './spectrum';
