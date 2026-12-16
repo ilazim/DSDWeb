@@ -132,7 +132,7 @@ test('a custom role the owner makes applies to a connected client at once, and e
 
     // Guest and limited invites, with a list and a revoke.
     await host.getByLabel('Invite role').selectOption({ label: 'Monitor' });
-    await host.getByLabel('Receiver name').fill('Guest pass');
+    await host.getByLabel('Receiver name', { exact: true }).fill('Guest pass');
     await host.getByLabel('Invite uses').fill('3');
     await host.getByLabel('Guest invite').check();
     await host.getByLabel('Guest minutes').fill('30');

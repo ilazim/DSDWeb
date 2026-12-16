@@ -27,9 +27,9 @@ Local Firefox Listener testing is covered; acceptance on real phones and in othe
 
 - **LAN without internet:** the receiver uses the [local HTTPS pairing bridge](bridge/README.md#one-step-lan-invites).
   Neither browser needs an account. The bridge can serve the web app on the LAN.
-- **Internet (preview only):** the receiver owner signs in and generates an invite. The recipient
-  needs only the key, link or QR code. This option also works when both devices are on the same
-  Wi-Fi with internet access. See the [account setup notes](supabase/README.md#sign-in-email-limits).
+- **Internet (preview only):** register the receiver in **Share**, then send its invite key, link or QR code.
+  Neither device needs an account. Use the host browser that registered the receiver to manage its invites.
+  This also works on the same Wi-Fi when both devices have internet access. See [hosted setup](supabase/README.md#device-owned-internet-sharing-migration-20261219000400_remote_device_hostssql).
 - **Both** use WebRTC directly between host and client, with a pinned host public key and
   host-enforced roles, revocation and control locks. Both LAN and internet invites now carry
   the host key ([#68](https://github.com/ilazim/DSDWeb/pull/68)), so first-time pairing can verify

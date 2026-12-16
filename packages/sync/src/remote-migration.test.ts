@@ -5,6 +5,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { expect, test } from 'vitest';
 import { builtinRoles } from '../../remote/src/permissions';
 import { generateIdentity } from '../../remote/src/identity';
+import { openRemoteTestDatabase } from '../test/remote-database';
 
 const ann = '70ff0c67-aa49-4df3-a257-7ecc878ed091';
 const bob = '70ff0c67-aa49-4df3-a257-7ecc878ed092';
@@ -16,23 +17,8 @@ const proof = (letter = 'P') => letter.repeat(86);
 const hash = (text: string) => new Uint8Array(createHash('sha256').update(text).digest());
 
 async function setup() {
-  const db = new PGlite();
-  // Stand-ins for what Supabase provides: roles, auth.uid(), and the Realtime message table and topic().
-  await db.exec(`create role anon; create role authenticated; create schema auth; create schema realtime;
-    create table auth.users (id uuid primary key);
-    create function auth.uid() returns uuid language sql stable
-      as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
-    create table realtime.messages (id uuid primary key default gen_random_uuid(), topic text, extension text);
-    create function realtime.topic() returns text language sql stable
-      as $$ select nullif(current_setting('realtime.topic', true), '') $$;
-    alter table realtime.messages enable row level security;
-    grant usage on schema auth, realtime to authenticated;
-    grant select, insert on realtime.messages to authenticated;
-    insert into auth.users values ('${ann}'), ('${bob}'), ('${cy}'), ('${dee}');`);
-  const migrations = new URL('../../../supabase/migrations/', import.meta.url);
-  for (const name of readdirSync(migrations).filter((file) => file.endsWith('.sql')).sort()) {
-    await db.exec(readFileSync(new URL(name, migrations), 'utf8'));
-  }
+  const db = await openRemoteTestDatabase();
+  await db.exec(`insert into auth.users values ('${ann}'), ('${bob}'), ('${cy}'), ('${dee}');`);
   const as = (user: string | null) => db.exec(user
     ? `set role authenticated; set request.jwt.claim.sub = '${user}';`
     : `set role anon; set request.jwt.claim.sub = '';`);
@@ -82,6 +68,144 @@ async function setup() {
 }
 
 const refused = /permission denied|row-level security|violates|Invalid invite|Not signed in|Not a member|already in use/i;
+
+test('a signed-out host registers, issues and revokes role-bound invites and serves a private mailbox and presence', async () => {
+  const { db, as, root, rows } = await setup();
+  try {
+    const [host, phone, spare, extra] = await Promise.all(Array.from({ length: 4 }, () => generateIdentity()));
+    const secret = 'o'.repeat(43);
+    const stranger = 'x'.repeat(43);
+    const device = 'g'.repeat(43);
+    const request = token('r');
+    const sql = <T = unknown>(name: string, ...params: unknown[]) => rows<{ result: T }>(
+      `select public.${name}(${params.map((_, index) => `$${index + 1}`).join(', ')}) as result`, params,
+    ).then(([row]) => row.result);
+    const find = (credential: string) => sql('remote_host_receiver', credential, host.publicKey);
+    const register = (credential: string) => sql<{ id: string }>('remote_host_register', credential, host.publicKey, 'Roof');
+    const mint = (id: string, credential: string, text: string, role = 'listener', uses = 1, guest?: number) =>
+      sql('remote_host_create_invite', id, credential, role, hash(text), 24, uses, guest ?? null);
+    const claim = (text: string, key = phone.publicKey, credential = device, pin = host.publicKey) =>
+      sql('remote_claim_invite', text, pin, key, credential);
+    const unavailable = /Invalid or unavailable invite/;
+    const forbidden = /Not the receiver owner/;
+
+    await as(null);
+    expect(await find(secret)).toBeNull();
+    const first = await register(secret);
+    const { id } = first;
+    expect(first).toEqual({ id, name: 'Roof', host_key: host.publicKey });
+    expect(await register(secret)).toEqual(first);
+    expect(await find(secret)).toEqual(first);
+    expect(await find(stranger)).toBeNull();
+    // Knowledge of the host pin alone lets nobody adopt or occupy the owner's registration.
+    const other = await register(stranger);
+    expect(other.id).not.toBe(id);
+    await expect(sql('remote_host_register', secret, phone.publicKey, 'Other')).rejects.toThrow(/Invalid receiver registration/);
+    for (const table of ['remote_host_credentials', 'remote_host_registration_budget', 'remote_servers', 'remote_invites', 'remote_invite_grants']) {
+      await expect(rows(`select * from public.${table}`)).rejects.toThrow(/permission denied/);
+    }
+    await expect(sql('remote_host_authorize', id, secret)).rejects.toThrow(/permission denied/);
+    await expect(sql('remote_mailbox_offers', id)).rejects.toThrow(/permission denied/);
+    await expect(sql('remote_host_state', id, stranger)).rejects.toThrow(forbidden);
+    await expect(mint(id, stranger, token('z'))).rejects.toThrow(forbidden);
+    await expect(sql('remote_host_save_role', id, stranger, '{}')).rejects.toThrow(forbidden);
+    await expect(sql('remote_host_remove', id, stranger)).rejects.toThrow(forbidden);
+    await expect(sql('remote_host_save_role', id, secret, '{"id":"owner"}')).rejects.toThrow(/Built-in/);
+    await sql('remote_host_save_role', id, secret, JSON.stringify({ id: 'desk', name: 'Desk', permissions: ['live.view'] }));
+    await mint(id, secret, token('a'), 'desk', 1, 600);
+    await mint(id, secret, token('b'), 'monitor', 2);
+    await mint(id, secret, token('c'));
+    await expect(sql('remote_host_delete_role', id, secret, 'desk')).rejects.toThrow(/used by an invite/);
+
+    await root();
+    await rows('update public.remote_host_registration_budget set registrations = 120');
+    expect(await rows('select owner_id from public.remote_servers where id = $1', [id])).toEqual([{ owner_id: null }]);
+    expect(await rows('select encode(owner_hash, \'hex\') as hash from public.remote_host_credentials where server_id = $1', [id])).toEqual([
+      { hash: createHash('sha256').update(`dsdweb/remote/host/v1:${secret}`).digest('hex') },
+    ]);
+    await rows(`update public.remote_invites set expires_at = now() - interval '1 minute' where token_hash = $1`, [hash(token('c'))]);
+    await as(null);
+    expect(await register(secret)).toEqual(first); // recovering the result of a prior registration bypasses the shared budget
+    await expect(register('q'.repeat(43))).rejects.toThrow(/Too many receiver registrations/);
+    expect(await sql('remote_invite_presence', device)).toBeNull();
+    await expect(claim(token('a'), phone.publicKey, device, extra.publicKey)).rejects.toThrow(unavailable);
+    await expect(claim(token('c'))).rejects.toThrow(unavailable);
+    const joined = await claim(token('a'));
+    expect(joined).toMatchObject({ server_id: id, name: 'Roof', host_key: host.publicKey, role_id: 'desk', expires_at: expect.any(String) });
+    expect(await claim(token('a'))).toEqual(joined);
+    await expect(claim(token('a'), spare.publicKey, 's'.repeat(43))).rejects.toThrow(unavailable);
+    expect(await sql('remote_invite_presence', device)).toBe(false);
+    await expect(sql('remote_host_take_offers', id, device)).rejects.toThrow(forbidden);
+    await expect(sql('remote_host_take_offers', id, stranger)).rejects.toThrow(forbidden);
+    await sql('remote_send_invite_offer', device, request, 'only the host sees this');
+    const [offer] = await rows<{ grant_id: string }>('select * from public.remote_host_take_offers($1, $2)', [id, secret]);
+    expect(offer).toMatchObject({ request_id: request, device_key: phone.publicKey, description: 'only the host sees this' });
+    expect(await sql('remote_invite_presence', device)).toBe(true);
+    expect(await sql('remote_invite_presence', secret)).toBeNull();
+    await expect(sql('remote_host_send_answer', id, stranger, request, 'wrong')).rejects.toThrow(forbidden);
+    await sql('remote_host_send_answer', id, secret, request, 'only the recipient sees this');
+    expect(await sql('remote_take_invite_answer', stranger, request)).toBeNull();
+    expect(await sql('remote_take_invite_answer', device, request)).toBe('only the recipient sees this');
+    const state = await sql<{ invites: { id: string; role_id: string }[] }>('remote_host_state', id, secret);
+    expect(state).toMatchObject({ serverId: id, members: [], devices: [], grants: [{ id: offer.grant_id, role_id: 'desk' }] });
+    expect(JSON.stringify(state)).not.toMatch(/owner_hash|token_hash|credential_hash|offer_text|answer_text/);
+
+    await root();
+    await rows(`update public.remote_host_credentials set online_until = now() - interval '1 second' where server_id = $1`, [id]);
+    await as(null);
+    expect(await sql('remote_invite_presence', device)).toBe(false);
+    await expect(sql('remote_host_revoke_device', id, stranger, offer.grant_id)).rejects.toThrow(forbidden);
+    await sql('remote_host_revoke_device', id, secret, offer.grant_id);
+    expect(await sql('remote_invite_presence', device)).toBeNull();
+    await expect(claim(token('a'))).rejects.toThrow(unavailable);
+    await expect(claim(token('b'))).rejects.toThrow(unavailable); // revoking one grant leaves a device tombstone
+
+    const secondInvite = state.invites.find((invite) => invite.role_id === 'monitor')!;
+    const otherDevice = 's'.repeat(43);
+    await claim(token('b'), spare.publicKey, otherDevice);
+    await expect(sql('remote_host_delete_invite', id, stranger, secondInvite.id)).rejects.toThrow(forbidden);
+    await sql('remote_host_delete_invite', other.id, stranger, secondInvite.id); // cannot delete across receivers even with valid credentials
+    expect(await claim(token('b'), spare.publicKey, otherDevice)).toMatchObject({ role_id: 'monitor' });
+    await sql('remote_host_delete_invite', id, secret, secondInvite.id);
+    await expect(claim(token('b'), extra.publicKey, 'e'.repeat(43))).rejects.toThrow(unavailable);
+    await expect(sql('remote_send_invite_offer', otherDevice, request, 'revoked')).rejects.toThrow(/revoked/);
+    expect(await sql('remote_host_remove', id, secret)).toBe(true);
+    expect(await find(secret)).toBeNull();
+  } finally { await db.close(); }
+}, 20000);
+
+test('legacy receivers can delegate management without transferring ownership, invites or Realtime access', async () => {
+  const { db, as, root, rows, server, invite, redeem, topicAllowed } = await setup();
+  try {
+    const receiver = await server(ann, 'A');
+    await invite(ann, receiver, token('l'));
+    await redeem(cy, token('l'));
+    await invite(ann, receiver, token('m'));
+    const owner = 'o'.repeat(43);
+    const another = 'p'.repeat(43);
+    const enable = (credential: string, key = hostKey('A')) => rows('select public.remote_host_enable_local($1, $2, $3) as receiver', [receiver, credential, key]);
+    await as(null);
+    await expect(enable(owner)).rejects.toThrow(/permission denied/);
+    await as(bob);
+    await expect(enable(owner)).rejects.toThrow(/Not the receiver owner/);
+    await as(ann);
+    await expect(enable(owner, hostKey('B'))).rejects.toThrow(/Not the receiver owner/);
+    const delegated = await enable(owner);
+    expect(delegated).toEqual([{ receiver: { id: receiver, host_key: hostKey('A'), name: 'Roof' } }]);
+    expect(await enable(owner)).toEqual(delegated);
+    await expect(enable(another)).rejects.toThrow(/different registration/);
+    await as(null);
+    expect(await rows('select public.remote_host_state($1, $2) as state', [receiver, owner])).toMatchObject([
+      { state: { serverId: receiver, members: [{ user_id: cy }], invites: [expect.any(Object), expect.any(Object)] } },
+    ]);
+    expect(await rows('select public.remote_host_remove($1, $2) as removed', [receiver, owner])).toEqual([{ removed: false }]);
+    await root();
+    expect(await rows('select owner_id from public.remote_servers where id = $1', [receiver])).toEqual([{ owner_id: ann }]);
+    expect(await topicAllowed(ann, `remote:${receiver}:${cy}`)).toEqual({ send: true, receive: true });
+    expect(await topicAllowed(cy, `remote:${receiver}:${cy}`)).toEqual({ send: true, receive: true });
+    expect(await redeem(bob, token('m'))).toMatchObject({ server_id: receiver });
+  } finally { await db.close(); }
+}, 20000);
 
 test('an invite-only grant scopes signaling, locks the role, and cannot be replayed after use or revocation', async () => {
   const { db, as, root, rows, invite, redeem } = await setup();

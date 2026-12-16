@@ -24,5 +24,9 @@ npx wrangler deploy
 ```
 
 Keep it free of Worker-only features (Functions, KV, bindings) so the site can move hosts unchanged.
-After the deployment URL changes, update the Supabase Auth site URL and redirect URLs and the
-bridge's `-origin` flag.
+Hosted sharing on the preview uses a Supabase project URL and browser publishable key; apply the
+[remote-access migrations](../../supabase/README.md#remote-access-internet-mode) before publishing an updated build.
+`VITE_DSDWEB_INTERNET=off` disables internet sharing; `VITE_DSDWEB_ACCOUNTS=off` independently disables
+optional sign-in and sync. Without a hosted project, LAN invites and local features still work.
+After the deployment URL changes, update the bridge's `-origin` flag and, if optional account sign-in
+is enabled, the Supabase Auth site URL and redirect URLs. Host registration is scoped to the browser and site origin.

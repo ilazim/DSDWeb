@@ -6,6 +6,7 @@ const port = Number(process.env.DSDWEB_TEST_PORT ?? 8791);
 const previewPort = port + 1;
 const previewURL = `http://127.0.0.1:${previewPort}`;
 const { SUPABASE_TEST_URL, SUPABASE_TEST_KEY } = process.env;
+const liveHosted = process.env.DSDWEB_TEST_HOSTED === '1' && SUPABASE_TEST_URL && SUPABASE_TEST_KEY;
 const captureArgs = [
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   `--use-file-for-fake-audio-capture=${resolve('build/test-results/wav/p25p1_c4fm_vc.wav')}`,
@@ -33,9 +34,13 @@ export default defineConfig({
     timeout: 240_000,
     env: {
       DSDWEB_E2E: '1',
-      ...(SUPABASE_TEST_URL && SUPABASE_TEST_KEY && {
+      ...(liveHosted ? {
         VITE_SUPABASE_URL: SUPABASE_TEST_URL,
         VITE_SUPABASE_ANON_KEY: SUPABASE_TEST_KEY,
+      } : {
+        VITE_SUPABASE_URL: 'https://dsdweb-rpc.test',
+        VITE_SUPABASE_ANON_KEY: 'sb_publishable_local_e2e',
+        VITE_DSDWEB_ACCOUNTS: 'off',
       }),
     },
   }],

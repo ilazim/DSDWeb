@@ -1,17 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { invitePrefix, maxInviteText, type RealtimeClientLike } from '@dsdweb/remote';
-import { createInviteAccess, createRemoteDirectory, createSyncClient, type AccountSession } from '@dsdweb/sync';
+import { createDeviceHost, createInviteAccess, createRemoteDirectory, createSyncClient, enableLocalHost, hostCredential, type AccountSession } from '@dsdweb/sync';
 import { useEffect, useState } from 'react';
 import { defaultAdapter, syncClient } from './account-sync';
 
-/** Internet mode needs the hosted project. Without its configuration (the accounts flag is off) it stays hidden. */
-export const internetAvailable = Boolean(syncClient && defaultAdapter);
-export const directory = syncClient && createRemoteDirectory(syncClient);
-// A second client with no session: invite redemption sends only the publishable key, even in a signed-in browser.
-const inviteClient = createSyncClient({
-  VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
-}, { accessToken: async () => null });
+const project = import.meta.env.VITE_SUPABASE_URL;
+// A client with no Auth session: hosted share and remote invite RPCs always use the publishable key.
+const inviteClient = import.meta.env.VITE_DSDWEB_INTERNET !== 'off' && project ? createSyncClient({
+  VITE_SUPABASE_URL: project, VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
+}, { accessToken: async () => null }) : undefined;
+export const internetAvailable = Boolean(inviteClient);
+export const directory = inviteClient && syncClient && createRemoteDirectory(syncClient);
 export const inviteAccess = inviteClient && createInviteAccess(inviteClient);
+
+export async function localHost(hostKey: string, create = false) {
+  if (!inviteClient || !project) return undefined;
+  const credential = await hostCredential(project, hostKey, create);
+  return credential ? createDeviceHost(inviteClient, credential, hostKey) : undefined;
+}
+
+export async function registerLocalReceiver(hostKey: string, name: string) {
+  const host = await localHost(hostKey, true);
+  if (!host) throw new Error('Internet sharing is not configured.');
+  return { host, server: await host.register(name) };
+}
+
+export async function enableLocalReceiver(serverId: string, hostKey: string) {
+  if (!syncClient || !inviteClient || !project) throw new Error('Legacy receiver access is not configured.');
+  const credential = await hostCredential(project, hostKey, true);
+  const server = await enableLocalHost(syncClient, serverId, hostKey, credential);
+  return { host: createDeviceHost(inviteClient, credential, hostKey), server };
+}
 
 const joinKey = 'dsdweb.remote.join';
 const tokenPattern = /^[A-Za-z0-9_-]{22,64}$/;

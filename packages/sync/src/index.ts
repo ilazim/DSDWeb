@@ -3,8 +3,10 @@ export { openSyncStore, type SyncRemote } from './store';
 export { createSyncClient, createSupabaseRemote, createSupabaseAccount, describeMailError } from './supabase';
 export type { AccountAdapter, AccountSession } from './account';
 export {
-  createRemoteDirectory, createInviteAccess, newInviteToken,
+  createRemoteDirectory, createInviteAccess, createDeviceHost, enableLocalHost, newInviteToken,
+  type DeviceHost, type RemoteHostState,
   type RemoteDirectory, type RemoteServerRow, type RemoteMemberRow, type RemoteDeviceRow, type RemoteRoleRow, type RemoteRoleInput, type RemoteDirectoryRows, type RemoteInviteRow, type RemoteJoined, type InviteOptions, type RemoteInviteGrantRow,
 } from './remote-directory';
 export { openInviteAccessStore, type SavedInviteAccess } from './invite-access-store';
+export { hostCredential } from './host-credential-store';
 export { createSyncScheduler, browserEnv, type SchedulerEnv, type SyncState } from './scheduler';

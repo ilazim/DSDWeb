@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { expect, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
+import { expect, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from '@playwright/test';
 import { join, resolve } from 'node:path';
 
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
 
-export async function openApp(browser: Browser, url: string, remoteDebug = false, lockIdleMs?: number, options?: BrowserContextOptions) {
+export async function openApp(browser: Browser, url: string, remoteDebug = false, lockIdleMs?: number, options?: BrowserContextOptions,
+  beforeNavigate?: (context: BrowserContext) => Promise<void>) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options });
   await context.addInitScript(({ debug, idle }) => {
     localStorage.setItem('dsdweb.theme', 'dark');
@@ -28,6 +29,7 @@ export async function openApp(browser: Browser, url: string, remoteDebug = false
     (window as unknown as { __peers: RTCPeerConnection[]; __peerHistory: string[] }).__peers = peers;
     (window as unknown as { __peerHistory: string[] }).__peerHistory = history;
   }, { debug: remoteDebug, idle: lockIdleMs });
+  await beforeNavigate?.(context);
   const page = await context.newPage();
   await page.goto(url);
   return { page, context };
@@ -130,7 +132,7 @@ export async function pair(host: Page, client: Page, role: string, name: string,
   await openShare(host);
   await setupLan(host, client);
   await host.getByLabel('Invite role').selectOption({ label: role });
-  await host.getByLabel('Receiver name').fill('Roof receiver');
+  await host.getByLabel('Receiver name', { exact: true }).fill('Roof receiver');
   // An earlier pairing leaves its invite on screen; wait for the new one so the old, used one is never handed to the client.
   const invitebox = host.getByLabel('Invite text');
   const before = (await invitebox.count()) ? await invitebox.inputValue() : '';

@@ -82,7 +82,7 @@ export function SharePanel() {
         <Row label="Sharing"><span><input type="checkbox" aria-label="Share this receiver" checked={service.enabled}
           onChange={(event) => service.setEnabled(event.target.checked)} /> {service.enabled ? 'On' : 'Off'}</span></Row>
         <Readout label="Host key" items={[['Key', <span title={service.hostKey}>{fingerprint || '…'}</span>], ['Clients', String(clients.length)]]} />
-        <p className="note">{mode === 'internet' ? 'Use one invite to connect a device, even on the same Wi-Fi. The recipient opens the link and connects without signing in or asking for approval.'
+        <p className="note">{mode === 'internet' ? 'Use one invite to connect a device, even on the same Wi-Fi. Neither device needs an account.'
           : 'Use the LAN pairing bridge to create a single invite that works without internet access. The recipient only needs the invite.'}</p>
 
         {internetAvailable && <div className="btns" role="group" aria-label="Sharing mode">
