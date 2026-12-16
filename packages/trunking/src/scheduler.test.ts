@@ -185,7 +185,10 @@ describe('lanes and timers', () => {
     const h = setup();
     h.scheduler.grant(h.grant({ freqHz: carrier, tg: 100 }));
     h.scheduler.grant(h.grant({ freqHz: other, tg: 200, src: 501 }));
-    for (const assigned of h.of('assign')) start(h, assigned.lane, assigned.generation);
+    for (const assigned of h.of('assign')) {
+      const first = assigned.freqHz === carrier;
+      start(h, assigned.lane, assigned.generation, { tg: first ? 100 : 200, src: first ? 500 : 501 });
+    }
     for (const assigned of h.of('assign')) {
       h.scheduler.voiceEvent(h.voice(assigned.lane, assigned.generation, 'end'));
     }
@@ -379,7 +382,8 @@ describe('playback', () => {
     h.scheduler.grant(h.grant({ freqHz: carrier, tg: 100 }));
     h.scheduler.grant(h.grant({ freqHz: other, tg: 200, src: 501 }));
     for (const assigned of h.of('assign')) {
-      start(h, assigned.lane, assigned.generation, { tg: assigned.freqHz === carrier ? 100 : 200 });
+      const first = assigned.freqHz === carrier;
+      start(h, assigned.lane, assigned.generation, { tg: first ? 100 : 200, src: first ? 500 : 501 });
     }
     const winner = h.scheduler.pickAudible();
     expect(winner).toHaveLength(1);

@@ -38,8 +38,9 @@ function NumberSetting({ label, value, min, max, step, disabled, commit, extra }
   </Row>;
 }
 
-export function RadioControls({ settings, input, busy, running, onChange }: {
-  settings: RtlSdrSettings; input?: RtlSdrInput; busy: boolean; running: boolean; onChange(settings: RtlSdrSettings): void;
+export function RadioControls({ settings, input, busy, running, fixedFrequency, onChange }: {
+  settings: RtlSdrSettings; input?: RtlSdrInput; busy: boolean; running: boolean; fixedFrequency?: boolean;
+  onChange(settings: RtlSdrSettings): void;
 }) {
   const [error, setError] = useState('');
   const [applying, setApplying] = useState(false);
@@ -66,7 +67,7 @@ export function RadioControls({ settings, input, busy, running, onChange }: {
 
   return <>
     <NumberSetting label="Frequency (MHz)" min={0.000001} max={1766} step={0.000001} value={settings.frequencyHz / 1e6}
-      disabled={locked} commit={(value) => {
+      disabled={locked || Boolean(busy && fixedFrequency)} commit={(value) => {
         const hz = Math.round(value * 1e6);
         void apply('frequencyHz', hz, () => input?.setFrequency(hz));
       }} />

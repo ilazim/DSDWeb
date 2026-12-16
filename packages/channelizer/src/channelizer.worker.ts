@@ -4,6 +4,7 @@ import { createRing, ringReader, ringWriter } from '#ring';
 import type { Channelizer, Source } from '#stream';
 import { createWasmChannelizer } from '#wasm';
 import type { Request, Response } from '#worker-messages';
+import { decoderSink } from '#decoder-sink';
 
 const worker = self as unknown as {
   postMessage(message: Response): void;
@@ -15,6 +16,7 @@ let source: Source | undefined;
 
 function setSource(next: Source) {
   channelizer!.setSource(next);
+  if (next.epoch !== source?.epoch) worker.postMessage({ type: 'source', source: next });
   source = next;
 }
 
@@ -84,6 +86,13 @@ worker.onmessage = async ({ data }) => {
         channelizer.removeCarrier(data.freqHz);
         lanes.get(data.freqHz)?.close();
         lanes.delete(data.freqHz);
+        break;
+      case 'connectDecoder':
+        if (source?.epoch !== data.epoch) throw new Error('Stale decoder capture epoch');
+        channelizer.addCarrier(data.freqHz, decoderSink(data.ring, data.epoch, data.generation), data.generation, data.lane);
+        break;
+      case 'disconnectDecoder':
+        channelizer.removeCarrier(data.lane);
         break;
     }
     worker.postMessage({ id: data.id });

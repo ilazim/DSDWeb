@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createEngine, openComplexRing, type EngineExit, type VoiceMode } from '@dsdweb/engine';
+import { createChannelizer, createRawTap, ringWriter } from '../../packages/channelizer/src/index';
+import { runReceiverLanes } from '../../apps/web/src/receiver-lanes';
+import { rtlTransport } from '../../packages/inputs/src/rtl-transport';
+import type { RtlSdrSource } from '../../packages/shared/src/live-input';
 
 const engine = createEngine({ moduleUrl: '/packages/engine/dist/browser/dsd-neo.mjs' });
 
@@ -179,6 +183,70 @@ async function playComplexVoice() {
   }
 }
 
+async function playReceiverSpan() {
+  const data = await fetchBytes('/build/test-results/wav/dmr-span.cu8');
+  const moduleUrl = '/packages/engine/dist/browser/dsd-neo.mjs';
+  const rateHz = 1_152_000;
+  const raw = createRawTap();
+  const writer = ringWriter(raw);
+  const channelizer = await createChannelizer({ input: raw });
+  const control = createEngine({ moduleUrl });
+  const errors: string[] = [];
+  const tunes: number[] = [];
+  const logs: string[] = [];
+  control.onLog(line => logs.push(line));
+  const audio = new Map<string, { lane: string; decoderCallId: string; freqHz: number; tg: number; src: number | null; slot: number | null; samplePos: number }>();
+  const lanes = runReceiverLanes({ control, channelizer, createVoice: () => createEngine({ moduleUrl }),
+    onError(error, lane) { errors.push(`${lane ?? 'control'}: ${error.message}`); },
+    onPcm(block, call) {
+      if (block.samples.some(value => value !== 0) && !audio.has(block.callId)) {
+        const { lane, freqHz, tg, src, slot } = call;
+        audio.set(block.callId, { lane, decoderCallId: block.callId, freqHz, tg, src, slot, samplePos: block.samplePos });
+      }
+    },
+  });
+  let pump: Promise<void> | undefined;
+  let close: (() => void) | undefined;
+  const source = {
+    kind: 'rtl-sdr', settings: { frequencyHz: 850_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: rateHz, autoPpm: false },
+    async attach(ring) {
+      const transport = rtlTransport(ring);
+      transport.write(Uint8Array.of(82, 84, 76, 48, 0, 0, 0, 5, 0, 0, 0, 29));
+      transport.ready(rateHz);
+      close = () => transport.close();
+      pump = (async () => {
+        const step = 11_520;
+        let offset = 0;
+        while (transport.running) {
+          let cmd;
+          while ((cmd = transport.command())) if (cmd.code === 1) tunes.push(cmd.value);
+          if (tunes.length && offset < data.length) {
+            const block = data.subarray(offset, offset + step * 2);
+            if (!transport.write(block) || !writer.write(block, { samplePos: offset / 2, epoch: tunes.length,
+              gap: offset === 0, rateHz, centerHz: tunes.at(-1)! })) throw new Error('Fixture buffer overflow');
+            offset += block.length;
+          }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      })().catch(error => { errors.push(String(error)); });
+    },
+    detach() { close?.(); },
+    async close() { close?.(); await pump; },
+  } satisfies RtlSdrSource & { close(): Promise<void> };
+  try {
+    await control.start({ input: source, mode: 'dmr', channelMapCsv: 'channel,frequency_hz\n3,850150000\n' });
+    const until = Date.now() + 5_000;
+    while (Date.now() < until && !errors.length) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return { audio: [...audio.values()], errors, tunes, logs };
+  } finally {
+    await Promise.all([lanes.stop(), control.stop()]);
+    await source.close();
+    writer.close();
+  }
+}
+
 declare global {
   interface Window {
     decodeWorkerWav: typeof decodeWorkerWav;
@@ -186,6 +254,7 @@ declare global {
     playWorkerAudio: typeof playWorkerAudio;
     policyPcm: typeof policyPcm;
     playComplexVoice: typeof playComplexVoice;
+    playReceiverSpan: typeof playReceiverSpan;
   }
 }
 
@@ -194,3 +263,4 @@ window.stopWorkerReplay = stopWorkerReplay;
 window.playWorkerAudio = playWorkerAudio;
 window.policyPcm = policyPcm;
 window.playComplexVoice = playComplexVoice;
+window.playReceiverSpan = playReceiverSpan;

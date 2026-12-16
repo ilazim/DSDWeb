@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiEventRow, ApiTelemetry, CallSlot, RadioPosition } from '@dsdweb/shared';
+import type { LaneView } from '@dsdweb/trunking';
 import { create } from 'zustand';
 
 type ReceiverMessage = ApiTelemetry<'call' | 'event' | 'status' | 'system' | 'metrics' | 'quality' | 'positions'>;
@@ -20,6 +21,9 @@ interface Receiver {
   log: string[];
   /** Voice channels a grant sent the receiver to this session (c_freq_hz); neighbour-site announcements are never here. */
   grantedHz: number[];
+  spanLanes?: readonly LaneView[];
+  outsideSpanHz?: number;
+  laneError?: string;
 }
 
 export const LOG_LIMIT = 500;
@@ -28,7 +32,8 @@ export const useReceiver = create<Receiver>(() => ({ phase: 'Ready', error: '', 
 
 export function startReceiver() {
   useReceiver.setState({ phase: 'Starting', error: '', calls: [], events: [], system: undefined, status: undefined,
-    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [] });
+    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [],
+    spanLanes: undefined, outsideSpanHz: undefined, laneError: undefined });
 }
 
 /** Append decoder text lines, newest last, keeping the most recent LOG_LIMIT. Blank lines are dropped. */

@@ -1,45 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The scheduler owns these shapes until they move to `packages/shared` (multi-decoder contract).
-
-export type GrantProtocol = 'p25p1' | 'p25p2' | 'dmr' | 'nxdn' | 'other';
-
-/** One control-channel grant, already resolved to an RF carrier, slot and call. */
-export interface TypedGrant {
-  /** Unique per control-channel session. */
-  id: string;
-  /** Stable site key, e.g. "p25:BEE00:C7B:1:14" or "dmr:1:48:2130". */
-  site: string;
-  /** RF carrier of the voice channel. */
-  freqHz: number;
-  /** TDMA slot (DMR, P25 Phase 2); null for FDMA (P25 Phase 1, NXDN). */
-  slot: 0 | 1 | null;
-  protocol: GrantProtocol;
-  kind: 'group' | 'private' | 'data' | 'other';
-  /** Talkgroup (group) or target radio (private). */
-  tg: number;
-  src: number | null;
-  /** null when unknown at grant time. */
-  enc: boolean | null;
-  emergency: boolean;
-  /** Grant update / late entry rather than a new grant. */
-  update: boolean;
-  /** Host clock when the control decoder reported it. */
-  atMs: number;
-}
-
-/** A voice decoder's report for one slot. */
-export interface VoiceCallEvent {
-  lane: string;
-  generation: number;
-  callId: string;
-  slot: 0 | 1 | null;
-  state: 'start' | 'update' | 'end';
-  tg: number | null;
-  src: number | null;
-  enc: boolean | null;
-  reason?: 'terminator' | 'timeout' | 'reset';
-  atMs: number;
-}
+import type { GrantProtocol, TypedGrant } from '@dsdweb/shared';
+export type { GrantProtocol, TypedGrant, VoiceCallEvent } from '@dsdweb/shared';
 
 /** The tuner's sample rate and physical centre: the values `fitsSpan` is defined against. */
 export interface LaneSpan {

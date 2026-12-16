@@ -66,15 +66,15 @@ export async function writeWav(name: string, rate: number, bytes: number, chunks
 }
 
 export function createCallRecorder(changed: () => void, failed: (error: unknown) => void) {
-  const captures = new Map<number, Capture>();
+  const captures = new Map<number | string, Capture>();
   let queue = Promise.resolve();
   let queuedBytes = 0;
   let activeBytes = 0;
   let reportedFull = false;
   let enabled = false;
-  function finish(slot: number) {
-    const capture = captures.get(slot);
-    captures.delete(slot);
+  function finish(id: number | string) {
+    const capture = captures.get(id);
+    captures.delete(id);
     if (!capture?.bytes) return;
     activeBytes -= capture.bytes;
     queuedBytes += capture.bytes;
@@ -85,6 +85,7 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
     if (!enabled) return;
     const active = slots.filter((call) => call.state === 2 && !call.enc && (call.tg_id || call.src_id || call.tg_text || call.src_text));
     for (const [slot, capture] of captures) {
+      if (typeof slot !== 'number') continue;
       const next = active.find((call) => call.slot === slot);
       if (!next || next.tg_id !== capture.call.tg_id || next.protocol_label !== capture.call.protocol_label
         || (next.src_id && capture.call.src_id && next.src_id !== capture.call.src_id)
@@ -92,9 +93,30 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
     }
     for (const call of active) {
       const capture = captures.get(call.slot);
-        if (capture) capture.call = { ...call, src_id: call.src_id || capture.call.src_id };
+      if (capture) capture.call = { ...call, src_id: call.src_id || capture.call.src_id };
       else captures.set(call.slot, { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [] });
     }
+  }
+
+  function append(capture: Capture, bytes: Uint8Array, sampleRate: number, channels: number, slot: number) {
+    const frameBytes = channels * 2;
+    const frames = Math.floor(bytes.length / frameBytes);
+    const length = Math.min(frames, Math.floor((maxPendingBytes - queuedBytes - activeBytes) / 2)) * 2;
+    if (length < frames * 2 && !reportedFull) {
+      reportedFull = true;
+      failed(new Error('Recording buffer is full. This call may be truncated.'));
+    }
+    if (!length) return;
+    const mono = new Uint8Array(length);
+    for (let i = 0; i < length; i += 2) {
+      const offset = (i / 2) * frameBytes + slot * 2;
+      mono[i] = bytes[offset]; mono[i + 1] = bytes[offset + 1];
+    }
+    if (!capture.bytes && !mono.some(Boolean)) return;
+    capture.rate = sampleRate;
+    capture.bytes += length;
+    activeBytes += length;
+    capture.chunks.push(mono);
   }
 
   return {
@@ -104,29 +126,18 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
       if (!value) for (const slot of captures.keys()) finish(slot);
     },
     calls,
+    taggedPcm(id: string, call: CallSlot, samples: Int16Array) {
+      if (!enabled || call.enc !== false) { finish(id); return; }
+      const capture = captures.get(id) ?? { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [] };
+      captures.set(id, capture);
+      capture.call = call;
+      append(capture, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), 8_000, 1, 0);
+    },
+    endCall: (id: string) => finish(id),
     pcm(bytes: Uint8Array, { sampleRate, channels }: { sampleRate: number; channels: number }) {
       for (const [slot, capture] of captures) {
         // The decoder outputs mono for FDMA and interleaved slots for TDMA. A sole FDMA call uses the left channel in Auto.
-        if (slot >= channels) continue;
-        const frameBytes = channels * 2;
-        const frames = Math.floor(bytes.length / frameBytes);
-        const length = Math.min(frames, Math.floor((maxPendingBytes - queuedBytes - activeBytes) / 2)) * 2;
-        if (length < frames * 2 && !reportedFull) {
-          reportedFull = true;
-          failed(new Error('Recording buffer is full. This call may be truncated.'));
-        }
-        if (!length) continue;
-        const mono = new Uint8Array(length);
-        for (let i = 0; i < length; i += 2) {
-          const offset = (i / 2) * frameBytes + slot * 2;
-          mono[i] = bytes[offset]; mono[i + 1] = bytes[offset + 1];
-        }
-        // Discard silent output preceding the first decoded voice samples.
-        if (!capture.bytes && !mono.some(Boolean)) continue;
-        capture.rate = sampleRate;
-        capture.bytes += length;
-        activeBytes += length;
-        capture.chunks.push(mono);
+        if (typeof slot === 'number' && slot < channels) append(capture, bytes, sampleRate, channels, slot);
       }
     },
     end() {

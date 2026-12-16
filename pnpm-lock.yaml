@@ -29,6 +29,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@dsdweb/channelizer':
+        specifier: workspace:*
+        version: link:../../packages/channelizer
       '@dsdweb/engine':
         specifier: workspace:*
         version: link:../../packages/engine
@@ -47,6 +50,9 @@ importers:
       '@dsdweb/sync':
         specifier: workspace:*
         version: link:../../packages/sync
+      '@dsdweb/trunking':
+        specifier: workspace:*
+        version: link:../../packages/trunking
       '@radix-ui/react-switch':
         specifier: ^1.4.4
         version: 1.4.4(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
@@ -97,7 +103,11 @@ importers:
         specifier: ^4.1.1
         version: 4.1.1(vite@7.3.1(@types/node@24.10.15)(jiti@2.7.0)(lightningcss@1.33.0))
 
-  packages/channelizer: {}
+  packages/channelizer:
+    dependencies:
+      '@dsdweb/shared':
+        specifier: workspace:*
+        version: link:../shared
 
   packages/engine:
     dependencies:

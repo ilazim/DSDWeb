@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiCommand, ApiResponse } from '@dsdweb/shared';
+import type { LaneView } from '@dsdweb/trunking';
 import { selectGroup, selectMap, selectedGroup, selectedMap, useLists } from './lists-store';
 import { setPolicy, usePolicy } from './follow-policy';
 import { updateRadioSettings, useRadioSettings } from './radio-settings';
@@ -44,7 +45,7 @@ const policyRows = [
 ] as const;
 
 /** Follow and mute policy. The decoder reads it at start, so a change applies on the next start. */
-export function PolicyRows({ hasGroup }: { hasGroup: boolean }) {
+export function PolicyRows({ hasGroup, live }: { hasGroup: boolean; live?: boolean }) {
   const policy = usePolicy();
   return <>
     {policyRows.map(([key, label, name]) => <div className="kv" key={key}>
@@ -55,7 +56,7 @@ export function PolicyRows({ hasGroup }: { hasGroup: boolean }) {
         {key === 'followListed' && policy.followListed && !hasGroup && <span className="dim">Select a group list</span>}
       </span>
     </div>)}
-    <p className="note">Applies the next time the decoder starts.</p>
+    <p className="note">{live ? 'Applies to the running voice decoders.' : 'Applies the next time the decoder starts.'}</p>
   </>;
 }
 
@@ -71,26 +72,40 @@ export function InbandRow() {
           onClick={() => updateRadioSettings({ inband: !on })}>{on ? 'On' : 'Off'}</button>
       </span>
     </div>
-    <p className="note">Applies the next time the decoder starts. Channels outside the span still retune.</p>
+    <p className="note">Applies the next time the decoder starts. Channels outside the span still retune in single-decoder mode.</p>
   </>;
 }
 
 /** The Monitor's trunking block: follow state, tuner channels, the active lists and the main actions. */
-export function TrunkingPanel({ command, radioRunning, rigctl = false }: TrunkProps) {
+export function TrunkingPanel({ command, radioRunning, rigctl = false, lanes, controlHz, outsideHz, laneError }: TrunkProps & {
+  lanes?: readonly LaneView[]; controlHz?: number; outsideHz?: number; laneError?: string;
+}) {
   const { maps, groups, mapId, groupId } = useLists();
   const { enabled, canTune, cc, vc, state, path } = useTrunk({ radioRunning, rigctl });
   const { busy, message, error, run } = useRunner();
   const map = maps.find((list) => list.id === mapId);
   const group = groups.find((list) => list.id === groupId);
+  const activeLanes = lanes?.filter(lane => lane.carrierHz !== null) ?? [];
 
   return <section aria-labelledby="trunking-title">
-    <Head title="Trunking" id="trunking-title"><span className={enabled ? 'ok' : 'dim'}>{state}</span></Head>
+    <Head title="Trunking" id="trunking-title"><span className={enabled || lanes ? 'ok' : 'dim'}>{lanes ? 'Simultaneous' : state}</span></Head>
     <Readout label="Trunking status" items={[
-      ['Tune state', state],
-      ['Control channel', cc ? `${mhz(cc)} MHz` : '—'],
-      ['Voice channel', vc ? `${mhz(vc)} MHz` : '—'],
-      ...(path ? [['Voice channel path', path] as [string, string]] : []),
+      ['Tune state', lanes ? 'Monitoring control' : state],
+      ['Control channel', (lanes ? controlHz : cc) ? `${mhz(lanes ? controlHz : cc)} MHz` : '—'],
+      lanes ? ['Voice decoders', `${activeLanes.length} tuned · ${lanes.length - activeLanes.length} idle`] : ['Voice channel', vc ? `${mhz(vc)} MHz` : '—'],
+      ...(outsideHz ? [['Latest outside span', `${mhz(outsideHz)} MHz`] as [string, string]] : []),
+      ...(!lanes && path ? [['Voice channel path', path] as [string, string]] : []),
     ]} />
+    {activeLanes.length > 0 && <ul aria-label="Voice decoders" className="note">
+      {activeLanes.map(lane => <li key={lane.id}>
+        <b>{mhz(lane.carrierHz)} MHz</b> · {lane.state === 'hangtime' ? 'Hangtime' : !lane.ready ? 'Starting' : lane.state === 'assigned' ? 'Acquiring voice' : 'Receiving'}
+        {lane.calls.length > 0 && <ul>{lane.calls.map(call => <li key={call.callId}>
+          {call.slot === null ? 'FDMA' : `Slot ${call.slot + 1}`} · {call.kind === 'private' ? 'ID' : 'TG'} {call.tg}
+          {call.src !== null && ` · Source ${call.src}`}{call.enc && ' · ENC'}{call.muted && ' · Muted'}
+        </li>)}</ul>}
+      </li>)}
+    </ul>}
+    {laneError && <p className="alert" role="alert">{laneError}</p>}
     <Row label="Channel map">
       <span className="pick">
         <select aria-label="Channel map" value={mapId} disabled={busy} onChange={(event) => selectMap(event.target.value)}>
@@ -107,9 +122,9 @@ export function TrunkingPanel({ command, radioRunning, rigctl = false }: TrunkPr
         <span className="dim">({group?.rows.length ?? 0})</span>
       </span>
     </Row>
-    <PolicyRows hasGroup={Boolean(group)} />
-    <InbandRow />
-    <div className="btns">
+    <PolicyRows hasGroup={Boolean(group)} live={Boolean(lanes)} />
+    {!lanes && <InbandRow />}
+    {!lanes && <div className="btns">
       <button type="button" className="btn" disabled={!canTune || busy} onClick={() => void run(async () => {
         if (!enabled && (selectedMap() || selectedGroup())) await applySelectedLists(command);
         await queued(command('trunk_set', { value: enabled ? 0 : 1 }));
@@ -118,9 +133,9 @@ export function TrunkingPanel({ command, radioRunning, rigctl = false }: TrunkPr
       </button>
       <button type="button" className="btn" disabled={!enabled || busy}
         onClick={() => void run(() => queued(command('tg_hold_set', { value: 0 })), 'Hold release queued.')}>Release hold</button>
-    </div>
+    </div>}
     <div className="btns single">
-      <button type="button" className="btn" disabled={!canTune || busy}
+      <button type="button" className="btn" disabled={!(lanes ? radioRunning : canTune) || busy}
         onClick={() => void run(() => applySelectedLists(command), 'List changes queued. Check decoder status for the import result.')}>Apply lists</button>
     </div>
     <Outcome message={message} error={error} />

@@ -54,6 +54,9 @@ export function App() {
   const error = useReceiver((state) => state.error);
   const system = useReceiver((state) => state.system);
   const status = useReceiver((state) => state.status);
+  const spanLanes = useReceiver((state) => state.spanLanes);
+  const outsideSpanHz = useReceiver((state) => state.outsideSpanHz);
+  const laneError = useReceiver((state) => state.laneError);
   const [tab, setTab] = useState<TabId>('monitor');
   // The sharing tabs open their stores on first use, then stay mounted so a pairing in progress survives a tab switch.
   const [opened, setOpened] = useState<ReadonlySet<TabId>>(new Set());
@@ -71,10 +74,12 @@ export function App() {
 
   // The spectrum shows the channel after the mixer, so its axis is centred on the followed channel, also in band.
   const centerHz = system?.center_freq_hz || info.frequencyHz;
+  const markerControlHz = busy && spanLanes ? info.frequencyHz : trunk.cc;
   const markers = useMemo<ChannelMarker[]>(() => [
-    ...(trunk.cc ? [{ hz: trunk.cc, kind: 'cc' as const, label: `CC ${mhz(trunk.cc, 4)}` }] : []),
+    ...(markerControlHz ? [{ hz: markerControlHz, kind: 'cc' as const, label: `CC ${mhz(markerControlHz, 4)}` }] : []),
     ...(trunk.vc ? [{ hz: trunk.vc, kind: 'vc' as const, label: `VC ${mhz(trunk.vc, 4)}` }] : []),
-  ], [trunk.cc, trunk.vc]);
+    ...(spanLanes ?? []).flatMap(({ carrierHz }) => carrierHz ? [{ hz: carrierHz, kind: 'vc' as const, label: `VC ${mhz(carrierHz, 4)}` }] : []),
+  ], [markerControlHz, spanLanes, trunk.vc]);
   const signal = usePlots(visuals, busy, resolved, plots, centerHz, markers);
 
   useEffect(() => { void refreshLists().catch(() => {}); }, []);
@@ -121,8 +126,9 @@ export function App() {
           <SystemPanel tunedHz={info.frequencyHz} />
           <SpectrumPlots plots={signal} visible={plots} live={busy} centerHz={centerHz} />
           <div className="split">
-            <ReceiverPanel command={trunkRunning ? command : undefined} />
-            <TrunkingPanel command={command} radioRunning={trunkRunning} rigctl={rigctl} />
+            <ReceiverPanel command={trunkRunning && !spanLanes ? command : undefined} />
+            <TrunkingPanel command={command} radioRunning={trunkRunning} rigctl={rigctl} lanes={busy ? spanLanes : undefined}
+              controlHz={info.frequencyHz} outsideHz={busy ? outsideSpanHz : undefined} laneError={laneError} />
           </div>
           <ActivityPanel />
         </main>

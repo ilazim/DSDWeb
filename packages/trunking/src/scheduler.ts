@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { fitsSpan } from '@dsdweb/shared';
+import { fitsSpan, type TaggedPcmBlock } from '@dsdweb/shared';
 import { defaultPolicy, isBlockedMode, resolveEntry, type Policy } from './policy';
 import type { AudibleCall, BlockReason, CallEndReason, CallView, LaneSpan, LaneView, PlaybackMode, SchedulerEvent,
   SchedulerListener, TypedGrant, VoiceCallEvent } from './types';
@@ -22,6 +22,8 @@ export interface SchedulerOptions {
   /** Injected clock; tests pass a fake one. */
   now?: () => number;
   idleTeardownMs?: number;
+  /** Acquisition can wait longer while a decoder is starting. Voice has its own timeout once the lane is ready. */
+  laneStartupMs?: number;
   /** Idle lanes always kept warm for the next grant. */
   spareLanes?: number;
 }
@@ -53,6 +55,8 @@ interface Lane {
   idleSinceMs: number | null;
   hangtimeUntilMs: number | null;
   lastActiveMs: number;
+  voice: Map<VoiceCallEvent['slot'], VoiceCallEvent>;
+  retired: Map<VoiceCallEvent['slot'], string>;
 }
 
 type Verdict = { ok: true; priority: number; muted: boolean } | { ok: false; reason: BlockReason };
@@ -60,7 +64,7 @@ type Verdict = { ok: true; priority: number; muted: boolean } | { ok: false; rea
 const slotKey = (site: string, freqHz: number, slot: 0 | 1 | null) => `${site}|${freqHz}|${slot ?? 'fdma'}`;
 /** A repeat or update names the same call; a different talker on the same slot supersedes it. */
 const sameCall = (a: TypedGrant, b: TypedGrant) =>
-  a.kind === b.kind && a.tg === b.tg && (a.src === b.src || a.src === null || b.src === null);
+  a.protocol === b.protocol && a.kind === b.kind && a.tg === b.tg && (a.src === b.src || a.src === null || b.src === null);
 const laneNumber = (lane: string) => Number(lane.slice(lane.lastIndexOf('-') + 1)) || 0;
 
 /**
@@ -100,6 +104,7 @@ export class Scheduler {
   private readonly slots = new Map<string, string>();
   private readonly clock: () => number;
   private readonly idleTeardownMs: number;
+  private readonly laneStartupMs: number;
   private readonly spareLanes: number;
   private laneSeq = 0;
   private callSeq = 0;
@@ -114,6 +119,7 @@ export class Scheduler {
     this.policy = { ...defaultPolicy, ...options.policy };
     this.clock = options.now ?? (() => Date.now());
     this.idleTeardownMs = options.idleTeardownMs ?? idleLaneMs;
+    this.laneStartupMs = options.laneStartupMs ?? acquireTimeoutMs;
     this.spareLanes = Math.max(0, options.spareLanes ?? 1);
   }
 
@@ -140,6 +146,19 @@ export class Scheduler {
     for (const call of [...this.callsByToken.values()]) this.endCall(call, 'site', now);
   }
 
+  /** A capture discontinuity ends all calls, even when the new capture covers the same frequencies. */
+  reset() {
+    for (const lane of [...this.lanesById.values()]) this.release(lane, 'reset');
+    this.priorityWinner = null;
+    this.emitLanes();
+  }
+
+  stop() {
+    for (const lane of [...this.lanesById.values()]) this.release(lane);
+    this.priorityWinner = null;
+    this.emitLanes();
+  }
+
   /** Policy edits (hold, lockout, list revision) take effect on active calls immediately. */
   setPolicy(change: Partial<Policy>) {
     this.policy = {
@@ -157,7 +176,7 @@ export class Scheduler {
     const now = this.clock();
     if (this.site !== null && grant.site !== this.site) return;
     if (now - grant.atMs > staleGrantMs) return;
-    if (grant.freqHz <= 0) return;
+    if (!Number.isFinite(grant.freqHz) || grant.freqHz <= 0) return;
 
     const key = slotKey(grant.site, grant.freqHz, grant.slot);
     const occupying = this.slots.get(key);
@@ -169,7 +188,7 @@ export class Scheduler {
     if (merged) {
       const call = this.callsByToken.get(merged);
       if (call) {
-        call.grant = grant;
+        call.grant = { ...grant, src: grant.src ?? call.grant.src, enc: grant.enc ?? call.grant.enc };
         call.lastGrantAtMs = now;
         // A repeat only refreshes pending intent; it must not restart an active call.
         if (call.state === 'assigned') call.assignedAtMs = now;
@@ -197,6 +216,8 @@ export class Scheduler {
     if (!lane.calls.size || lane.carrierHz !== grant.freqHz) {
       lane.generation += 1;
       lane.ready = false;
+      lane.voice.clear();
+      lane.retired.clear();
     }
     lane.carrierHz = grant.freqHz;
     lane.idleSinceMs = null;
@@ -232,16 +253,23 @@ export class Scheduler {
     const lane = this.lanesById.get(event.lane);
     if (!lane || lane.generation !== event.generation) return;
     const call = this.callFor(lane, event.slot);
-    if (!call) return;
     const now = this.clock();
+
+    if (event.state === 'end') {
+      if (lane.voice.get(event.slot)?.callId === event.callId) lane.voice.delete(event.slot);
+      if (call?.decoderCallId === event.callId) this.endCall(call, event.reason ?? 'terminator', now);
+      return;
+    }
+    if (lane.retired.get(event.slot) === event.callId) return;
+    if (call?.decoderCallId && call.decoderCallId !== event.callId) return;
+    lane.voice.set(event.slot, event);
+    if (!call) return;
+    if (call.state === 'assigned' && ((event.tg !== null && event.tg !== call.grant.tg)
+      || (event.src !== null && call.grant.src !== null && event.src !== call.grant.src))) return;
     if (event.tg !== null) call.grant = { ...call.grant, tg: event.tg, src: event.src ?? call.grant.src };
     else if (event.src !== null) call.grant = { ...call.grant, src: event.src };
     if (event.enc !== null) call.grant = { ...call.grant, enc: event.enc };
 
-    if (event.state === 'end') {
-      this.endCall(call, event.reason ?? 'terminator', now);
-      return;
-    }
     call.lastVoiceAtMs = now;
     // A late entry can reach a pending slot before its start; that voice opens the call.
     if (call.state === 'assigned') {
@@ -256,11 +284,37 @@ export class Scheduler {
     this.emitLanes();
   }
 
+  /** Match PCM by lane, generation, slot and decoder call ID, and refresh the call's voice clock. */
+  voicePcm({ lane: id, generation, slot, callId }: TaggedPcmBlock): CallView | undefined {
+    const lane = this.lanesById.get(id);
+    if (!lane || lane.generation !== generation) return;
+    const event = lane.voice.get(slot);
+    if (!event || event.callId !== callId || lane.retired.get(slot) === callId) return;
+    const pending = this.callFor(lane, slot);
+    if (pending?.state === 'assigned') this.voiceEvent(event);
+    const call = this.callFor(lane, slot);
+    if (!call || call.decoderCallId !== callId) return;
+    call.lastVoiceAtMs = this.clock();
+    return this.view(call);
+  }
+
   /** The engine reset the lane for this generation; an old generation's acknowledgement is ignored. */
   laneReady(lane: string, generation: number) {
     const found = this.lanesById.get(lane);
-    if (!found || found.generation !== generation) return;
+    if (!found || found.generation !== generation || found.ready) return;
     found.ready = true;
+    const now = this.clock();
+    for (const token of found.calls) {
+      const call = this.callsByToken.get(token);
+      if (call?.state === 'assigned') call.assignedAtMs = now;
+    }
+    this.emitLanes();
+  }
+
+  laneFailed(lane: string, generation: number) {
+    const found = this.lanesById.get(lane);
+    if (!found || found.generation !== generation) return;
+    this.release(found, 'reset');
     this.emitLanes();
   }
 
@@ -268,7 +322,8 @@ export class Scheduler {
   tick(nowMs: number = this.clock()) {
     let changed = false;
     for (const call of [...this.callsByToken.values()]) {
-      const limit = call.state === 'active' ? inactivityTimeoutMs : acquireTimeoutMs;
+      const limit = call.state === 'active' ? inactivityTimeoutMs
+        : this.lanesById.get(call.lane)?.ready ? acquireTimeoutMs : this.laneStartupMs;
       const since = call.state === 'active' ? call.lastVoiceAtMs : call.assignedAtMs;
       if (nowMs - since < limit) continue;
       this.endCall(call, 'timeout', nowMs);
@@ -394,6 +449,8 @@ export class Scheduler {
       idleSinceMs: null,
       hangtimeUntilMs: null,
       lastActiveMs: 0,
+      voice: new Map(),
+      retired: new Map(),
     };
     this.lanesById.set(lane.id, lane);
     return lane;
@@ -405,14 +462,17 @@ export class Scheduler {
     if (grant.slot === null) return false;
     for (const token of lane.calls) {
       const call = this.callsByToken.get(token);
-      if (!call || call.grant.slot === null || call.grant.slot === grant.slot) return false;
+      if (!call || call.grant.protocol !== grant.protocol || call.grant.site !== grant.site
+        || call.grant.slot === null || call.grant.slot === grant.slot) return false;
     }
     return true;
   }
 
   private callFor(lane: Lane, slot: 0 | 1 | null) {
-    const calls = [...lane.calls].map((token) => this.callsByToken.get(token)).filter((call): call is Call => !!call);
-    return calls.find((call) => call.grant.slot === slot) ?? (calls.length === 1 ? calls[0] : undefined);
+    for (const token of lane.calls) {
+      const call = this.callsByToken.get(token);
+      if (call?.grant.slot === slot) return call;
+    }
   }
 
   private activeOn(lane: Lane) {
@@ -427,6 +487,7 @@ export class Scheduler {
     if (this.slots.get(call.slotKey) === call.token) this.slots.delete(call.slotKey);
     const lane = this.lanesById.get(call.lane);
     if (lane) {
+      if (call.decoderCallId) lane.retired.set(call.grant.slot, call.decoderCallId);
       lane.calls.delete(call.token);
       this.refresh(lane, now);
     }
@@ -453,10 +514,10 @@ export class Scheduler {
     }
   }
 
-  private release(lane: Lane) {
+  private release(lane: Lane, reason: 'stopped' | 'reset' = 'stopped') {
     for (const token of [...lane.calls]) {
       const call = this.callsByToken.get(token);
-      if (call) this.endCall(call, 'stopped', this.clock());
+      if (call) this.endCall(call, reason, this.clock());
     }
     lane.calls.clear();
     this.lanesById.delete(lane.id);

@@ -4,7 +4,7 @@ import type { VoiceMode } from './index';
 import type { EngineInput, FromWorker, ToWorker } from './worker-messages';
 import type { DecodePolicy } from './policy-args';
 import { createAudio, type EngineAudio } from './audio';
-import { channelsFor, pcmHeader, pcmRate, type PcmChannels, type PcmRing } from './pcm-ring';
+import { channelsFor, pcmHeader, pcmRate, writePcm, type PcmChannels, type PcmRing } from './pcm-ring';
 import { openComplexRing, type ComplexRing } from './complex-ring';
 
 export type { EngineInput } from './worker-messages';
@@ -12,6 +12,8 @@ export type { EngineInput } from './worker-messages';
 export interface StartOptions {
   input: EngineInput;
   mode: VoiceMode;
+  /** Override P25 demodulation for a live or replay I/Q decoder. */
+  modulation?: 'c4fm' | 'cqpsk';
   replayRate?: 'fast' | 'realtime';
   /** Keys for this worker session, loaded before decoding starts. */
   keys?: readonly RadioKey[];
@@ -28,6 +30,8 @@ export interface StartOptions {
   /** Opt in to per-call, pre-mix 8 kHz PCM. */
   onTaggedPcm?: (block: TaggedPcmBlock) => void;
   onVoiceCall?: (event: VoiceCallEvent) => void;
+  /** Use this session's audio output for externally scheduled mono PCM instead of decoder stdout. */
+  externalAudio?: boolean;
   channelMapCsv?: string;
   p25BandPlanCsv?: string;
   hangtimeSeconds?: number;
@@ -60,6 +64,8 @@ export interface EngineClient {
   readonly audio: EngineAudio;
   /** Available during an active complex-ring session. */
   readonly complexRing: ComplexRing | undefined;
+  /** Play mono s16le PCM for a session started with externalAudio. */
+  playExternalPcm(samples: Int16Array): void;
   /** Flush the previous assignment and wait for the new generation's decoder state. */
   resetVoice(generation: number, p25Seed?: number): Promise<void>;
   start(options: StartOptions): Promise<ApiWelcome>;
@@ -106,6 +112,7 @@ interface Session {
   running: boolean;
   stopping: boolean;
   complexRing?: ComplexRing;
+  externalAudioRing?: PcmRing;
 }
 
 export function createEngine(options: EngineClientOptions): EngineClient {
@@ -138,7 +145,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
     }
   }
 
-  function start({ beforeDecode, onPcm, onTaggedPcm, onVoiceCall, ...startOptions }: StartOptions): Promise<ApiWelcome> {
+  function start({ beforeDecode, onPcm, onTaggedPcm, onVoiceCall, externalAudio, ...startOptions }: StartOptions): Promise<ApiWelcome> {
     if (active) return Promise.reject(new Error('Engine session is already active'));
     let worker: EngineTransport;
     let moduleUrl: string;
@@ -159,7 +166,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
           : new URL('dsd-neo-voice.mjs', moduleUrl).href;
       }
       worker = options.workerFactory?.() ?? new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
-      try { audioRing = beginAudio(startOptions.mode); } catch (error) { worker.terminate(); throw error; }
+      try { audioRing = beginAudio(externalAudio ? 1 : channelsFor(startOptions.mode)); } catch (error) { worker.terminate(); throw error; }
     } catch (error) {
       return Promise.reject(error);
     }
@@ -178,6 +185,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
         sentTopics: new Set(),
         running: false,
         stopping: false,
+        externalAudioRing: externalAudio ? audioRing : undefined,
         finish(exit) {
           if (active !== session) return;
           active = undefined;
@@ -321,7 +329,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
       status.emit('starting');
       if (active === session) {
         try {
-          worker.postMessage({ type: 'start', moduleUrl, ...startOptions, input: workerInput, audioRing,
+          worker.postMessage({ type: 'start', moduleUrl, ...startOptions, input: workerInput, audioRing: externalAudio ? undefined : audioRing,
             capturePcm: Boolean(onPcm), taggedPcm: Boolean(onTaggedPcm || onVoiceCall) });
         } catch (error) { fail(error); }
       }
@@ -332,6 +340,11 @@ export function createEngine(options: EngineClientOptions): EngineClient {
     audio,
     start,
     get complexRing() { return active?.complexRing; },
+    playExternalPcm(samples) {
+      if (active?.externalAudioRing && active.running && !active.stopping) {
+        writePcm(active.externalAudioRing, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength));
+      }
+    },
     async resetVoice(generation, p25Seed) {
       const session = active;
       if (!session?.complexRing || !session.running || session.stopping) throw new Error('Voice engine is not running');

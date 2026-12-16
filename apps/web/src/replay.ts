@@ -1,19 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createEngine, createVisualReader, createVisualTap, voiceModes, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
 import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
-import { useEffect, useRef, useState } from 'react';
-import { sessionPolicy } from './follow-policy';
+import type { ApiCommand, ApiParams } from '@dsdweb/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { lanePolicy, sessionPolicy, usePolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
-import { bindEngineAudio } from '@dsdweb/remote';
 import { forwardTelemetry, hostAudio, liveHostService, setHostCommand } from './remote-host';
-import { appendLog, LOG_LIMIT, receive, startReceiver, useReceiver } from './receiver-store';
+import { appendLog, grantedFrequencies, LOG_LIMIT, receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
+import { prepareReceiverLanes, supportsReceiverLanes, type SpanDecodeOptions } from './receiver-lanes';
+import { selectedMap, useLists } from './lists-store';
+import { channelCsv } from './trunking-lists';
 
 const carriesIq = (input: EngineInput) => input.kind === 'iq' || input.kind === 'rtl-sdr'
   || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
+const moduleUrl = `${import.meta.env.BASE_URL}engine/dsd-neo.mjs`;
 
 export function useReplay(plots: boolean) {
-  const [engine] = useState(() => createEngine({ moduleUrl: `${import.meta.env.BASE_URL}engine/dsd-neo.mjs` }));
+  const [engine] = useState(() => createEngine({ moduleUrl }));
+  const spanSession = useRef<{ abort: AbortController; lanes?: Awaited<ReturnType<typeof prepareReceiverLanes>>; failure?: string }>(undefined);
+  const command = useMemo(() => ((name: string, params?: ApiParams) => {
+    const span = spanSession.current;
+    if (span) {
+      if (name === 'trunk_set' || name === 'tg_hold_set' || name === 'skip_slot' || name === 'lockout_slot'
+        || name === 'rtl_set_freq' || name === 'all_mutes_toggle') {
+        return Promise.reject(new Error('This command is unavailable during simultaneous span decoding.'));
+      }
+    }
+    return (engine.command as (name: string, params?: ApiParams) => ReturnType<ApiCommand>)(name, params);
+  }) as ApiCommand, [engine]);
+
+  async function releaseSpan() {
+    const span = spanSession.current;
+    spanSession.current = undefined;
+    if (!span) return;
+    // Stop the lane coordinator before aborting startup, so intentional shutdown is not reported as a capture failure.
+    const done = span.lanes?.stop();
+    span.abort.abort();
+    await done;
+  }
   const plotsNow = useRef(plots);
   useEffect(() => {
     plotsNow.current = plots;
@@ -33,12 +58,18 @@ export function useReplay(plots: boolean) {
 
   useEffect(() => {
     const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status', 'metrics', 'quality', 'positions'], (message) => {
-      if (message.type === 'call') recorder.calls(message.slots);
+      if (message.type === 'call') {
+        if (useReceiver.getState().spanLanes) return;
+        recorder.calls(message.slots);
+        hostAudio.pushCall(message);
+      }
       receive(message);
       forwardTelemetry(message);
     });
-    setHostCommand(engine.command);
-    const bound = bindEngineAudio(engine, hostAudio);
+    setHostCommand(command);
+    const refreshPolicy = () => { spanSession.current?.lanes?.setPolicy(lanePolicy()); };
+    const unPolicy = usePolicy.subscribe(refreshPolicy);
+    const unLists = useLists.subscribe(refreshPolicy);
     let pending: string[] = [];
     let flush: ReturnType<typeof setTimeout> | undefined;
     const unlog = engine.onLog((line) => {
@@ -52,19 +83,20 @@ export function useReplay(plots: boolean) {
     async function release() {
       const source = liveInput.current;
       liveInput.current = undefined;
-      if (source) await source.close();
+      await Promise.all([releaseSpan(), source?.close()]);
     }
     const unexit = engine.onExit(({ code, stopped, error }) => {
       recorder.end();
       const current = revision.current;
       const source = liveInput.current;
       const inputError = source?.kind === 'rtl-sdr' || source?.kind === 'bridge' ? source.error : undefined;
+      const spanError = spanSession.current?.failure;
       if (source) useReceiver.setState({ phase: 'Stopping' });
       closing.current = release().then(() => {
         if (current !== revision.current) return;
         setLive(undefined);
-        if (error || inputError || (!stopped && code !== 0)) {
-          useReceiver.setState({ phase: 'Failed', error: error ?? inputError ?? `Decoder exited with code ${code}.` });
+        if (error || inputError || spanError || (!stopped && code !== 0)) {
+          useReceiver.setState({ phase: 'Failed', error: error ?? inputError ?? spanError ?? `Decoder exited with code ${code}.` });
         } else useReceiver.setState({ phase: stopped || source ? 'Stopped' : 'Replay complete' });
       }).catch((failure: unknown) => {
         if (current === revision.current) {
@@ -77,7 +109,8 @@ export function useReplay(plots: boolean) {
       revision.current++;
       setHostCommand(undefined);
       unsubscribe();
-      bound.unbind();
+      unPolicy();
+      unLists();
       unlog();
       clearTimeout(flush);
       unstatus();
@@ -88,7 +121,7 @@ export function useReplay(plots: boolean) {
       void context.current?.close();
       context.current = null;
     };
-  }, [engine, recorder]);
+  }, [command, engine, recorder]);
 
   useEffect(() => {
     if (!visuals) return;
@@ -104,7 +137,8 @@ export function useReplay(plots: boolean) {
     return () => clearInterval(timer);
   }, [visuals]);
 
-  async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>) {
+  async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>,
+    spanOptions?: SpanDecodeOptions) {
     const current = ++revision.current;
     startReceiver();
     setAudioError('');
@@ -140,14 +174,49 @@ export function useReplay(plots: boolean) {
       setVisuals(reader);
       const keys = await selectedSessionKeys().catch(() => undefined);
       if (current !== revision.current) return;
-      await engine.start({ input, mode, replayRate: 'realtime', visualBuffer: reader?.buffer, visuals: plotsNow.current,
-        onPcm: (bytes, format) => { recorder.pcm(bytes, format); hostAudio.onPcm(bytes, format); }, policy: sessionPolicy(), ...(keys ? { keys } : {}) });
+      const options = { input, mode, replayRate: 'realtime' as const, visualBuffer: reader?.buffer, visuals: plotsNow.current, keys };
+      if (spanOptions && source?.kind === 'rtl-sdr' && supportsReceiverLanes(mode)) {
+        const { modulation } = spanOptions;
+        const span: NonNullable<typeof spanSession.current> = { abort: new AbortController() };
+        spanSession.current = span;
+        useReceiver.setState({ spanLanes: [] });
+        const map = selectedMap();
+        const lanes = await prepareReceiverLanes({ radio: source, moduleUrl, signal: span.abort.signal, control: engine,
+          keys, modulation, policy: lanePolicy(),
+          onEvent: event => {
+            if (event.type === 'callEnd') recorder.endCall(event.call.callId);
+            if (current !== revision.current) return;
+            if (event.type === 'lanes') useReceiver.setState({ spanLanes: event.lanes });
+            if (event.type === 'outOfSpan') useReceiver.setState(({ grantedHz }) => ({ outsideSpanHz: event.grant.freqHz,
+              grantedHz: grantedFrequencies(grantedHz, event.grant.freqHz) }));
+            if (event.type === 'assign') useReceiver.setState(({ grantedHz }) => ({ grantedHz: grantedFrequencies(grantedHz, event.freqHz) }));
+          },
+          onPcm: (block, call) => {
+            if (current !== revision.current) return;
+            recorder.taggedPcm(call.callId, { slot: call.slot ?? 0, state: 2, protocol_label: call.protocol,
+              tg_id: call.tg, src_id: call.src ?? 0, kind: call.kind === 'private' ? 3 : 2, enc: call.enc ?? undefined }, block.samples);
+            if (span.lanes?.audible('priority').includes(call.callId)) engine.playExternalPcm(block.samples);
+          },
+          onError: (error, lane) => {
+            if (current !== revision.current) return;
+            if (lane) useReceiver.setState({ laneError: `${lane}: ${error.message}` });
+            else { span.failure = error.message; void engine.stop(); }
+          },
+        });
+        if (current !== revision.current) { await lanes.stop(); return; }
+        span.lanes = lanes;
+        lanes.setPolicy(lanePolicy());
+        await engine.start({ ...options, externalAudio: true, modulation, channelMapCsv: map ? channelCsv(map) : undefined });
+      } else {
+        await engine.start({ ...options,
+          onPcm: (bytes, format) => { recorder.pcm(bytes, format); hostAudio.onPcm(bytes, format); }, policy: sessionPolicy() });
+      }
     } catch (error) {
       if (current === revision.current && useReceiver.getState().phase === 'Starting') {
         const source = liveInput.current;
         liveInput.current = undefined;
         setLive(undefined);
-        await source?.close().catch(() => {});
+        await Promise.allSettled([releaseSpan(), source?.close()]);
         if (current !== revision.current) return;
         useReceiver.setState({ phase: 'Failed', error: error instanceof Error ? error.message : String(error) });
       }
@@ -157,7 +226,7 @@ export function useReplay(plots: boolean) {
   async function stop() {
     const current = ++revision.current;
     useReceiver.setState({ phase: 'Stopping' });
-    await engine.stop();
+    await Promise.all([engine.stop(), releaseSpan()]);
     await closing.current;
     if (current !== revision.current || useReceiver.getState().phase === 'Failed') return;
     const source = liveInput.current;
@@ -171,7 +240,7 @@ export function useReplay(plots: boolean) {
     }
   }
 
-  return { start, stop, audio: engine.audio, audioError, visuals, live, command: engine.command,
+  return { start, stop, audio: engine.audio, audioError, visuals, live, command,
     recording, recordingsRevision, captureError, setRecording(value: boolean) {
       setCaptureError('');
       recorder.setEnabled(value);
