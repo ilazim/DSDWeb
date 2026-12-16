@@ -49,7 +49,7 @@ export class ClientConnection {
   readonly #lockListeners: ((state: LockStateMessage) => void)[] = [];
   readonly #live: ((frame: Live) => void)[] = [];
   readonly #spectrum: ((frame: Spectrum) => void)[] = [];
-  readonly #closed: ((reason: string) => void)[] = [];
+  readonly #closed: ((reason: string, error: RemoteError) => void)[] = [];
   readonly #audible: ((frame: Audible) => void)[] = [];
   #lastAudible?: Audible;
   readonly #rtc: ((sdp: string) => void)[] = [];
@@ -62,6 +62,7 @@ export class ClientConnection {
   readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
   readonly #pendingRtc: string[] = [];
   #handshake?: { type: HostMessage['type']; resolve(message: HostMessage): void; reject(error: Error): void };
+  #ping?: { id: number; received: () => void };
   #open = true;
   #next = 0;
   #role?: RoleSummary;
@@ -73,7 +74,7 @@ export class ClientConnection {
   constructor(options: ClientOptions) {
     this.#options = options;
     options.link.reliable.onMessage((data) => this.#receive(data, 'reliable'));
-    options.link.reliable.onClose(() => this.#end('connection closed'));
+    options.link.reliable.onClose(() => this.#end(new RemoteError('closed', 'Connection lost.'), 'connection closed'));
     options.link.spectrum?.onMessage((data) => this.#receive(data, 'spectrum'));
   }
 
@@ -84,7 +85,14 @@ export class ClientConnection {
   onEventRemove(listener: (key: string) => void) { this.#eventRemovals.push(listener); }
   onLive(listener: (frame: Live) => void) { this.#live.push(listener); }
   onSpectrum(listener: (frame: Spectrum) => void) { this.#spectrum.push(listener); }
-  onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
+  onClose(listener: (reason: string, error: RemoteError) => void) { this.#closed.push(listener); }
+  /** Checks the authenticated link, even if the host has no live radio data to send. */
+  ping(received: () => void) {
+    if (!this.#open || !this.#role) throw new RemoteError('closed', 'Connection lost.');
+    const id = ++this.#next;
+    this.#ping = { id, received };
+    this.#options.link.reliable.send(encodeMessage({ ...envelope('ping'), t: id }));
+  }
   /** Calls audible now, with the delay the audio carries (see `HostAudio.publishAudible`). */
   onAudible(listener: (frame: Audible) => void) {
     this.#audible.push(listener);
@@ -200,7 +208,7 @@ export class ClientConnection {
     return state.data;
   }
 
-  close() { this.#end('closed'); this.#options.link.close(); }
+  close() { this.#end(new RemoteError('closed', 'Connection closed.'), 'closed'); this.#options.link.close(); }
 
   async connect(): Promise<Session> {
     const { link, identity, pinnedHostKey } = this.#options;
@@ -289,11 +297,12 @@ export class ClientConnection {
   }
 
   #receive(raw: unknown, channel: 'reliable' | 'spectrum') {
+    if (!this.#open) return;
     const decoded = decodeHostMessage(raw, channel);
     if (!decoded.ok) {
       if (channel === 'reliable') {
-        this.#handshake?.reject(new RemoteError(decoded.error.code, decoded.error.message));
-        this.#end(`protocol error: ${decoded.error.message}`);
+        this.#end(new RemoteError(decoded.error.code, decoded.error.message), `protocol error: ${decoded.error.message}`);
+        this.#options.link.close();
       }
       return;
     }
@@ -311,10 +320,23 @@ export class ClientConnection {
         this.#applyReceiveState(message.receive);
         this.#handshake = undefined;
       }
+      if (message.type === 'error' && !message.id) {
+        // Preserve an explicit handshake error instead of replacing it with the ensuing transport close.
+        this.#end(new RemoteError(message.error.code, message.error.message));
+        this.#options.link.close();
+        return;
+      }
       return handshake.resolve(message);
     }
     if (!this.#role) return;
     switch (message.type) {
+      case 'pong':
+        if (this.#ping?.id === message.t) {
+          const { received } = this.#ping;
+          this.#ping = undefined;
+          received();
+        }
+        return;
       case 'ready':
         this.#role = message.role;
         this.#roles.forEach((listener) => listener(message.role));
@@ -349,6 +371,10 @@ export class ClientConnection {
       case 'reply': case 'history_page': this.#settle(message.id, message); return;
       case 'error':
         if (message.id) this.#settle(message.id, message);
+        else if (message.error.code === 'denied') {
+          this.#end(new RemoteError('denied', `The receiver closed the connection. ${message.error.message}`));
+          this.#options.link.close();
+        }
         return;
       default: return;
     }
@@ -380,13 +406,15 @@ export class ClientConnection {
     else waiter.resolve(message);
   }
 
-  #end(reason: string) {
+  #end(error: RemoteError, reason = error.message) {
     if (!this.#open) return;
     this.#open = false;
-    this.#handshake?.reject(new RemoteError('closed', reason));
-    for (const waiter of this.#waiters.values()) { clearTimeout(waiter.timer); waiter.reject(new RemoteError('closed', reason)); }
+    this.#role = undefined;
+    this.#ping = undefined;
+    this.#handshake?.reject(error);
+    for (const waiter of this.#waiters.values()) { clearTimeout(waiter.timer); waiter.reject(error); }
     this.#waiters.clear();
-    this.#closed.forEach((listener) => listener(reason));
+    this.#closed.forEach((listener) => listener(reason, error));
   }
 }
 

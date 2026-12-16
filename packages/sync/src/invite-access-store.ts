@@ -20,6 +20,7 @@ export async function openInviteAccessStore() {
   return {
     close: () => db.close(),
     list: () => db.getAll('grants'),
+    get: (key: string) => db.get('grants', key),
     forget: (key: string) => db.delete('grants', key),
     async prepare(key: string): Promise<SavedInviteAccess> {
       const tx = db.transaction('grants', 'readwrite');

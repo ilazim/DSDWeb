@@ -20,7 +20,7 @@ const descriptionSchema = z.strictObject({ type: z.enum(['offer', 'answer']), sd
  */
 export interface SignalingAdapter {
   /** Client side: delivers an offer to the host and resolves with its answer. */
-  offer(offer: SignalDescription): Promise<SignalDescription>;
+  offer(offer: SignalDescription, signal?: AbortSignal): Promise<SignalDescription>;
   /** Host side: handles incoming offers until the returned function is called. `from` is set by adapters whose offers are signed by a device key. */
   listen(handler: (offer: SignalDescription, from?: SignalSender) => Promise<SignalDescription>): () => void;
 }

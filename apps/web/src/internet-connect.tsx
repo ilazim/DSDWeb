@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { decodeInvite, InviteSignaling, inviteTokenHash, lanClientSignaling, openIdentity, RealtimeSignaling, signDeviceClaim } from '@dsdweb/remote';
-import { openInviteAccessStore, type RemoteServerRow, type SavedInviteAccess } from '@dsdweb/sync';
+import { decodeInvite, InviteSignaling, inviteTokenHash, lanClientSignaling, openIdentity, RealtimeSignaling, RemoteError, signDeviceClaim, type Identity } from '@dsdweb/remote';
+import { InviteMailboxError, openInviteAccessStore, type RemoteServerRow, type SavedInviteAccess } from '@dsdweb/sync';
 import { useEffect, useRef, useState } from 'react';
-import { connectThrough, forgetSavedReceiver, loadSavedReceiver, useRemote, type SavedReceiver } from './remote-client';
+import { connectThrough, disconnect, forgetSavedReceiver, loadReconnectTarget, loadSavedReceiver, stopRememberedConnection, useRemote, type ReconnectTarget, type SavedReceiver } from './remote-client';
 import {
-  clearPendingJoin, directory, internetHostKey, inviteAccess, parseJoinLink, pendingJoin, realtimeClient,
+  clearPendingJoin, directory, internetHostKey, inviteAccess, onJoinLink, parseJoinLink, pendingJoin, realtimeClient,
   rememberInternetHost, setPendingJoin, useAccountSession, type InternetInvite,
 } from './remote-internet';
 import { Head, Outcome, Row, useRunner } from './ui';
@@ -16,6 +16,50 @@ const identityName = (key: string) => `invite:${key}`;
 async function withStore<T>(use: (store: Awaited<ReturnType<typeof openInviteAccessStore>>) => Promise<T>): Promise<T> {
   const store = await openInviteAccessStore();
   try { return await use(store); } finally { store.close(); }
+}
+
+function savedInternetReceiver(access: SavedInviteAccess, name: string, resume = false) {
+  const backend = inviteAccess;
+  if (!access.receiver || !backend) return;
+  const { receiver, credential } = access;
+  const hostKey = internetHostKey(receiver.server_id, receiver.host_key);
+  const signaling = (identity: Identity) => new InviteSignaling({ identity, hostKey, name, mailbox: {
+    async sendOffer(id, offer, signal) {
+      try { await backend.sendOffer(credential, id, offer, signal); }
+      catch (error) {
+        if (error instanceof InviteMailboxError && error.code === '22023') {
+          // The existing RPC gives the same error for a dead grant and an occupied mailbox.
+          const presence = await backend.presence(credential, signal).catch(() => undefined);
+          if (presence === null) throw new RemoteError('denied', 'Invite access is unavailable or another connection is still pending.');
+          throw new RemoteError('busy', 'A receiver connection request is still pending.');
+        }
+        throw mailboxError(error);
+      }
+    },
+    takeAnswer: (id, signal) => backend.takeAnswer(credential, id, signal).catch((error) => { throw mailboxError(error); }),
+    presence: (signal) => backend.presence(credential, signal),
+  } });
+  const expiresAt = receiver.expires_at === null ? undefined : Date.parse(receiver.expires_at);
+  return connectThrough(signaling, { host: hostKey, label: receiver.name }, name, {
+    identityName: identityName(access.key), resume,
+    access: { target: `invite:${access.key}`, signaling, expiresAt, onConnected: () => rememberInternetHost(receiver.server_id, hostKey) },
+  });
+}
+
+function mailboxError(error: unknown) {
+  const transient = error instanceof InviteMailboxError && (error.status === 0 || error.status === 429 || error.status >= 500);
+  return new RemoteError(transient ? 'timeout' : 'denied', transient ? 'Cannot reach internet signaling.' : 'The receiver did not accept this connection request.');
+}
+
+function savedLanReceiver(server: SavedReceiver, name: string, inviteId?: string, resume = false, admitted?: () => void) {
+  const endpoint = server.endpoint;
+  if (!endpoint) throw new Error('Ask the owner for a new LAN invite from their pairing bridge.');
+  const saved = (identity: Identity) => lanClientSignaling(endpoint, identity, server.host, name);
+  const initial = inviteId ? (identity: Identity) => lanClientSignaling(endpoint, identity, server.host, name, inviteId) : saved;
+  return connectThrough(initial, server, name, {
+    access: { target: `lan:${server.host}`, signaling: saved, onConnected: admitted },
+    resume, needsAdmission: Boolean(inviteId),
+  });
 }
 
 /** An invite opens the receiver automatically; this browser remembers the resulting device access for reconnects. */
@@ -30,19 +74,51 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
   const action = useRunner();
   const automatic = useRef<InternetInvite | undefined>(undefined);
   const userId = session?.userId;
-  const busy = action.busy || phase === 'connecting';
+  const retry = useRemote((state) => state.retry);
+  const connecting = phase === 'connecting';
+  const busy = action.busy || connecting || phase === 'reconnecting';
 
   useEffect(() => {
     let current = true;
     void withStore((store) => store.list()).then((list) => { if (current) setSaved(list); }, () => undefined);
     return () => { current = false; };
   }, []);
+  useEffect(() => onJoinLink(() => {
+    if (useRemote.getState().phase === 'reconnecting') stopRememberedConnection();
+  }), []);
   useEffect(() => {
     let current = true;
     setAccounts([]);
     if (directory && userId) void directory.joinedServers(userId).then((list) => { if (current) setAccounts(list); }, () => undefined);
     return () => { current = false; };
   }, [userId]);
+  useEffect(() => {
+    let current = true;
+    const resume = async () => {
+      const target = loadReconnectTarget();
+      if (!target || pendingJoin() || useRemote.getState().phase !== 'idle') return;
+      try {
+        if (target.startsWith('lan:')) {
+          const server = loadSavedReceiver();
+          if (server?.endpoint && target === `lan:${server.host}`) await savedLanReceiver(server, defaultName(), undefined, true);
+          else stopRememberedConnection(target);
+          return;
+        }
+        const access = await withStore((store) => store.get(target.slice('invite:'.length)));
+        if (!current || pendingJoin() || useRemote.getState().phase !== 'idle' || loadReconnectTarget() !== target) return;
+        if (access?.receiver && inviteAccess) await savedInternetReceiver(access, defaultName(), true);
+        else stopRememberedConnection(target);
+      } catch (error) {
+        if (!current || loadReconnectTarget() !== target || useRemote.getState().phase !== 'idle') return;
+        stopRememberedConnection(target);
+        useRemote.setState({ phase: 'closed', error: error instanceof Error ? error.message : 'Could not open saved access.' });
+      }
+    };
+    void resume();
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) void resume(); };
+    window.addEventListener('pageshow', restored);
+    return () => { current = false; window.removeEventListener('pageshow', restored); };
+  }, []);
 
   const deviceName = () => {
     const value = name.trim() || 'Browser';
@@ -51,17 +127,9 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
   };
 
   async function openSaved(access: SavedInviteAccess) {
-    const backend = inviteAccess;
-    if (!access.receiver || !backend) return;
-    const { receiver, credential } = access;
-    const hostKey = internetHostKey(receiver.server_id, receiver.host_key);
-    const name = deviceName();
-    const attached = await connectThrough((identity) => new InviteSignaling({ identity, hostKey, name, mailbox: {
-      sendOffer: (id, offer) => backend.sendOffer(credential, id, offer),
-      takeAnswer: (id) => backend.takeAnswer(credential, id),
-      presence: () => backend.presence(credential),
-    } }), { host: hostKey, label: receiver.name }, name, identityName(access.key));
-    if (attached) rememberInternetHost(receiver.server_id, hostKey);
+    clearPendingJoin();
+    setLink('');
+    await savedInternetReceiver(access, deviceName());
   }
 
   async function openAccount(server: { id: string; name: string; host_key: string }) {
@@ -73,13 +141,10 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
     if (attached) rememberInternetHost(server.id, hostKey);
   }
 
-  async function openLan(server: SavedReceiver, inviteId?: string) {
-    const endpoint = server.endpoint;
-    if (!endpoint) throw new Error('Ask the owner for a new LAN invite from their pairing bridge.');
-    const name = deviceName();
-    if (await connectThrough((identity) => lanClientSignaling(endpoint, identity, server.host, name, inviteId), server, name)) {
+  async function openLan(server: SavedReceiver, inviteId?: string, admitted?: () => void) {
+    if (!inviteId) { clearPendingJoin(); setLink(''); }
+    if (await savedLanReceiver(server, deviceName(), inviteId, false, admitted)) {
       setLanReceiver(server);
-      clearPendingJoin();
       setLink('');
     }
   }
@@ -89,7 +154,9 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
       setPendingJoin(value);
       if (value.lan !== undefined) {
         const invite = await decodeInvite(value.lan);
-        await openLan({ host: invite.host, label: invite.label, endpoint: invite.endpoint }, invite.id);
+        await openLan({ host: invite.host, label: invite.label, endpoint: invite.endpoint }, invite.id, () => {
+          if (pendingJoin()?.lan === value.lan) clearPendingJoin();
+        });
         return;
       }
       if (!value.hostKey) {
@@ -97,7 +164,8 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
         const identity = await openIdentity('device');
         const proof = await signDeviceClaim(identity, { kind: 'invite', tokenHash: await inviteTokenHash(value.token) }, userId);
         const joined = await directory.redeem(value.token, identity.publicKey, proof);
-        clearPendingJoin(); setLink('');
+        if (pendingJoin()?.token === value.token) clearPendingJoin();
+        setLink('');
         await openAccount({ id: joined.server_id, name: joined.name, host_key: joined.host_key });
         return;
       }
@@ -108,15 +176,20 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
       const identity = await openIdentity(identityName(key));
       const access = await withStore(async (store) => {
         const saved = await store.prepare(key);
+        if (saved.receiver) {
+          internetHostKey(saved.receiver.server_id, saved.receiver.host_key, hostKey);
+          return saved;
+        }
         const receiver = await backend.claim(value.token, hostKey, identity.publicKey, saved.credential);
         internetHostKey(receiver.server_id, receiver.host_key, hostKey);
         const pinned = { ...receiver, host_key: hostKey };
         await store.remember(saved, pinned);
         return { ...saved, receiver: pinned };
       });
-      clearPendingJoin(); setLink('');
+      if (pendingJoin()?.token === value.token) clearPendingJoin();
+      setLink('');
       setSaved((old) => [...old.filter((item) => item.key !== access.key), access]);
-      await openSaved(access);
+      await savedInternetReceiver(access, deviceName());
     }, '');
   }
 
@@ -128,8 +201,17 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
     void join(opened);
   });
 
+  const connectionStatus = !retry ? 'Connecting to the receiver…'
+    : retry.state === 'offline' ? `This device is offline. Waiting to reconnect to ${retry.label}.`
+    : retry.state === 'waiting' ? `${retry.label} hasn’t answered. Waiting to retry automatically.`
+    : retry.state === 'trying' ? `Reconnecting to ${retry.label}…`
+    : `Reconnecting to ${retry.label}… Attempt ${retry.attempt} of ${retry.total}.`;
   return <section aria-labelledby="internet-title">
     <Head title="Connect with an invite" id="internet-title" />
+    {(retry || connecting) && <div className="btns">
+      <p className="note" role="status">{connectionStatus}</p>
+      <button type="button" className="btn" onClick={() => { setLink(''); disconnect(); }}>Disconnect</button>
+    </div>}
     <p className="note">Open the owner’s link or paste their invite key below. The same form works on a local network or over the internet. No account is needed.</p>
     <form onSubmit={(event) => {
       event.preventDefault();
@@ -152,14 +234,14 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
       </label>
       <Row label="Device name (optional)"><input type="text" aria-label="Device name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} disabled={busy} /></Row>
       <div className="btns single"><button className="btn go" type="submit" disabled={busy || !link.trim()}>
-        {busy ? 'Connecting…' : 'Connect with invite'}</button></div>
+        {busy && !retry ? 'Connecting…' : 'Connect with invite'}</button></div>
     </form>
     <Outcome message="" error={action.error} />
     {lanReceiver && <div className="btns">
       {lanReceiver.endpoint
         ? <button type="button" className="btn" disabled={busy} onClick={() => void action.run(() => openLan(lanReceiver), '')}>Reconnect to {lanReceiver.label}</button>
         : <p className="note">Ask the owner of {lanReceiver.label || 'your saved LAN receiver'} for a new invite.</p>}
-      <button type="button" className="btn" disabled={busy} onClick={() => { forgetSavedReceiver(); setLanReceiver(undefined); }}>Forget</button>
+      <button type="button" className="btn" disabled={busy && !retry && !connecting} onClick={() => { forgetSavedReceiver(); setLanReceiver(undefined); }}>Forget</button>
     </div>}
     {saved.flatMap((access) => {
       const receiver = access.receiver;
@@ -167,10 +249,11 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
       return <div key={access.key} className="btns">
         <button type="button" className="btn" disabled={busy || (receiver.expires_at !== null && Date.parse(receiver.expires_at) <= Date.now())}
           onClick={() => void action.run(() => openSaved(access), '')}>Reconnect to {receiver.name}</button>
-        <button type="button" className="btn" disabled={busy} aria-label={`Forget ${receiver.name}`} onClick={() => void action.run(async () => {
-          await withStore((store) => store.forget(access.key));
-          setSaved((old) => old.filter((item) => item.key !== access.key));
-        }, '')}>Forget</button>
+        <button type="button" className="btn" disabled={busy && !retry && !connecting} aria-label={`Forget ${receiver.name}`} onClick={() => {
+          stopRememberedConnection(`invite:${access.key}`);
+          void withStore((store) => store.forget(access.key)).then(() => setSaved((old) => old.filter((item) => item.key !== access.key)),
+            () => action.setError('Could not remove saved access.'));
+        }}>Forget</button>
       </div>;
     })}
     {accounts.map((server) => <div className="btns single" key={server.id}>

@@ -191,7 +191,7 @@ test('an internet link uses the current role at authentication and cannot reconn
     const { host, client } = linkPair();
     service.attach(host, device.publicKey);
     await expect(new ClientConnection({ link: client, identity: device, pinnedHostKey: hostId.publicKey }).connect())
-      .rejects.toMatchObject({ code: 'closed' });
+      .rejects.toMatchObject({ code: 'unauthorized' });
     expect(service.clients()).toEqual([]);
   } finally { service.close(); }
 });
@@ -368,9 +368,9 @@ test('new LAN invites cut off live access and reconnect, attribute by invite ID,
     ]);
     expect(service.clientDetails()[0]).not.toHaveProperty('hostComment');
 
-    // The host checks the clock on traffic, before its regular membership recheck.
+    // The host checks the clock on traffic, before its regular membership recheck. The client is told the stop is final.
     clock.now = 3000;
-    await expect(finite.request('get', { what: 'status' })).rejects.toMatchObject({ code: 'closed' });
+    await expect(finite.request('get', { what: 'status' })).rejects.toMatchObject({ code: 'denied' });
     await expect(service.members.admitLan(phone.publicKey, 'Phone')).rejects.toThrow(/not a member/);
     await expect(service.members.admitLan(phone.publicKey, 'Phone', 'Finite invite')).rejects.toThrow(/expired/);
     await expect(service.members.admitLan(tablet.publicKey, 'Renamed tablet')).resolves.toMatchObject({
