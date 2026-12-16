@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
-  ClientAudio, ClientConnection, constellationPoints, createClientOffer, decodeConstellation, decodeEye, decodeInvite, decodeSignal,
+  ClientAudio, ClientConnection, constellationPoints, createClientOffer, createReceivePreferenceStore, decodeConstellation, decodeEye, decodeInvite, decodeSignal,
+  defaultReceivePreferences, defaultReceiverId,
   decodeSpectrum, encodePairOffer, eyeSamples, internetRtcConfig, modeAllowsTopic, openIdentity, remoteEventKey, spectrumBins,
-  type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type Receivers, type ReceiverTarget, type RoleSummary, type SignalDescription, type SignalingAdapter, type Topic,
+  type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type ReceivePreferences,
+  type ReceivePreferenceKey, type ReceiveState, type Receivers, type ReceiverTarget, type RoleSummary, type SignalDescription, type SignalingAdapter, type Topic,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 import { startClientRecording, type ClientRecording } from './client-recording';
@@ -40,6 +42,7 @@ interface RemoteView {
   live: RemoteLive;
   mode: BandwidthMode;
   names: Record<number, string>;
+  receive: { requested: ReceivePreferences; applied?: ReceiveState; pending: boolean; error: string };
   audio?: { volume: number; muted: boolean; state: string; hasTrack: boolean };
   playing: AudibleCall[];
   stats?: Awaited<ReturnType<ClientAudio['stats']>>;
@@ -71,7 +74,8 @@ function loadRules(): AlertRules {
 }
 
 export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', offerCode: '', safetyNumber: '', live: { calls: [], events: [] },
-  mode: 'full', names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, rules: loadRules(), alerts: [] }));
+  mode: 'full', names: {}, receive: { requested: defaultReceivePreferences, pending: false, error: '' }, playing: [], history: emptyHistory(),
+  recording: { active: false, bytes: 0, saved: '', error: '' }, rules: loadRules(), alerts: [] }));
 
 export interface SavedReceiver { host: string; label: string }
 
@@ -87,6 +91,8 @@ export function forgetSavedReceiver() { try { localStorage.removeItem(savedKey);
 let offer: ClientOffer | undefined;
 let target: { host: string; label: string; inviteId?: string } | undefined;
 let connection: ClientConnection | undefined;
+let preferencesIdentity: Omit<ReceivePreferenceKey, 'receiver'> | undefined;
+const preferencesStore = createReceivePreferenceStore();
 export const remoteConnection = () => connection;
 let name = 'Browser';
 let audio: ClientAudio | undefined;
@@ -122,12 +128,18 @@ export async function createOffer(source: { invite: Invite } | { saved: SavedRec
 
 /** Opens the link with the host's answer and runs the signed handshake against the pinned host key. */
 async function establish(pending: ClientOffer, answer: SignalDescription, pinned: { host: string; label: string }, remember: boolean, identity: Identity) {
-  const link = await pending.complete(answer);
-  const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode() });
+  const scope = { device: identity.publicKey, host: pinned.host };
+  const [link, savedPreferences] = await Promise.all([
+    pending.complete(answer), preferencesStore.load({ ...scope, receiver: defaultReceiverId }),
+  ]);
+  const requested = savedPreferences ?? defaultReceivePreferences;
+  const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode(), receivePreferences: requested });
   connection = next;
+  preferencesIdentity = scope;
   offer = undefined;
   useRemote.setState({ lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined,
-    live: { calls: [], events: [] }, mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
+    live: { calls: [], events: [] }, mode: savedMode(), names: {}, receive: { requested, pending: false, error: '' }, playing: [], history: emptyHistory(),
+    recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
   alerted.clear();
   alertedEvents.clear();
   next.onRole((role) => {
@@ -138,6 +150,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
     if (connection !== next) return;
     const initial = receiveRevision < 0;
     receiveRevision = state.revision;
+    useRemote.setState(({ receive }) => ({ receive: { ...receive, applied: state } }));
     if (initial) return;
     alerted.clear();
     alertedEvents.clear();
@@ -163,6 +176,12 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
       alertedEvents.clear();
       audio?.clearPlaying();
       useRemote.setState({ receivers, live: withoutPlots({ calls: [], events: [] }), history: emptyHistory(), playing: [], lock: undefined, health: undefined, lastDecodeAt: undefined });
+      if (!previous.switchingReceiver) {
+        void preferencesStore.load({ ...scope, receiver: receivers.current }).then((stored) => {
+          if (connection !== next || useRemote.getState().receivers?.current !== receivers.current) return;
+          useRemote.setState(({ receive }) => ({ receive: { ...receive, requested: stored ?? defaultReceivePreferences, error: '' } }));
+        });
+      }
     } else useRemote.setState({ receivers });
   });
   next.onLive(({ topic, data }) => { if (connection === next) receiveLive(topic, data); });
@@ -256,6 +275,28 @@ export function setMode(mode: BandwidthMode) {
   if (mode === 'audio') { alerted.clear(); alertedEvents.clear(); }
   try { localStorage.setItem('dsdweb.remote.mode', mode); } catch { /* Storage may be disabled. */ }
   useRemote.setState({ mode, live: { calls: [], events: [] }, history: emptyHistory(), ...(mode === 'audio' && { alerts: [], names: {} }) });
+}
+
+export async function applyReceivePreferences(requested: ReceivePreferences) {
+  const current = connection;
+  const scope = preferencesIdentity;
+  const view = useRemote.getState();
+  if (!current || !scope || view.receive.pending || view.switchingReceiver) return;
+  const receiver = view.receivers?.current ?? view.health?.receiver.id ?? defaultReceiverId;
+  useRemote.setState({ receive: { ...view.receive, pending: true, error: '' } });
+  const stillCurrent = () => connection === current && (useRemote.getState().receivers?.current ?? useRemote.getState().health?.receiver.id ?? defaultReceiverId) === receiver;
+  try {
+    const applied = await current.setReceivePreferences(requested);
+    const saved = preferencesStore.save({ ...scope, receiver }, requested);
+    if (stillCurrent()) useRemote.setState(({ receive }) => ({ receive: {
+      requested, applied: current.receiveState ?? receive.applied ?? applied, pending: false, error: '',
+    } }));
+    await saved;
+  } catch (error) {
+    if (stillCurrent()) useRemote.setState(({ receive }) => ({ receive: {
+      ...receive, pending: false, error: error instanceof Error ? error.message : 'Could not apply receive preferences.',
+    } }));
+  }
 }
 
 export function setRules(incoming: AlertRules) {
@@ -422,6 +463,7 @@ export async function resetConnection() {
   offer = undefined;
   const old = connection;
   connection = undefined;
+  preferencesIdentity = undefined;
   if (old) endAudio();
   old?.close();
 }
@@ -433,9 +475,19 @@ export async function requestLock(action: 'request' | 'release' | 'takeover', ta
 
 export async function chooseReceiver(id: string) {
   const current = connection;
-  if (!current) throw new Error('Not connected.');
+  const scope = preferencesIdentity;
+  if (!current || !scope) throw new Error('Not connected.');
+  const previous = useRemote.getState();
+  if (previous.receive.pending || previous.switchingReceiver || id === previous.receivers?.current) return;
   useRemote.setState({ switchingReceiver: true });
-  try { await current.chooseReceiver(id); }
+  try {
+    const requested = await preferencesStore.load({ ...scope, receiver: id }) ?? defaultReceivePreferences;
+    if (connection !== current) return;
+    await current.chooseReceiver(id, undefined, requested);
+    if (connection === current && useRemote.getState().receivers?.current === id) {
+      useRemote.setState(({ receive }) => ({ receive: { ...receive, requested, pending: false, error: '' } }));
+    }
+  }
   finally { if (connection === current) useRemote.setState({ switchingReceiver: false }); }
 }
 
