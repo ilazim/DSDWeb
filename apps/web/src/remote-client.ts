@@ -290,11 +290,13 @@ export async function connectThrough(signaling: (identity: Identity) => Signalin
     const pending = await createClientOffer();
     offer = pending;
     const answer = await (await signaling(identity)).offer(pending.offer);
-    if (offer !== pending) { pending.cancel(); return; }
+    if (offer !== pending) { pending.cancel(); return false; }
     await establish(pending, answer, target, false);
+    return true;
   } catch (error) {
     await resetConnection();
     fail(error);
+    return false;
   }
 }
 

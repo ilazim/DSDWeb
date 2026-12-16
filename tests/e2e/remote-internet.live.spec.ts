@@ -54,7 +54,7 @@ test.describe('internet mode against the live project', () => {
       const link = await host.getByLabel('Invite link', { exact: true }).inputValue();
       const invite = new URL(link);
       expect(invite.origin).toBe(new URL(previewURL).origin);
-      expect(invite.hash).toMatch(/^#join=[A-Za-z0-9_-]{22,64}$/);
+      expect(invite.hash).toMatch(/^#join=[A-Za-z0-9_-]{22,64}\.B[A-Za-z0-9_-]{86}$/);
 
       // B opens the invite before signing in, then redeems it and connects over Realtime.
       const { page: client, context } = await openApp(browser, invite.href, true);
