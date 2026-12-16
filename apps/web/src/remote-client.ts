@@ -5,7 +5,10 @@ import {
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 import { startClientRecording, type ClientRecording } from './client-recording';
-import { evaluateAlerts, parseTalkgroups, type AlertRules } from './client-rules';
+import {
+  defaultRules, evaluateAlerts, evaluateEventAlerts, normalizeRules,
+  type Alert, type AlertRules,
+} from './client-rules';
 
 export type RemotePhase = 'idle' | 'offered' | 'connecting' | 'connected' | 'closed';
 
@@ -50,10 +53,9 @@ const eventLimit = 200;
 const rulesKey = 'dsdweb.remote.alerts';
 function emptyHistory(): RemoteView['history'] { return { items: [], loading: false, error: '', loaded: false }; }
 function loadRules(): AlertRules {
-  try {
-    const value = JSON.parse(localStorage.getItem(rulesKey) ?? 'null') as Partial<AlertRules> | null;
-    return { talkgroups: parseTalkgroups((value?.talkgroups ?? []).join(',')), emergency: value?.emergency !== false };
-  } catch { return { talkgroups: [], emergency: true }; }
+  // Rules saved by older builds have no radios or keywords; normalizeRules defaults those and keeps the rest.
+  try { return normalizeRules(JSON.parse(localStorage.getItem(rulesKey) ?? 'null')); }
+  catch { return defaultRules(); }
 }
 
 export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', offerCode: '', safetyNumber: '', live: { calls: [], events: [] },
@@ -79,6 +81,7 @@ let recording: ClientRecording | undefined;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
 let alertId = 0;
 const alerted = new Set<string>();
+const alertedEvents = new Set<string>();
 const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('dsdweb.remote.mode'); return v === 'low' || v === 'audio' ? v : 'full'; } catch { return 'full'; } };
 
 const fail = (error: unknown) => useRemote.setState({ phase: 'idle', error: error instanceof Error ? error.message : String(error) });
@@ -114,12 +117,14 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   useRemote.setState({ lock: undefined, health: undefined, receivers: undefined, lastDecodeAt: undefined,
     live: { calls: [], events: [] }, mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
   alerted.clear();
+  alertedEvents.clear();
   next.onHealth((health) => useRemote.setState({ health, lastDecodeAt: health.lastDecodeAgoMs === undefined ? undefined : Date.now() - health.lastDecodeAgoMs }));
   next.onReceivers((receivers) => {
     const previous = useRemote.getState();
     const last = previous.receivers?.current ?? previous.health?.receiver.id;
     if (last && last !== receivers.current) {
       alerted.clear();
+      alertedEvents.clear();
       audio?.clearPlaying();
       useRemote.setState({ receivers, live: { calls: [], events: [] }, history: emptyHistory(), playing: [], lock: undefined, health: undefined, lastDecodeAt: undefined });
     } else useRemote.setState({ receivers });
@@ -186,7 +191,8 @@ export function setMode(mode: BandwidthMode) {
   useRemote.setState((view) => ({ mode, live: { ...view.live, spectrum: mode === 'full' ? view.live.spectrum : undefined } }));
 }
 
-export function setRules(rules: AlertRules) {
+export function setRules(incoming: AlertRules) {
+  const rules = normalizeRules(incoming);
   try { localStorage.setItem(rulesKey, JSON.stringify(rules)); } catch { /* Storage may be disabled. */ }
   useRemote.setState({ rules });
 }
@@ -195,6 +201,15 @@ export function setRules(rules: AlertRules) {
 export async function enableNotifications() {
   if (typeof Notification === 'undefined') return 'unsupported';
   return Notification.permission === 'default' ? Notification.requestPermission() : Notification.permission;
+}
+
+function formatAlert(alert: Alert): string {
+  switch (alert.reason) {
+    case 'emergency': return `Emergency: ${alert.label}`;
+    case 'talkgroup': return `Talkgroup call: ${alert.label}`;
+    case 'radio': return `Radio ${alert.radioId ?? alert.label}${alert.keyword ? ` keyword "${alert.keyword}"` : ''}: ${alert.label}`;
+    case 'keyword': return `${alert.radioId ? `Radio ${alert.radioId} ` : ''}Keyword "${alert.keyword}": ${alert.label}`;
+  }
 }
 
 function raise(text: string) {
@@ -234,7 +249,7 @@ export async function stopRecording() {
   } catch (error) { useRemote.setState({ recording: { active: false, bytes: 0, saved: '', error: error instanceof Error ? error.message : String(error) } }); }
 }
 
-/** One page of past events. The host refuses a role without history.events, whatever the console shows. */
+/** One page of past events. The host refuses a role without history.events, whatever the console shows. History never raises alerts. */
 export async function loadHistory(more = false) {
   if (!connection) return;
   const { history } = useRemote.getState();
@@ -295,10 +310,14 @@ function receiveLive(topic: string, data: Record<string, any>) {
       case 'quality': return { live: { ...live, quality: data } };
       case 'call': {
         if (!Array.isArray(data.slots)) return {};
+        // Only frames the host filtered for this role arrive here, so a watched radio or keyword the role
+        // cannot see (an audio-only role gets no src_id) simply never matches. A seq of 0 is the snapshot
+        // replayed on connect or receiver switch: record those calls as seen, but do not alert for them.
+        const replay = data.seq === 0;
         queueMicrotask(() => {
           const { rules, names } = useRemote.getState();
-          for (const alert of evaluateAlerts(rules, data.slots, alerted, new Map(Object.entries(names).map(([id, text]) => [Number(id), text])))) {
-            raise(alert.reason === 'emergency' ? `Emergency: ${alert.label}` : `Talkgroup call: ${alert.label}`);
+          for (const alert of evaluateAlerts(rules, data.slots, alerted, new Map(Object.entries(names).map(([id, text]) => [Number(id), text])), { replay })) {
+            raise(formatAlert(alert));
           }
         });
         const slots = new Map<number, Record<string, any>>(live.calls.map((call) => [call.slot, { ...call, state: 3 }]));
@@ -307,6 +326,13 @@ function receiveLive(topic: string, data: Record<string, any>) {
       }
       case 'event': {
         if (!data.row) return {};
+        // Live events only: history pages take the loadHistory path and never reach evaluation, and a
+        // seq of 0 marks a replayed row, which is recorded for deduplication but must not alert.
+        const replay = data.seq === 0;
+        queueMicrotask(() => {
+          const { rules } = useRemote.getState();
+          for (const alert of evaluateEventAlerts(rules, [data.row], alertedEvents, { replay })) raise(formatAlert(alert));
+        });
         const key = (row: Record<string, any>) => `${row.ring}:${row.slot}:${row.push}`;
         const index = live.events.findIndex((row) => key(row) === key(data.row));
         const events = index === -1 ? [data.row, ...live.events].slice(0, eventLimit) : live.events.map((row, at) => at === index ? data.row : row);

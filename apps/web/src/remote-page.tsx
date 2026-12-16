@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { InternetConnect } from './internet-connect';
 import { QrCode } from './qr-code';
 import { internetAvailable } from './remote-internet';
-import { modeView, parseTalkgroups } from './client-rules';
+import { modeView, parseKeywords, parseRadioIds, parseTalkgroups } from './client-rules';
 import {
   checkInvite, chooseReceiver, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, requestLock, resumeAudio,
   sendCommand, setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote, type SavedReceiver,
@@ -176,11 +176,17 @@ function AudioSection() {
 function AlertSection() {
   const { rules, alerts } = useRemote();
   const [text, setText] = useState(() => rules.talkgroups.join(', '));
+  const [radioText, setRadioText] = useState(() => rules.radios.join(', '));
+  const [keywordText, setKeywordText] = useState(() => rules.keywords.join(', '));
   const [permission, setPermission] = useState<string>(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
   return <section aria-labelledby="remote-alerts-title">
     <Head title="Alerts" id="remote-alerts-title" />
     <Row label="Talkgroups"><input type="text" aria-label="Alert talkgroups" value={text} placeholder="100, 2001"
       onChange={(event) => { setText(event.target.value); setRules({ ...rules, talkgroups: parseTalkgroups(event.target.value) }); }} /></Row>
+    <Row label="Radio IDs"><input type="text" aria-label="Alert radio IDs" value={radioText} placeholder="1234, 5678"
+      onChange={(event) => { setRadioText(event.target.value); setRules({ ...rules, radios: parseRadioIds(event.target.value) }); }} /></Row>
+    <Row label="Keywords"><input type="text" aria-label="Alert keywords" value={keywordText} placeholder="mayday, alarm"
+      onChange={(event) => { setKeywordText(event.target.value); setRules({ ...rules, keywords: parseKeywords(event.target.value) }); }} /></Row>
     <Row label="Emergency"><span className="check"><input type="checkbox" aria-label="Alert on emergency" checked={rules.emergency}
       onChange={(event) => setRules({ ...rules, emergency: event.target.checked })} />{rules.emergency ? 'On' : 'Off'}</span></Row>
     {permission !== 'granted' && permission !== 'unsupported' && <div className="btns single">
