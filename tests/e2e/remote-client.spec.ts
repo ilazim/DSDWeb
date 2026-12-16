@@ -2,7 +2,7 @@
 import { expect, firefox, test, webkit, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { openShare } from './remote-helpers';
+import { openShare, pair } from './remote-helpers';
 
 const shots = process.env.DSDWEB_SHOT_DIR;
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
@@ -20,30 +20,6 @@ async function open(browser: Browser, url: string, width = 1280) {
   const page = await context.newPage();
   await page.goto(url);
   return { page, context };
-}
-
-async function pair(host: Page, client: Page, role: string, name: string, firstTime = true) {
-  if (firstTime) {
-    await openShare(host);
-    await host.getByLabel('Share this receiver').check();
-  }
-  await host.getByLabel('Invite role').selectOption({ label: role });
-  await host.getByLabel('Receiver name').fill('Roof receiver');
-  await host.getByRole('button', { name: 'Create invite' }).click();
-  const invite = await host.getByLabel('Invite text').inputValue();
-  await client.getByRole('tab', { name: 'Remote' }).click();
-  const offline = client.getByRole('button', { name: 'Pair without internet' });
-  if (await offline.isVisible()) await offline.click();
-  await client.getByLabel('Invite', { exact: true }).fill(invite);
-  await client.getByLabel('Device name', { exact: true }).fill(name);
-  await client.getByRole('button', { name: 'Create offer' }).click();
-  await host.getByLabel('Offer code').fill(await client.getByLabel('Offer code').inputValue());
-  await host.getByRole('button', { name: 'Review offer' }).click();
-  await host.getByRole('button', { name: 'Approve' }).click();
-  await client.getByLabel('Answer code').fill(await host.getByLabel('Answer code').inputValue());
-  await client.getByRole('button', { name: 'Connect', exact: true }).click();
-  await expect(client.getByLabel('Connection')).toBeVisible({ timeout: 30_000 });
-  await host.getByRole('button', { name: 'Done' }).click();
 }
 
 async function replay(host: Page) {
@@ -75,7 +51,7 @@ async function session(browser: Browser, role: string, clientBrowser: Browser = 
   try {
     const client = await open(clientBrowser, previewURL);
     clientContext = client.context;
-    await pair(host.page, client.page, role, 'Test client');
+    await pair(host.page, client.page, role, 'Test client', clientBrowser !== browser);
     return { host: host.page, client: client.page, close: () => Promise.all([host.context.close(), client.context.close()]) };
   } catch (error) {
     await Promise.all([host.context.close(), clientContext?.close()]);

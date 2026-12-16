@@ -20,7 +20,8 @@ export {
 } from './realtime-signaling';
 export type { SignalSender } from './signaling';
 export { InviteSignaling } from './invite-signaling';
-export { createInvite, decodeInvite, inviteRoleIds, type Invite } from './invite';
+export { createInvite, decodeInvite, invitePrefix, inviteRoleIds, lanPairingEndpoint, maxInviteText, type Invite } from './invite';
+export { lanClientSignaling, serveLanMailbox } from './lan-signaling';
 export * from './roles';
 export * from './lock';
 export * from './device-claim';
@@ -32,7 +33,7 @@ export {
   downsampleSpectrum, encodeSpectrum, decodeSpectrum, spectrumBins, constellationPoints, eyeSamples,
   downsampleConstellation, trimEye, encodeConstellation, decodeConstellation, encodeEye, decodeEye,
 } from './spectrum';
-export { HostService, type HostServiceOptions, type PairReview, type ConnectedClient, type ClientDetails, type ReceiverInfo, type ReceiverState, type DirectorySource } from './host-service';
+export { HostService, type HostServiceOptions, type ConnectedClient, type ClientDetails, type ReceiverInfo, type ReceiverState, type DirectorySource } from './host-service';
 export { encodePairOffer, decodePairOffer, type PairOffer } from './pairing';
 export { createClientOffer, acceptOffer, internetRtcConfig, type ClientOffer, type HostAnswer, type PeerOptions } from './peer';
 export * from './dashboard';

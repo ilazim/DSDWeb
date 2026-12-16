@@ -57,6 +57,11 @@ and successful result to `ApiCommands` in `packages/shared/src/engine-api.ts` us
 
 ## Build and test
 
+For remote pairing, the receiver owner issues one permission-bound invite. Opening its QR/link or
+pasting the key starts the connection on both LAN and internet. Keep SDP exchange and identity proof
+behind the signaling adapter; don't add manual code comparisons or approvals. LAN with no internet
+uses the local HTTPS bridge for signaling, and can load the built web app from the same bridge.
+
 Initialize `git submodule update --init --recursive` and run `corepack pnpm install --frozen-lockfile`.
 Use `corepack pnpm build:engine`, `corepack pnpm build`, `corepack pnpm typecheck`, `corepack pnpm test`
 and `corepack pnpm test:e2e`. `tools/verify-phase1.ps1` runs those five checks in that order and writes
