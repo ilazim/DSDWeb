@@ -23,6 +23,7 @@ export interface CallSlot {
   src_label?: string;
   /** Decoder-side lookup scope; never forwarded to remote clients. */
   radio_scope?: string;
+  call_epoch?: string;
   enc?: boolean;
   emergency?: boolean;
   receive_kind?: number;

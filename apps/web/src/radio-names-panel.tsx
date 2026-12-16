@@ -12,18 +12,20 @@ export function RadioNamesPanel({ receiver, store }: { receiver: string; store: 
   const [selected, setSelected] = useState('');
   const scopes = [...new Set([...calls, ...events].flatMap(({ radio_scope }) => radio_scope ? [radio_scope] : []))];
   for (const scope of lists?.keys() ?? []) if (!scopes.includes(scope)) scopes.push(scope);
-  const scope = scopes.includes(selected) ? selected : scopes[0];
+  // Pin the scope once the host interacts with the editor; new telemetry may reorder the options.
+  const scope = selected || scopes[0];
+  if (scope && !scopes.includes(scope)) scopes.push(scope);
   const saved = scope ? lists?.get(scope)?.csv : undefined;
 
   return <section aria-label="Radio names">
     <Head title="Radio names" />
     <p className="note">Names apply to this receiver and the selected system. Clients who can see a call or event can see its source name.</p>
-    {scope ? <>
+    {scope ? <div onFocusCapture={() => setSelected(scope)} onPointerDownCapture={() => setSelected(scope)}>
       <Row label="Radio name system"><select value={scope} onChange={(event) => setSelected(event.target.value)}>
         {scopes.map((value) => <option key={value}>{value}</option>)}
       </select></Row>
       <EditNames key={scope} receiver={receiver} scope={scope} saved={saved} />
-    </> : <p className="empty-row">Decode a radio ID on an identified system to add names for it.</p>}
+    </div> : <p className="empty-row">Decode a radio ID on an identified system to add names for it.</p>}
   </section>;
 }
 
