@@ -1,27 +1,29 @@
-# DSDWeb — production branch (`main`)
+# DSDWeb
 
-[![CI (main)](https://img.shields.io/github/actions/workflow/status/ilazim/DSDWeb/ci.yml?branch=main&label=CI%20(main))](https://github.com/ilazim/DSDWeb/actions/workflows/ci.yml?query=branch%3Amain) [![License: GPLv3+](https://img.shields.io/badge/License-GPLv3%2B-blue)](LICENSE) [![Production](https://img.shields.io/badge/Production-dsdweb.lazim99.workers.dev-brightgreen)](https://dsdweb.lazim99.workers.dev)
+[![Production: dsdweb.inteser.xyz](https://img.shields.io/badge/Production-dsdweb.inteser.xyz-brightgreen)](https://dsdweb.inteser.xyz/)
+[![Preview: dsdweb-preview.lazim99.workers.dev](https://img.shields.io/badge/Preview-dsdweb--preview.lazim99.workers.dev-blue)](https://dsdweb-preview.lazim99.workers.dev/)
+[![CI (main)](https://img.shields.io/github/actions/workflow/status/ilazim/DSDWeb/ci.yml?branch=main&label=CI%20(main))](https://github.com/ilazim/DSDWeb/actions/workflows/ci.yml?query=branch%3Amain)
+[![License: GPLv3+](https://img.shields.io/badge/License-GPLv3%2B-blue)](LICENSE)
 
-DSDWeb is a browser-based digital voice decoder. The [dsd-neo](https://github.com/arancormonk/dsd-neo)
-decoder runs in WebAssembly on your device. Listen with an RTL-SDR over WebUSB, a microphone or line-in
+Decode digital radio voice in your browser with [dsd-neo](https://github.com/arancormonk/dsd-neo),
+running in WebAssembly on your device. Use an RTL-SDR over WebUSB, a microphone or line-in
 (including virtual audio cables), a WAV or I/Q file, or a network stream through the local bridge.
-An account isn't needed. Decryption keys and recordings stay in this browser unless you export them.
+Decryption keys and recordings stay in this browser unless you export them.
 
 ## Try DSDWeb
 
-Open the [production site](https://dsdweb.lazim99.workers.dev) in desktop Chrome or Edge on Windows 10/11.
-For a first decode, pick **WAV file** or **I/Q replay** in **Monitor** and follow the
-[quick start](docs/guide/QUICK_START.md). See the [user guide](docs/guide/README.md) or the
-[Wiki](https://github.com/ilazim/DSDWeb/wiki) for help with live inputs, trunking and recordings.
+Open [DSDWeb](https://dsdweb.inteser.xyz/) in desktop Chrome or Edge on Windows 10/11. For a first
+decode, pick **WAV file** or **I/Q replay** in **Monitor** and follow the
+[quick start](docs/guide/QUICK_START.md). The [user guide](docs/guide/README.md) and
+[Wiki](https://github.com/ilazim/DSDWeb/wiki) cover live inputs, trunking and recordings.
 
-Receiver sharing is being developed on `remote-access`. See the
-[preview README](https://github.com/ilazim/DSDWeb/blob/remote-access/README.md) and the
-[preview site](https://dsdweb-preview.lazim99.workers.dev). **Status snapshot: 16 December 2026.**
+Production (`main`) runs without an account. Hosted sign-in, sync and receiver sharing are available on
+the separate [preview site](https://dsdweb-preview.lazim99.workers.dev/); see the
+[preview README](https://github.com/ilazim/DSDWeb/blob/remote-access/README.md) for pairing instructions.
 
 ## What works, by branch
 
-**✓** available on the site · **◐** partially available · **—** unavailable on the site.
-Test coverage and remaining validation are listed separately.
+**Status as of 16 December 2026.** **✓** available · **◐** partially available · **—** unavailable.
 
 | Feature | Production (`main`) | Preview (`remote-access`) | Notes |
 | --- | :-: | :-: | --- |
@@ -33,17 +35,20 @@ Test coverage and remaining validation are listed separately.
 | Single-voice in-band trunk following | ✓ | ✓ | Verified on live DMR; P25 in-span voice follow still needs on-air validation |
 | Heard tab ([#60](https://github.com/ilazim/DSDWeb/pull/60)) | ✓ | — | Shows systems, talkgroups and radio IDs heard |
 | Five new dark themes ([#64](https://github.com/ilazim/DSDWeb/pull/64)) | ✓ | — | Graphite is the default for System dark on production; preview has the earlier themes |
-| Hosted email sign-in and sync | — | ✓ | The code is on both branches. On preview, email delivery has limits; channel maps, talkgroup lists and theme preference can sync. |
-| Shared receiver with LAN pairing and no account | — | ✓ | **Share** and **Remote** tabs; Chrome/Edge replay tests passed. Two-machine live radio test pending. |
-| Internet sharing with per-member signaling | — | ◐ | Hosted preview Chrome fixture flow verified: a registered receiver and invite let a Listener join with no tuning or event-history access and receive a replayed system/call, and the owner then revoked the Listener and cut its connection. Internet invites now also carry the pinned host key ([#68](https://github.com/ilazim/DSDWeb/pull/68)). Real RF on two machines (LAN/public IP), real-phone/browser acceptance (a local Firefox Listener test is covered), multi-radio and the full permission matrix are still pending |
-| Remote roles, revocation, audit, control lock and persistent bans | — | ✓ | Host-enforced access; browser replay and hosted access-control checks passed, including revoking the hosted fixture Listener above. Bans persist on the host profile for LAN devices and internet accounts ([#78](https://github.com/ilazim/DSDWeb/pull/78)) |
+| Hosted email sign-in and sync | — | ✓ | Production sign-in is disabled. Preview sync covers channel maps, talkgroup lists and theme preference; email delivery has limits |
+| One-step LAN invites ([#89](https://github.com/ilazim/DSDWeb/pull/89)) | — | ✓ | The local HTTPS bridge handles pairing. Neither device needs an account or a manual exchange of connection details |
+| Internet sharing with per-member signaling | — | ◐ | Host signs in; recipient opens one link, scans a QR code or pastes a key while signed out. Invites pin the host key ([#68](https://github.com/ilazim/DSDWeb/pull/68)); direct WebRTC uses STUN. TURN relay is planned |
+| Remote roles, revocation, audit, control lock and persistent bans | — | ✓ | Host-enforced access; browser replay and hosted access-control checks passed. Bans persist on the host profile for LAN devices and internet accounts ([#78](https://github.com/ilazim/DSDWeb/pull/78)) |
 | Remote live data/audio, event history, client recording, alerts and bandwidth modes | — | ✓ | Tested with browser replays; availability depends on the role. Alerts include radio IDs and text keywords ([#71](https://github.com/ilazim/DSDWeb/pull/71)); bandwidth modes include Text only, with per-mode bitrate caps ([#72](https://github.com/ilazim/DSDWeb/pull/72)) |
+| Remote receiver controls and host-managed radio names | — | ✓ | Permission-gated tuning, trunking actions, list edits and session controls ([#77](https://github.com/ilazim/DSDWeb/pull/77)); host-assigned names in permitted calls and events ([#81](https://github.com/ilazim/DSDWeb/pull/81)) |
+| Remote-only view for phones and tablets ([#85](https://github.com/ilazim/DSDWeb/pull/85)) | — | ✓ | Covered in mobile-sized browser tests; physical-device acceptance is pending |
 | Remote waterfall, constellation and eye plots ([#74](https://github.com/ilazim/DSDWeb/pull/74)) | — | ✓ | Available to permitted clients on the preview site; local Monitor plots are separate |
 | Listener delay | — | ✓ | Configurable per role; exercised in browser tests |
 | Multiple shared receivers, host dashboard, receiver health and Wake Lock ([#65](https://github.com/ilazim/DSDWeb/pull/65)) | — | ✓ | Deployed to preview. Two replay sources tested; two-radio validation pending. |
+| RTL-SDR recovery after a USB fault ([#79](https://github.com/ilazim/DSDWeb/pull/79)) | — | ✓ | Retries on the same authorized dongle when it has an unambiguous serial number; physical unplug/replug validation pending |
 | Browsing, playing and downloading recordings from the host ([#76](https://github.com/ilazim/DSDWeb/pull/76)) | — | ✓ | Role-scoped on preview, including WAV download; permission-gated local client recording is also available there |
-| Simultaneous voice decoders in one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | — | — | In development; planned to ship together |
-| Configured STUN/TURN, Android clients, headless receiver host, offline installation | — | — | Later work; the existing input bridge is separate from the planned headless host |
+| Simultaneous voice decoders in one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | — | — | Combined work has browser replay and unit-test evidence; [#94](https://github.com/ilazim/DSDWeb/pull/94) is open against `multi-decoder` |
+| TURN relay, Android clients, headless receiver host, offline installation | — | — | Later work; the existing input bridge is separate from the planned headless host |
 
 ## Progress from the start
 
@@ -55,14 +60,20 @@ Test coverage and remaining validation are listed separately.
 | 7. Hardening | Fixture tests and short on-air P25 Phase 1 and DMR runs are done. [Ten-minute live runs](https://github.com/ilazim/DSDWeb/issues/37), P25 in-span voice follow, hours-long reliability checks, opt-in crash reporting and broader platform validation remain open. |
 | Original release plan | Production and preview deploy as static assets through CI. The [guide](docs/guide/README.md), [Wiki](https://github.com/ilazim/DSDWeb/wiki), license and notices are public. Offline installation and startup are still pending. |
 
-Next for remote access: finish the remaining web features and [preview acceptance](docs/remote-access.md#milestones)
-on a real LAN, then with a public-IP host. Complete simultaneous in-span voice decoding and the per-client
-talkgroup picker together before promoting remote access to production. TURN is planned for public remote access.
-The Android client is planned in Capacitor first, followed by a headless Linux host and a native Kotlin client.
+The production URL was verified with a P25 replay fixture in Chrome and Edge. The preview has hosted
+fixture coverage for joining as a Listener, receiving replayed calls and being disconnected on revocation;
+the LAN flow also has a same-machine HTTPS bridge smoke test. Remaining
+[preview acceptance](docs/remote-access.md#milestones) includes two-device offline LAN, physical RF,
+a public-IP host, real phones, multiple radios and the full permission matrix. The Android client is
+planned in Capacitor first, followed by a headless Linux host and a native Kotlin client.
 
 ## Screenshots
 
+The production **Monitor** view in Graphite after replaying a P25 Phase 1 I/Q fixture from dsd-neo:
+
 ![Production Monitor in Graphite after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-graphite.jpg)
+
+The same fixture in the other new dark themes:
 
 | Steel | Phosphor |
 | --- | --- |
@@ -76,9 +87,9 @@ The Android client is planned in Capacitor first, followed by a headless Linux h
 | --- | --- | --- |
 | ![Light theme](docs/screenshots/monitor-light.png) | ![Amber theme](docs/screenshots/monitor-amber.png) | ![Red theme](docs/screenshots/monitor-red.png) |
 
-The new dark-theme screenshots were captured from production with the same P25 Phase 1 I/Q replay from the dsd-neo fixtures. Pick a color theme in the top bar,
-or choose System to follow the operating system's light or dark setting. Dark themes include Graphite (the default
-for System dark), Steel, Phosphor, Warm night, High contrast, Dark (classic), OLED dark and OLED red.
+Use the theme picker in the top bar or choose **System** to follow your operating system. **Graphite**
+is the default for System dark. See also [Dark (classic)](docs/screenshots/monitor-dark.png),
+OLED dark and OLED red.
 
 ## Build and test
 
