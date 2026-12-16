@@ -11,7 +11,10 @@ recordings stay on the device.
 
 This README is for the **`remote-access` preview branch**. Production follows `main` — see the
 [production README](https://github.com/ilazim/DSDWeb/blob/main/README.md). Snapshot:
-**16 December 2026**, including the [#65](https://github.com/ilazim/DSDWeb/pull/65) preview deployment.
+**16 December 2026**, including the [#65](https://github.com/ilazim/DSDWeb/pull/65) deployment and the
+hosted preview additions below ([#68](https://github.com/ilazim/DSDWeb/pull/68),
+[#71](https://github.com/ilazim/DSDWeb/pull/71), [#72](https://github.com/ilazim/DSDWeb/pull/72),
+[#76](https://github.com/ilazim/DSDWeb/pull/76), [#78](https://github.com/ilazim/DSDWeb/pull/78)).
 
 ## Try the preview
 
@@ -27,8 +30,9 @@ Firefox and Safari validation is still pending.
   signaling and authorization. The [account setup notes](supabase/README.md#sign-in-email-limits)
   explain the current email-delivery limits.
 - **Both** use WebRTC directly between host and client, with a pinned host public key and
-  host-enforced roles, revocation and control locks. The LAN invite carries the host key;
-  internet pairing gets it from the server directory. Radio decryption keys are never sent
+  host-enforced roles, revocation and control locks. Both LAN and internet invites now carry
+  the host key ([#68](https://github.com/ilazim/DSDWeb/pull/68)), so first-time pairing can verify
+  it independently of the server directory. Radio decryption keys are never sent
   to clients. The plan's STUN-assisted routing and TURN fallback are not configured in this
   prototype. Live qualification starts on a LAN, then uses a host with a public IP address.
 
@@ -63,9 +67,10 @@ Test coverage and remaining validation are listed separately.
 | Single-receiver WebRTC Share/Remote, host-pinned identity | — | ✓ | Hosted preview Chrome fixture flow verified (see Verification status); real-RF qualification still pending |
 | LAN pairing without an account | — | ✓ | Copy-paste or QR; verified with browser replay tests |
 | Internet sharing with per-member signaling | — | ◐ | Hosted preview Chrome fixture flow verified (see Verification status); real-network tests on two machines (LAN/public IP) still pending |
-| Invites, roles, revocation, audit and control lock | — | ✓ | Host-enforced; tested with paired browsers and live access-control checks, including revoking the hosted fixture Listener |
-| Client live data/audio, event history, local recording, alerts and bandwidth modes | — | ✓ | Tested with browser replays. Alerts cover talkgroups and emergencies; bandwidth modes are Full, Low and Audio only. |
-| Browsing and downloading recordings from the host | — | — | Separate from recording received audio locally on a permitted client |
+| Invites, roles, revocation, audit, control lock and persistent bans | — | ✓ | Host-enforced; tested with paired browsers and live access-control checks, including revoking the hosted fixture Listener. Bans persist on the host profile for LAN devices and internet accounts ([#78](https://github.com/ilazim/DSDWeb/pull/78)) |
+| Client live data/audio, event history, local recording, alerts and bandwidth modes | — | ✓ | Tested with browser replays. Alerts cover talkgroups, emergencies, radio IDs and text keywords ([#71](https://github.com/ilazim/DSDWeb/pull/71)); bandwidth modes are Full, Low, Audio only and Text only, with per-mode bitrate caps ([#72](https://github.com/ilazim/DSDWeb/pull/72)) |
+| Remote waterfall, constellation and eye plots ([#74](https://github.com/ilazim/DSDWeb/pull/74)) | — | ◐ | Merged on `remote-access`; the combined hosted deployment is still in progress, so these plots are not yet claimed on the preview site. Local Monitor plots are separate |
+| Browsing, playing and downloading recordings from the host ([#76](https://github.com/ilazim/DSDWeb/pull/76)) | — | ✓ | Permitted clients can browse, play and download host recordings (role-scoped, including WAV download); separate from recording received audio locally on a permitted client |
 | Listener delay | — | ✓ | Configurable per role; exercised in the #65 browser tests |
 | Multiple receivers, host dashboard, receiver health and Wake Lock ([#65](https://github.com/ilazim/DSDWeb/pull/65)) | — | ✓ | Deployed to preview. Two replay sources tested; two-radio validation pending. |
 | Simultaneous voice decoders within one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) | — | — | In development; separate from sharing multiple sources in #65 |
@@ -76,11 +81,19 @@ Test coverage and remaining validation are listed separately.
 
 ## Verification status
 
-- **Verified at this snapshot:** Chrome/Edge automated replays; live Supabase access-control checks; and a
+- **Verified at this snapshot:** Chrome/Edge automated replays; live Supabase access-control checks; a
   hosted preview Chrome fixture flow that verified invite-based joining, Listener permissions (no tuning
-  or event-history access), receiving replayed system/call data, and owner revocation cutting off the client.
-- **Pending:** real-RF two-machine tests on a LAN, then direct internet from a public-IP host;
-  Firefox/Safari validation; multi-radio validation; and the full permission matrix. The
+  or event-history access), receiving replayed system/call data, and owner revocation cutting off the client;
+  and checks of the hosted preview bundle for the additions above — internet-invite host-key pinning
+  ([#68](https://github.com/ilazim/DSDWeb/pull/68)), radio-ID/keyword alerts
+  ([#71](https://github.com/ilazim/DSDWeb/pull/71)), Text only with per-mode bitrate caps
+  ([#72](https://github.com/ilazim/DSDWeb/pull/72)), role-scoped host-recording browse/play/WAV download
+  ([#76](https://github.com/ilazim/DSDWeb/pull/76)), and persistent bans on the host profile
+  ([#78](https://github.com/ilazim/DSDWeb/pull/78)).
+- **Pending:** hosted deployment verification for the merged remote plots
+  ([#74](https://github.com/ilazim/DSDWeb/pull/74)); real-RF two-machine tests on a LAN, then direct
+  internet from a public-IP host; Firefox/Safari validation; multi-radio validation; and the full
+  permission matrix. The
   [channelizer](https://github.com/ilazim/DSDWeb/pull/66)
   has landed on `multi-decoder`; app integration is still pending.
 - **Foundation:** The core from phases 0–6 is implemented; account availability depends on the
@@ -93,18 +106,21 @@ Test coverage and remaining validation are listed separately.
 
 ### Web features still to complete
 
-- Let permitted clients browse, play and download recordings stored on the host.
 - Expose the remaining remote controls for gain and PPM, trunking actions, list editing and
-  starting or stopping the decoder or changing its mode. The browser client currently offers
-  frequency tuning, trunking on/off and role-gated receiver switching.
-- Add radio-ID and text-keyword alerts, the planned text-only bandwidth mode and per-mode audio
-  bitrate, and remote plots beyond spectrum.
-- Finish sharing host-managed radio names alongside talkgroup names, and add a persistent ban
-  alongside disconnect and membership revocation.
-- Restart the decoder after a USB fault that ends a session. Browser hosts still need an open
-  tab; Wake Lock helps keep a visible host awake on supported browsers.
-- Carry the host key in the internet invite so first-time pairing can verify it independently
-  of the server directory, as LAN pairing does today.
+  starting or stopping the decoder or changing its mode ([#77](https://github.com/ilazim/DSDWeb/pull/77),
+  still an open pull request). The browser client currently offers frequency tuning, trunking on/off
+  and role-gated receiver switching.
+- Verify the merged remote waterfall, constellation and eye plots
+  ([#74](https://github.com/ilazim/DSDWeb/pull/74)) on the hosted preview once its combined deployment
+  completes.
+- Finish sharing host-managed radio names alongside talkgroup names
+  ([#81](https://github.com/ilazim/DSDWeb/pull/81), still an open pull request).
+- Verify current-membership enforcement at sign-in on the hosted preview
+  ([#80](https://github.com/ilazim/DSDWeb/pull/80), merged on `remote-access`; hosted deployment
+  verification still pending).
+- Restart the decoder after a USB fault that ends a session
+  ([#79](https://github.com/ilazim/DSDWeb/pull/79), still an open pull request). Browser hosts still
+  need an open tab; Wake Lock helps keep a visible host awake on supported browsers.
 
 ## Build and test
 
