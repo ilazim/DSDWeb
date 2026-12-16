@@ -83,9 +83,14 @@ it('taps unchanged USB bytes with applied rate and physical centre, independentl
     await until(() => blocks.length >= 2 || read());
     expect(blocks[1]).toMatchObject({ epoch: blocks[0].epoch, gap: true });
     expect(blocks[1].samplePos).toBeGreaterThan(512);
+    const droppedBeforeRetune = reader.droppedSamples;
     await h.settle(1, 390_800_000);
     await until(() => { read(); return blocks.at(-1)?.centerHz === 390_800_000; });
-    expect(blocks.at(-1)).toMatchObject({ gap: true, epoch: blocks[0].epoch + 1, samplePos: 0 });
+    const retuned = blocks.at(-1)!;
+    expect(retuned).toMatchObject({ gap: true, epoch: blocks[0].epoch + 1 });
+    // The old epoch can still occupy the slot when new bytes arrive. Only tap drops can
+    // advance the first surviving block beyond zero in the new epoch.
+    expect(retuned.samplePos).toBeLessThanOrEqual(reader.droppedSamples - droppedBeforeRetune);
   } finally {
     await h.stop();
   }
