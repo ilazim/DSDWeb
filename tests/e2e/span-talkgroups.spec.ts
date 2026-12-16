@@ -2,9 +2,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { resolve } from 'node:path';
 import { mockRadioWorker } from './fake-radio';
-import { openApp, pair } from './remote-helpers';
+import { openApp, pair, remoteControls } from './remote-helpers';
 
 async function select(page: Page, id: number) {
+  await remoteControls(page).click();
   const panel = page.getByRole('region', { name: 'Talkgroups' });
   await panel.getByLabel('Receive talkgroups').selectOption('only');
   const group = panel.getByLabel('Talkgroup ID', { exact: true });
@@ -40,7 +41,10 @@ async function observe(page: Page) {
 test('two clients hear separate overlapping talkgroups from the same span receiver', async ({ browser }, info) => {
   test.setTimeout(120_000);
   const url = String(info.config.metadata.previewURL);
-  const [host, a, b] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`, true), openApp(browser, `${url}/?remote=1`, true)]);
+  const [host, a, b, all] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`, true),
+    openApp(browser, `${url}/?remote=1`, true), openApp(browser, `${url}/?remote=1`, false, undefined, {
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    })]);
   const page = host.page;
   try {
     await Promise.all([a.page, b.page].map(client => client.evaluate(() => {
@@ -71,6 +75,7 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
     await page.reload();
     await pair(page, a.page, 'Listener', 'First span listener');
     await pair(page, b.page, 'Listener', 'Second span listener');
+    await pair(page, all.page, 'Listener', 'Unfiltered span listener');
     await Promise.all([select(a.page, 101), select(b.page, 102)]);
     const [first, second] = await Promise.all([observe(a.page), observe(b.page)]);
     await page.getByRole('tab', { name: 'Channel maps' }).click();
@@ -93,15 +98,17 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
       return observed;
     });
     await page.getByRole('button', { name: 'Connect' }).click();
-    await Promise.all(([[a.page, 101], [b.page, 102]] as const).map(async ([client, tg]) => {
-      const table = client.getByRole('table', { name: 'Calls', exact: true });
+    const cards = (client: Page) => client.getByRole('region', { name: 'Current calls' }).getByRole('article');
+    const filtered = ([[a.page, 101, 1002], [b.page, 102, 1003]] as const).map(async ([client, tg, source]) => {
       // The voice workers start on the first grants; a busy runner can take longer than the default assertion timeout.
-      await expect(table.getByText(`TG ${tg}`, { exact: true })).toBeVisible({ timeout: 15_000 });
-      await expect(table.locator('tbody tr')).toHaveCount(1);
+      await expect(cards(client).locator('dd strong')).toHaveText([String(tg), String(source)], { timeout: 15_000 });
       expect(await getCalls(client)).toEqual({ ok: true, result: { what: 'call', data: {
         type: 'call', seq: 0, slots: [expect.objectContaining({ tg_id: tg, kind: 2, enc: false, callId: expect.any(String) })],
       } } });
-    }));
+    });
+    const allIds = cards(all.page).locator('dl > div:first-child strong');
+    await Promise.all([...filtered, expect.poll(() => allIds.allTextContents(), { timeout: 15_000 })
+      .toEqual(expect.arrayContaining(['101', '102']))]);
     await Promise.all([first, second].map((handle, index) => expect.poll(() => handle.evaluate(({ samples }, tg) =>
       samples.some(sample => sample.labels === `TG ${tg}` && sample.rms > 0.005), 101 + index)).toBe(true)));
     await expect.poll(() => overlap.evaluate(({ bothActive }) => bothActive)).toBe(true);
@@ -126,10 +133,10 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
     });
     expect(ids[0]).not.toBe(ids[1]);
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
-    await Promise.all([a.page, b.page].map(client => expect(client.getByRole('table', { name: 'Calls', exact: true })).toHaveCount(0)));
+    await Promise.all([a.page, b.page, all.page].map(client => expect(cards(client)).toHaveCount(0)));
   } catch (error) {
-    const state = await Promise.allSettled([page, a.page, b.page].map(browserPage => browserPage.locator('body').innerText({ timeout: 1_000 })));
+    const state = await Promise.allSettled([page, a.page, b.page, all.page].map(browserPage => browserPage.locator('body').innerText({ timeout: 1_000 })));
     await info.attach('Receiver and listener state at failure', { body: JSON.stringify(state), contentType: 'application/json' });
     throw error;
-  } finally { await Promise.all([host.context.close(), a.context.close(), b.context.close()]); }
+  } finally { await Promise.all([host.context.close(), a.context.close(), b.context.close(), all.context.close()]); }
 });
