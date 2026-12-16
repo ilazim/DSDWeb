@@ -123,11 +123,12 @@ test('a revoked internet member is cut off by the next recheck, and so is a gues
   // The owner revokes Ann in the account; the host notices on the directory change.
   list = [];
   service.directoryChanged();
-  await tick(30);
-  expect(one.closed).toHaveBeenCalled();
-  expect(service.clients()).toEqual([]);
-  const types = (await service.audit.recent()).map((row) => `${row.type}:${row.reason ?? ''}`);
-  expect(types).toEqual(expect.arrayContaining(['guest_expired:expired', 'revoked:revoked']));
+  await vi.waitFor(async () => {
+    expect(one.closed).toHaveBeenCalled();
+    expect(service.clients()).toEqual([]);
+    const types = (await service.audit.recent()).map((row) => `${row.type}:${row.reason ?? ''}`);
+    expect(types).toEqual(expect.arrayContaining(['guest_expired:expired', 'revoked:revoked']));
+  }, { timeout: 5000, interval: 10 });
 });
 
 test('a role edited in the account applies to the open connection at the next recheck; an unreachable directory closes it only after repeated failures', async () => {
@@ -268,9 +269,10 @@ test('an invite device is answered only for its own grant, is cut off when the g
   expect(joined.closed).not.toHaveBeenCalled();
   list = [];
   service.directoryChanged();
-  await tick(30);
-  expect(joined.closed).toHaveBeenCalled();
-  expect(await service.members.get(device.publicKey)).toBeUndefined();
+  await vi.waitFor(async () => {
+    expect(joined.closed).toHaveBeenCalled();
+    expect(await service.members.get(device.publicKey)).toBeUndefined();
+  }, { timeout: 5000, interval: 10 });
 
   list = [entry];
   await service.members.put({ clientKey: device.publicKey, name: 'Phone', role: 'listener', source: 'internet', userId: entry.userId });

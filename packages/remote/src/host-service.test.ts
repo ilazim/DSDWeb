@@ -45,9 +45,10 @@ test('a member connects, gets filtered frames and runs only permitted commands',
   await expect(connection.request('rtl_set_freq', { value: 1, extra: 1 })).rejects.toMatchObject({ code: 'invalid_params' });
   expect(command).toHaveBeenCalledTimes(1);
   expect(service.clients()).toMatchObject([{ clientKey: clientId.publicKey, name: 'Phone', role: { name: 'Operator' } }]);
-  await tick();
-  const types = (await service.audit.recent()).map((row) => `${row.type}:${row.command ?? ''}`);
-  expect(types).toEqual(expect.arrayContaining(['connected:', 'request:trunk_set', 'denied:quit', 'denied:list_commands', 'denied:rtl_set_freq']));
+  await vi.waitFor(async () => {
+    const types = (await service.audit.recent()).map((row) => `${row.type}:${row.command ?? ''}`);
+    expect(types).toEqual(expect.arrayContaining(['connected:', 'request:trunk_set', 'denied:quit', 'denied:list_commands', 'denied:rtl_set_freq']));
+  }, { timeout: 5000, interval: 10 });
 });
 
 test('a Listener cannot tune and the denial is audited without reaching the decoder', async () => {
@@ -55,8 +56,9 @@ test('a Listener cannot tune and the denial is audited without reaching the deco
   await connection.connect();
   await expect(connection.request('rtl_set_freq', { value: 400_000_000 })).rejects.toMatchObject({ code: 'denied' });
   expect(command).not.toHaveBeenCalled();
-  await tick();
-  expect((await service.audit.recent()).find((row) => row.type === 'denied')).toMatchObject({ command: 'rtl_set_freq', name: 'Phone' });
+  await vi.waitFor(async () => {
+    expect((await service.audit.recent()).find((row) => row.type === 'denied')).toMatchObject({ command: 'rtl_set_freq', name: 'Phone' });
+  }, { timeout: 5000, interval: 10 });
 });
 
 test('a device that is not a member is refused and logged', async () => {

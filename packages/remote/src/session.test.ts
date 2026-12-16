@@ -101,7 +101,7 @@ describe('handshake', () => {
     members.set(first.clientId.publicKey, builtinRoles.owner);
     const hello = { ...envelope('hello'), clientKey: first.clientId.publicKey, nonce: 'n'.repeat(22) };
     clientLink.reliable.send(JSON.stringify(hello));
-    await tick(); await tick();
+    await vi.waitFor(() => expect(hostLink.reliable.sent.some((text) => JSON.parse(text).type === 'host_hello')).toBe(true), { timeout: 5000, interval: 10 });
     clientLink.reliable.send(authFrames[0]!);
     // Signing and verifying take real time on a loaded runner; wait for the outcome instead of a fixed number of ticks.
     await vi.waitFor(() => expect(audit).toContainEqual(expect.objectContaining({ type: 'rejected', reason: 'bad signature' })), { timeout: 5000, interval: 10 });
@@ -113,10 +113,10 @@ describe('handshake', () => {
     const { clientLink, hostLink, otherId, clientId, audit, members } = await setup();
     // Claims clientId's key but signs with another key.
     clientLink.reliable.send(JSON.stringify({ ...envelope('hello'), clientKey: clientId.publicKey, nonce: 'n'.repeat(22) }));
-    await tick(); await tick();
+    await vi.waitFor(() => expect(hostLink.reliable.sent.some((text) => JSON.parse(text).type === 'host_hello')).toBe(true), { timeout: 5000, interval: 10 });
     clientLink.reliable.send(JSON.stringify({ ...envelope('auth'), receivePreferences: defaultReceivePreferences, signature: await otherId.sign(new Uint8Array([1])) }));
-    await tick(); await tick();
-    expect(audit).toContainEqual(expect.objectContaining({ type: 'rejected', reason: 'bad signature' }));
+    // Signing and verifying take real time on a loaded runner; wait for the outcome instead of a fixed number of ticks.
+    await vi.waitFor(() => expect(audit).toContainEqual(expect.objectContaining({ type: 'rejected', reason: 'bad signature' })), { timeout: 5000, interval: 10 });
     expect(hostLink.reliable.open).toBe(false);
     void members;
   });
@@ -132,9 +132,8 @@ describe('handshake', () => {
     expect(host.publish('call', call)).toBe(false);
     expect(hostLink.reliable.sent).toHaveLength(0);
     clientLink.reliable.send(JSON.stringify({ ...envelope('request'), id: 'r1', command: 'get', params: { what: 'call' } }));
-    await tick(); await tick();
+    await vi.waitFor(() => expect(hostLink.reliable.open).toBe(false), { timeout: 5000, interval: 10 });
     expect(hostLink.reliable.sent.filter((text) => JSON.parse(text).type !== 'error')).toHaveLength(0);
-    expect(hostLink.reliable.open).toBe(false);
   });
 
   test('closes a connection that never completes the handshake', async () => {
