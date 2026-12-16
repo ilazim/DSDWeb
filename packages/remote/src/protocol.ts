@@ -79,6 +79,7 @@ export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const
 export const inputKinds = ['none', 'wav', 'iq', 'rtl-sdr', 'bridge', 'microphone'] as const;
 export type InputKind = (typeof inputKinds)[number];
 const receiverId = z.string().regex(receiverIdPattern);
+const selection = z.number().int().nonnegative();
 const receiverEntry = z.strictObject({ id: receiverId, name: text(64), input: z.enum(inputKinds), up: z.boolean() });
 export type ReceiverEntry = z.infer<typeof receiverEntry>;
 export const maxReceivers = 16;
@@ -111,6 +112,7 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   message('spectrum', {
     kind: z.enum(spectrumKinds), seq: z.number().int().min(0),
     receiver: receiverId.optional(),
+    selection: selection.optional(),
     centerHz: z.number().optional(), spanHz: z.number().optional(), bins: base64url(1, 8192),
   }),
   z.discriminatedUnion('ok', [
@@ -138,8 +140,8 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     /** The host tab is hidden and its timers are being throttled, so audio and data may stall. */
     throttled: z.boolean().optional(),
   }),
-  /** The receivers this client may choose (only sent when there is a choice) and the one that serves it now. */
-  message('receivers', { current: receiverId, list: z.array(receiverEntry).max(maxReceivers) }),
+  /** The current receiver and selection, ordered ahead of the new receiver's data on the reliable channel. */
+  message('receivers', { current: receiverId, selection: selection.optional(), list: z.array(receiverEntry).max(maxReceivers) }),
 ]);
 export type HostMessage = z.infer<typeof hostMessageSchema>;
 

@@ -138,7 +138,7 @@ Gating (`audio/gate.ts`, applied in `ClientMix`, which only the host runs; the c
 - `audio.talkgroups`: only listed talkgroups (no list means none), judged by the call the decoder reports per slot when the block arrives;
 - encrypted calls need `audio.decrypted`; `mutedTalkgroups` of the role are silent;
 - audio with no known call is not passed; one disallowed slot silences the whole block, since stereo output can repeat one slot on both channels;
-- the role's `delaySeconds` (0 to 120) is a bounded delay line: queued audio never exceeds the delay plus 2 s, at most 20 000 frames; the gate is checked again when a frame leaves, so a role change applies to queued audio.
+- the role's `delaySeconds` (0 to 120) uses a bounded delay line. Role edits immediately discard newly forbidden frames from both the delay line and the ready queue. Pending frames that are still allowed cannot play before their arrival time plus the new delay.
 
 The `audible` message tells the client which calls are in the audio it hears now. The host sends it when the matching audio leaves
 (after the delay), and `HostConnection.publishAudible` refuses calls the role may not hear.
@@ -151,8 +151,13 @@ decoder state, audio ring fill and dropped frames. The host requests a screen Wa
 the tab becomes visible. Health goes to clients on connect, on receiver changes and periodically while sharing.
 
 The main receiver is configured in Monitor. In Share, **Add receiver** opens the same source controls for another
-independent decoder session (including a second USB device, bridge or I/Q replay). The receiver ID is shown there for custom
-role allowlists. Telemetry, spectrum, history, PCM gating/delay and control locks all follow the selected receiver.
+independent decoder session (including a second USB device, bridge or I/Q replay). Each added receiver has an ID that
+stays with it while it exists; deleting it and adding another gives the replacement a new ID, even if the label matches.
+The role editor lists current receivers by label and ID, and marks old grants as unavailable. Switching between Share and
+Monitor leaves those receivers running. Telemetry, spectrum, history, PCM gating/delay and control locks all follow the
+selected receiver. After the host announces receiver choices, the client accepts unordered spectrum frames only when
+their receiver ID and selection number match the latest reliable announcement. A connection that only serves the main
+receiver can still use the original spectrum envelope.
 
 ## Host service and pairing (LAN mode)
 

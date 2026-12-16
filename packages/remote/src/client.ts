@@ -2,6 +2,7 @@
 import type { Link } from './channel';
 import { randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
+import { defaultReceiverId } from './permissions';
 import {
   decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type RoleSummary, type Topic,
 } from './protocol';
@@ -57,6 +58,7 @@ export class ClientConnection {
   #open = true;
   #next = 0;
   #role?: RoleSummary;
+  #receiverContext?: Receivers;
 
   constructor(options: ClientOptions) {
     this.#options = options;
@@ -76,7 +78,7 @@ export class ClientConnection {
   }
   /** The state of the receiver that serves this client: up or down, last decode, input kind. */
   onHealth(listener: (health: Health) => void) { this.#health.push(listener); }
-  /** The receivers this client may choose, with the current one. Only arrives when there is a choice. */
+  /** The receivers this client may choose, with the current one and its selection context. */
   onReceivers(listener: (receivers: Receivers) => void) { this.#receivers.push(listener); }
 
   /** Asks to be served by another receiver. Rejects with `denied` when the role does not allow it. */
@@ -208,7 +210,7 @@ export class ClientConnection {
     if (!decoded.ok) return channel === 'reliable' ? this.#end(`protocol error: ${decoded.error.message}`) : undefined;
     const message = decoded.message;
     if (channel === 'spectrum') {
-      if (message.type === 'spectrum' && this.#role) this.#spectrum.forEach((listener) => listener(message));
+      if (message.type === 'spectrum' && this.#open && this.#role && this.#matchesSelection(message)) this.#spectrum.forEach((listener) => listener(message));
       return;
     }
     if (this.#handshake) return this.#handshake.resolve(message);
@@ -221,7 +223,12 @@ export class ClientConnection {
         this.#health.forEach((listener) => listener(health));
         return;
       }
-      case 'receivers': this.#receivers.forEach((listener) => listener({ current: message.current, list: message.list })); return;
+      case 'receivers': {
+        const { v: _v, type: _type, ...receivers } = message;
+        this.#receiverContext = receivers;
+        this.#receivers.forEach((listener) => listener(receivers));
+        return;
+      }
       case 'names': this.#names.forEach((listener) => listener(message.talkgroups)); return;
       case 'lock_state': this.#lockListeners.forEach((listener) => listener(message.state)); return;
       case 'rtc':
@@ -235,6 +242,13 @@ export class ClientConnection {
         return;
       default: return;
     }
+  }
+
+  #matchesSelection(frame: Spectrum): boolean {
+    const context = this.#receiverContext;
+    // Untagged (or previously main-tagged) frames are only safe until a host announces receiver choices.
+    if (!context) return frame.selection === undefined && (frame.receiver === undefined || frame.receiver === defaultReceiverId);
+    return context.selection !== undefined && frame.selection === context.selection && frame.receiver === context.current;
   }
 
   #settle(id: string, message: HostMessage) {

@@ -3,10 +3,11 @@ import 'fake-indexeddb/auto';
 import { expect, test } from 'vitest';
 import { ClientConnection, type Health } from './client';
 import { openHostDb } from './host-db';
+import { HostConnection } from './host';
 import { HostService } from './host-service';
 import { generateIdentity } from './identity';
 import { builtinRoles, mayChooseReceiver } from './permissions';
-import { decodeHostMessage, encodeMessage, envelope } from './protocol';
+import { decodeHostMessage, encodeMessage, envelope, type ReceiverEntry } from './protocol';
 import { linkPair } from './testing';
 
 test('a health frame carries only receiver identity, input, uptime and decode age', () => {
@@ -23,6 +24,59 @@ test('only control.session can choose another receiver, and an allowlist can nar
   expect(mayChooseReceiver(builtinRoles.operator, 'spare', 'main')).toBe(false);
   expect(mayChooseReceiver(builtinRoles.owner, 'spare', 'main')).toBe(true);
   expect(mayChooseReceiver({ ...builtinRoles.owner, receivers: [] }, 'spare', 'main')).toBe(false);
+});
+
+test('spectrum is accepted only for the announced selection, including after switching away and back', async () => {
+  const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const { host, client } = linkPair();
+  const main: ReceiverEntry = { id: 'main', name: 'Main', input: 'iq', up: true };
+  const spare = { ...main, id: 'spare', name: 'Spare' };
+  let receivers = [main];
+  const session = new HostConnection({ link: host, identity, authorize: () => builtinRoles.owner, execute: async () => ({}),
+    receivers: { defaultId: main.id, list: () => receivers } });
+  const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+  const received: number[] = [];
+  connection.onSpectrum(({ seq }) => received.push(seq));
+  const publish = (seq: number) => expect(session.publishSpectrum({ kind: 'spectrum', seq, bins: 'AAAA' })).toBe(true);
+  try {
+    await connection.connect();
+    publish(0);
+    await Promise.resolve();
+    expect(received).toEqual([0]); // The original single-receiver envelope still works.
+    const legacy = host.spectrum.sent.at(-1)!;
+    expect(JSON.parse(legacy)).not.toHaveProperty('selection');
+
+    receivers = [main, spare];
+    session.recheckReceiver();
+    publish(1);
+    await Promise.resolve();
+    const firstMain = host.spectrum.sent.at(-1)!;
+    await connection.chooseReceiver('spare');
+    publish(2);
+    await Promise.resolve();
+    const firstSpare = host.spectrum.sent.at(-1)!;
+    client.spectrum.deliver(firstMain);
+    await connection.chooseReceiver('main');
+    client.spectrum.deliver(legacy);
+    client.spectrum.deliver(firstMain);
+    client.spectrum.deliver(firstSpare);
+    publish(3);
+    await Promise.resolve();
+    expect(received).toEqual([0, 1, 2, 3]);
+
+    await connection.chooseReceiver('spare');
+    publish(4);
+    await Promise.resolve();
+    const oldSpare = host.spectrum.sent.at(-1)!;
+    receivers = [main];
+    session.recheckReceiver();
+    await Promise.resolve();
+    client.spectrum.deliver(oldSpare);
+    client.spectrum.deliver(firstMain);
+    publish(5);
+    await Promise.resolve();
+    expect(received).toEqual([0, 1, 2, 3, 4, 5]);
+  } finally { session.close(); }
 });
 
 test('health and telemetry follow the selected receiver, locks are independent, and revoking selection moves the client back', async () => {

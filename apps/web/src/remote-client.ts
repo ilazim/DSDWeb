@@ -127,8 +127,6 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   next.onLive(({ topic, data }) => receiveLive(topic, data));
   next.onLock((state) => useRemote.setState({ lock: state }));
   next.onSpectrum((frame) => {
-    const { receivers, health } = useRemote.getState();
-    if (frame.receiver && (receivers?.current ?? health?.receiver.id) !== frame.receiver) return;
     counts.spectrum++;
     if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
   });

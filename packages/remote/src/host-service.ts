@@ -595,7 +595,7 @@ export class HostService {
     if (!wanted.length || now - (this.#lastSpectrum.get(receiver) ?? -Infinity) < (this.#options.spectrumIntervalMs ?? 100) || values.length < 2) return false;
     this.#lastSpectrum.set(receiver, now);
     const bins = encodeSpectrum(downsampleSpectrum(values, spectrumBins));
-    const frame = { kind: 'spectrum', receiver, seq: this.#spectrumSeq++, ...(centerHz ? { centerHz } : {}), spanHz: rate, bins } as const;
+    const frame = { kind: 'spectrum', seq: this.#spectrumSeq++, ...(centerHz ? { centerHz } : {}), spanHz: rate, bins } as const;
     let sent = false;
     for (const { connection } of wanted) sent = connection.publishSpectrum(frame) || sent;
     return sent;

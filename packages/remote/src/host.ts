@@ -48,7 +48,7 @@ export class HostConnection {
   #role?: Role;
   #mode: BandwidthMode = 'full';
   #receiver: string;
-  #offered = false;
+  #sentReceiverContext = false;
   #report?: ClientReport;
   #receiverRevision = 0;
   #receiverListeners: ((id: string) => void)[] = [];
@@ -150,13 +150,13 @@ export class HostConnection {
     return receivers.list().filter((entry) => mayChooseReceiver(role, entry.id, receivers.defaultId));
   }
 
-  /** Tells the client which receivers it may choose and which one serves it. Sent only when there is a choice. */
+  /** Announces selection context before any spectrum for this selection. Single-receiver sessions need no announcement. */
   sendReceivers(): boolean {
     const list = this.choices();
-    // A client that had a choice and lost it is told once, so its picker goes away.
-    if (this.#state !== 'ready' || (list.length < 2 && !this.#offered)) return false;
-    this.#offered = list.length >= 2;
-    return this.#send({ ...envelope('receivers'), current: this.#receiver, list });
+    if (this.#state !== 'ready' || (list.length < 2 && !this.#sentReceiverContext)) return false;
+    const sent = this.#send({ ...envelope('receivers'), current: this.#receiver, selection: this.#receiverRevision, list });
+    this.#sentReceiverContext ||= sent;
+    return sent;
   }
 
   /** Sends the health of the receiver serving this client. */
@@ -215,11 +215,12 @@ export class HostConnection {
   }
 
   /** Offers a spectrum, waterfall or constellation frame; dropped for roles without `live.spectrum` and when the channel is congested. */
-  publishSpectrum(frame: Omit<Extract<HostMessage, { type: 'spectrum' }>, 'v' | 'type'>): boolean {
+  publishSpectrum(frame: Omit<Extract<HostMessage, { type: 'spectrum' }>, 'v' | 'type' | 'receiver' | 'selection'>): boolean {
     const channel = this.#options.link.spectrum;
     if (this.#state !== 'ready' || !this.#role || !mayReceiveSpectrum(this.#role) || !modeAllowsSpectrum(this.#mode) || !channel?.open) return false;
     if (channel.bufferedAmount > spectrumBuffered) return false;
-    try { channel.send(encodeMessage({ ...envelope('spectrum'), ...frame }, 'spectrum')); return true; } catch { return false; }
+    const selected = this.#sentReceiverContext ? { receiver: this.#receiver, selection: this.#receiverRevision } : {};
+    try { channel.send(encodeMessage({ ...envelope('spectrum'), ...frame, ...selected }, 'spectrum')); return true; } catch { return false; }
   }
 
   #send(message: HostMessage, channel: Channel = this.#options.link.reliable): boolean {

@@ -172,7 +172,7 @@ export function SharePanel() {
         <Outcome message={actions.message} error={actions.error} />
 
         <ExtraReceivers service={service} />
-        {mode === 'lan' && <RolesEditor roles={custom} onSave={(id, value) => service.saveRole(id, value)} onDelete={(id) => service.deleteRole(id)} />}
+        {mode === 'lan' && <RolesEditor roles={custom} receivers={service.receivers()} onSave={(id, value) => service.saveRole(id, value)} onDelete={(id) => service.deleteRole(id)} />}
         <AuditSection service={service} audit={audit} members={members} typeFilter={typeFilter} memberFilter={memberFilter}
           onType={setTypeFilter} onMember={setMemberFilter} />
       </section>

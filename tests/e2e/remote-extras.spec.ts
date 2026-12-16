@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { openApp, pair } from './remote-helpers';
 
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
+const receiverIdentity = (panel: Locator) => panel.getByLabel('Receiver identity').locator('dd').innerText();
 
 async function prepareReplay(panel: Locator, fixture: string, mode: string) {
   await panel.getByLabel('Input source').selectOption('iq');
@@ -56,6 +57,7 @@ test('the dashboard and Wake Lock follow sharing; two clients hear only their ch
 
     await h.getByRole('button', { name: 'Add receiver' }).click();
     const second = h.getByRole('region', { name: 'Receiver 2', exact: true });
+    const secondId = await receiverIdentity(second);
     await prepareReplay(second, 'dmr_voice_synth', 'dmr');
     await h.getByRole('button', { name: 'Copy Owner' }).click();
     const editor = h.getByRole('form', { name: 'Role editor' });
@@ -64,7 +66,8 @@ test('the dashboard and Wake Lock follow sharing; two clients hear only their ch
     await editor.getByRole('button', { name: 'Save role' }).click();
     await pair(h, delayed.page, 'Delayed', 'Delayed client');
     await pair(h, direct.page, 'Owner', 'Direct client');
-    await direct.page.getByLabel('Select receiver').selectOption('receiver-2');
+    await direct.page.getByLabel('Select receiver').selectOption({ label: 'Receiver 2' });
+    await expect(direct.page.getByLabel('Select receiver')).toHaveValue(secondId);
     await expect(direct.page.getByLabel('Receiver health')).toContainText('Receiver 2 · Down');
     await expect(delayed.page.getByLabel('Select receiver')).toHaveValue('main');
     const delayedAudio = await observeAudio(delayed.page);
@@ -80,7 +83,13 @@ test('the dashboard and Wake Lock follow sharing; two clients hear only their ch
     await h.getByRole('tab', { name: 'Share' }).click();
     const secondStart = Date.now();
     await second.getByRole('button', { name: 'Start decode' }).click();
-    await expect(direct.page.getByLabel('Receiver health')).toContainText('I/Q replay');
+    await expect(direct.page.getByLabel('Receiver health')).toContainText('Receiver 2 · Up');
+    await h.getByRole('tab', { name: 'Monitor' }).click();
+    await expect(direct.page.getByLabel('Receiver health')).toContainText('Receiver 2 · Up');
+    await h.getByRole('tab', { name: 'Share' }).click();
+    expect(await receiverIdentity(second)).toBe(secondId);
+    await expect(second.getByLabel('Input source')).toHaveValue('iq');
+    await expect(direct.page.getByLabel('Select receiver')).toHaveValue(secondId);
     await expect(direct.page.getByRole('table', { name: 'Calls' })).toContainText('TG 100');
     await expect.poll(() => directAudio.evaluate(({ samples }) => samples.some(({ rms, audible }) => rms > 0.005 && /\b100\b/.test(audible)))).toBe(true);
     await expect.poll(() => delayedAudio.evaluate(({ samples }) => samples.some(({ rms, audible }) => rms > 0.01 && /\b1\b/.test(audible)))).toBe(true);
@@ -107,5 +116,44 @@ test('the dashboard and Wake Lock follow sharing; two clients hear only their ch
     await expect(hostHealth).toContainText('Off');
   } finally {
     await Promise.all([host, delayed, direct].map(({ context }) => context.close()));
+  }
+});
+
+test('a saved receiver restriction does not grant the replacement that reuses its display label', async ({ browser }, info) => {
+  const url = String(info.config.metadata.previewURL);
+  const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, url)]);
+  try {
+    const h = host.page;
+    await h.getByRole('tab', { name: 'Share' }).click();
+    await h.getByRole('button', { name: 'Add receiver' }).click();
+    const second = h.getByRole('region', { name: 'Receiver 2', exact: true });
+    const oldId = await receiverIdentity(second);
+    await h.getByRole('button', { name: 'Copy Owner' }).click();
+    const editor = h.getByRole('form', { name: 'Role editor' });
+    await editor.getByLabel('Role name').fill('Restricted');
+    await editor.getByRole('checkbox', { name: 'Restrict receiver selection' }).check();
+    await editor.getByRole('checkbox', { name: `Receiver 2 (${oldId})` }).check();
+    await editor.getByRole('button', { name: 'Save role' }).click();
+
+    await pair(h, client.page, 'Restricted', 'Restricted client');
+    const picker = client.page.getByLabel('Select receiver');
+    await picker.selectOption(oldId);
+    await expect(client.page.getByLabel('Receiver health')).toContainText('Receiver 2 · Down');
+    await second.getByRole('button', { name: 'Remove receiver' }).click();
+    await expect(client.page.getByLabel('Receiver health')).toContainText('Main receiver · Down');
+    await h.getByRole('button', { name: 'Add receiver' }).click();
+    const newId = await receiverIdentity(second);
+    expect(newId).not.toBe(oldId);
+
+    await h.getByRole('button', { name: 'Edit Restricted' }).click();
+    await expect(editor.getByRole('checkbox', { name: `Unavailable receiver (${oldId})` })).toBeChecked();
+    const replacement = editor.getByRole('checkbox', { name: `Receiver 2 (${newId})` });
+    await expect(replacement).not.toBeChecked();
+    await expect(picker).toHaveCount(0);
+    await replacement.check();
+    await editor.getByRole('button', { name: 'Save role' }).click();
+    await expect(picker.getByRole('option', { name: 'Receiver 2' })).toHaveAttribute('value', newId);
+  } finally {
+    await Promise.all([host.context.close(), client.context.close()]);
   }
 });

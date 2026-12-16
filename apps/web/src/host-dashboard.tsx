@@ -71,28 +71,35 @@ export function HostDashboard({ service }: { service: HostService }) {
 }
 
 export function ExtraReceivers({ service }: { service: HostService }) {
-  const [slots, setSlots] = useState<number[]>([]);
-  const available = Array.from({ length: maxReceivers - 1 }, (_, index) => index + 2).find((slot) => !slots.includes(slot));
+  const [receivers, setReceivers] = useState<{ id: string; number: number }[]>([]);
+  function addReceiver() {
+    // The number is only a display label. Saved role grants must never follow a reused slot.
+    const id = `r${crypto.randomUUID().replaceAll('-', '').slice(0, 31)}`;
+    setReceivers((all) => {
+      const number = Array.from({ length: maxReceivers - 1 }, (_, index) => index + 2)
+        .find((candidate) => !all.some((receiver) => receiver.number === candidate));
+      return number === undefined ? all : [...all, { id, number }];
+    });
+  }
   return <section aria-labelledby="receivers-title">
-    <Head title="Receivers" id="receivers-title">{slots.length + 1}</Head>
+    <Head title="Receivers" id="receivers-title">{receivers.length + 1}</Head>
     <p className="note">Set up the main receiver in Monitor. Add a receiver here to run another source alongside it.</p>
     <LockSection service={service} receiver={defaultReceiverId} />
-    {slots.map((slot) => <ExtraReceiver key={slot} slot={slot} service={service} remove={() => setSlots((all) => all.filter((id) => id !== slot))} />)}
-    <div className="btns single"><button className="btn small" type="button" disabled={available === undefined}
-      onClick={() => { if (available !== undefined) setSlots((all) => [...all, available]); }}>Add receiver</button></div>
+    {receivers.map(({ id, number }) => <ExtraReceiver key={id} id={id} name={`Receiver ${number}`} service={service}
+      remove={() => setReceivers((all) => all.filter((receiver) => receiver.id !== id))} />)}
+    <div className="btns single"><button className="btn small" type="button" disabled={receivers.length >= maxReceivers - 1}
+      onClick={addReceiver}>Add receiver</button></div>
   </section>;
 }
 
-function ExtraReceiver({ slot, service, remove }: { slot: number; service: HostService; remove(): void }) {
-  const id = `receiver-${slot}`;
-  const name = `Receiver ${slot}`;
+function ExtraReceiver({ id, name, service, remove }: { id: string; name: string; service: HostService; remove(): void }) {
   const [store] = useState(createReceiver);
   const { phase, error } = store();
   const replay = useReplay(true, id, name, store);
   const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
   return <section aria-labelledby={id}>
     <Head title={name} id={id}>{phase} <button className="btn small" type="button" disabled={busy} onClick={remove}>Remove receiver</button></Head>
-    <Readout items={[[ 'Receiver ID', id ]]} />
+    <Readout label="Receiver identity" items={[[ 'Receiver ID', id ]]} />
     {error && <p className="alert" role="alert">{error}</p>}
     <SourcePanel receiver={id} busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'}
       live={replay.live} onStart={replay.start} onStop={replay.stop} />
