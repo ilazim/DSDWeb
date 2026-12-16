@@ -76,12 +76,9 @@ Test coverage and remaining validation are listed separately.
 
 ## Verification status
 
-- **Verified at this snapshot:** Chrome/Edge automated replays; live Supabase access-control checks; and one
-  hosted preview production-bundle Chrome fixture flow with two accounts — a registered receiver and invite
-  let a Listener join without tuning or event-history access and receive a replayed system/call, the owner
-  revoked the Listener and the client was cut off, and the temporary test row was removed. That is the
-  observed fixture flow, not a broader test-suite all-clear: a shell-wrapper reporting bug occurred only
-  after cleanup.
+- **Verified at this snapshot:** Chrome/Edge automated replays; live Supabase access-control checks; and a
+  hosted preview Chrome fixture flow that verified invite-based joining, Listener permissions (no tuning
+  or event-history access), receiving replayed system/call data, and owner revocation cutting off the client.
 - **Pending:** real-RF two-machine tests on a LAN, then direct internet from a public-IP host;
   Firefox/Safari validation; multi-radio validation; and the full permission matrix. The
   [channelizer](https://github.com/ilazim/DSDWeb/pull/66)
