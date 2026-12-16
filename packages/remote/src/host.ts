@@ -6,9 +6,11 @@ import { clientStatement, hostStatement, verifySignature, type Identity } from '
 import { hasControl, mayTakeOver, type ControlLock } from './lock';
 import { defaultReceiverId, hasPermission, mayChooseReceiver, talkgroupAllowed, talkgroupLimit, type Role } from './permissions';
 import {
-  decodeClientMessage, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type InputKind, type LockStateMessage, type ReceiverEntry, type Topic,
+  decodeClientMessage, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type ReceiverEntry, type ReceiverTarget, type Topic,
 } from './protocol';
 import { HostRecordings, type RecordingSource } from './recordings';
+
+export type ReceiverControls = NonNullable<Extract<HostMessage, { type: 'health' }>['controls']>;
 
 export type AuditEntry =
   | { type: 'connected' | 'disconnected'; clientKey: string }
@@ -23,7 +25,7 @@ export interface HostOptions {
   /** Returns the role of a device key, or undefined for one that is not a member. Unknown devices are refused. */
   authorize(clientKey: string, name: string | undefined): Role | undefined | Promise<Role | undefined>;
   /** Runs a command that the role filter already allowed. Its result is filtered again before it is sent. */
-  execute(command: string, params: Record<string, unknown> | undefined, context: { clientKey: string; role: Role; receiver: string }): Promise<unknown>;
+  execute(command: string, params: Record<string, unknown> | undefined, context: { clientKey: string; role: Role; receiver: string; stillAllowed(): boolean }): Promise<unknown>;
   /** A recording provider receives the role to page over permitted entries. Results are filtered again before sending. */
   history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver?: string, role?: Role): Promise<{ items: unknown[]; next?: number }>;
   recording?: RecordingSource;
@@ -115,8 +117,9 @@ export class HostConnection {
   /** Applies a changed role at once, for example after the owner edits the member. */
   updateRole(role: Role) {
     if (this.#state !== 'ready') return;
-    this.#role = role;
     this.#roleRevision++;
+    this.#role = role;
+    this.#send({ ...envelope('ready'), role: { name: role.name, permissions: [...role.permissions] } });
     // A role that may no longer use the receiver it is on goes back to the default one.
     const selection = this.#receiverRevision;
     this.#roleListeners.forEach((listener) => listener(role));
@@ -181,10 +184,14 @@ export class HostConnection {
   }
 
   /** Sends the health of the receiver serving this client. */
-  publishHealth(health: Omit<Extract<HostMessage, { type: 'health' }>, 'v' | 'type' | 'receiver'> & { name: string }): boolean {
-    if (this.#state !== 'ready') return false;
-    const { name, ...rest } = health;
-    return this.#send({ ...envelope('health'), receiver: { id: this.#receiver, name }, ...rest });
+  publishHealth(health: Omit<Extract<HostMessage, { type: 'health' }>, 'v' | 'type' | 'receiver' | 'controls'> & { name: string; controls?: ReceiverControls }): boolean {
+    if (this.#state !== 'ready' || !this.#role) return false;
+    const { name, controls, ...rest } = health;
+    const visible = {
+      ...(controls?.gainPpm && hasPermission(this.#role, 'control.tune') && { gainPpm: true }),
+      ...(controls?.session && hasPermission(this.#role, 'control.session') && { session: controls.session }),
+    };
+    return this.#send({ ...envelope('health'), receiver: { id: this.#receiver, name }, ...rest, ...(Object.keys(visible).length && { controls: visible }) });
   }
 
   /** Moves this client to another receiver when its role allows it. Returns false and audits the refusal otherwise. */
@@ -370,9 +377,14 @@ export class HostConnection {
       const text = { unknown_command: 'unknown command', denied: 'not permitted', invalid_params: 'invalid parameters' }[decision.reason];
       return this.#reply(id, false, { code: decision.reason, message: text });
     }
-    // The lock is checked right after the role: every command that needs a control permission is serialized through it.
+    const control = decision.permission.startsWith('control.');
+    if (control && !this.#matchesTarget(message.target, command.startsWith('session.'))) {
+      this.#options.audit?.({ type: 'denied', clientKey, command, reason: 'stale receiver' });
+      return this.#reply(id, false, { code: 'denied', message: 'receiver selection changed' });
+    }
+    // Check the lock of the validated receiver before allowing any control command.
     const lock = this.#lockOf();
-    if (lock && decision.permission.startsWith('control.') && !lock.guard(clientKey, this.#label())) {
+    if (lock && control && !lock.guard(clientKey, this.#label())) {
       this.#options.audit?.({ type: 'denied', clientKey, command, reason: 'locked' });
       return this.#reply(id, false, { code: 'locked', message: 'another client holds the control lock' });
     }
@@ -380,8 +392,12 @@ export class HostConnection {
     this.#pending++;
     const receiver = this.#receiver;
     const receiverRevision = this.#receiverRevision;
+    const roleRevision = this.#roleRevision;
+    const holdsGrant = control ? lock?.lease(clientKey) : undefined;
+    const stillAllowed = () => this.#state === 'ready' && this.#receiverRevision === receiverRevision && this.#roleRevision === roleRevision && Boolean(this.#role
+      && hasPermission(this.#role, decision.permission) && (!holdsGrant || holdsGrant()));
     try {
-      const result = await this.#options.execute(command, decision.params, { clientKey, role, receiver });
+      const result = await this.#options.execute(command, decision.params, { clientKey, role, receiver, stillAllowed });
       // Role may have changed or the connection closed while the command ran.
       const current = this.#role;
       if (!current || this.#state !== 'ready') return;
@@ -405,6 +421,11 @@ export class HostConnection {
 
   #lockOf(): ControlLock | undefined { return this.#options.lockFor?.(this.#receiver) ?? this.#options.lock; }
 
+  #matchesTarget(target: ReceiverTarget | undefined, explicit = false) {
+    // Legacy single-receiver requests are safe only before any selection transition, including a fallback.
+    return target ? target.receiver === this.#receiver && target.selection === this.#receiverRevision : !explicit && this.#receiverRevision === 0;
+  }
+
   #lock(role: Role, message: Extract<ClientMessage, { type: 'lock' }>) {
     const { id, action } = message;
     const lock = this.#lockOf();
@@ -414,6 +435,7 @@ export class HostConnection {
       this.#reply(id, false, { code: 'denied', message: 'not permitted' });
     };
     if (!lock || !hasControl(role) || (action === 'takeover' && !mayTakeOver(role))) return deny();
+    if (!this.#matchesTarget(message.target)) return deny();
     const name = this.#label();
     if (action === 'release') return this.#reply(id, true, { status: lock.release(clientKey) ? 'released' : 'not held' });
     if (action === 'takeover') { lock.takeOver(clientKey, name); return this.#reply(id, true, { status: 'held' }); }
