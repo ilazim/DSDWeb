@@ -67,6 +67,8 @@ export interface ReceiverState { up?: boolean; input?: InputKind; resetDecode?: 
 
 /** A connected client as the host dashboard shows it. */
 export interface ClientDetails extends ConnectedClient {
+  /** Host-only label for the invite that admitted this device. */
+  inviteName?: string;
   mode: BandwidthMode;
   receiver: string;
   /** What the client measured on its side (audio concealed, total delay). */
@@ -74,6 +76,14 @@ export interface ClientDetails extends ConnectedClient {
   /** What the host measured on the connection (candidate type, round trip, audio bitrate). */
   peer?: PeerStats;
   delaySeconds: number;
+}
+
+interface ActiveConnection {
+  connection: HostConnection;
+  info: ConnectedClient;
+  inviteName?: string;
+  inviteId?: string;
+  boundLanInvite?: string;
 }
 
 const roleIdOf = (name: string): string | undefined =>
@@ -95,7 +105,7 @@ export class HostService {
   readonly invites: InviteStore;
   readonly audit: AuditLog;
   readonly #options: HostServiceOptions;
-  readonly #connections = new Set<{ connection: HostConnection; info: ConnectedClient }>();
+  readonly #connections = new Set<ActiveConnection>();
   readonly #listeners = new Set<() => void>();
   readonly #receivers = new Map<string, ReceiverInfo>([[defaultReceiverId, { id: defaultReceiverId, name: 'Main receiver', input: 'none', up: false }]]);
   readonly #peerStats = new Map<HostConnection, PeerStats>();
@@ -145,11 +155,11 @@ export class HostService {
 
   /** Connected clients with their last sampled connection statistics. */
   clientDetails(): ClientDetails[] {
-    return [...this.#connections].filter(({ connection }) => connection.ready).map(({ connection, info }) => {
+    return [...this.#connections].filter(({ connection }) => connection.ready).map(({ connection, info, inviteName }) => {
       const peer = this.#peerStats.get(connection);
       const report = connection.report;
       return { ...info, mode: connection.mode, receiver: connection.receiver, delaySeconds: connection.role?.delaySeconds ?? 0,
-        ...(report ? { report } : {}), ...(peer ? { peer } : {}) };
+        ...(inviteName ? { inviteName } : {}), ...(report ? { report } : {}), ...(peer ? { peer } : {}) };
     });
   }
 
@@ -258,9 +268,12 @@ export class HostService {
       .catch((error: unknown) => reject(error instanceof Error ? error.message : 'The device could not join.', offer.clientKey));
     if (changed) {
       const role = await this.roles.resolve(member.role);
-      this.#log({ type: 'member_added', clientKey: member.clientKey, name: member.name,
-        detail: [role?.name ?? member.role, member.expiresAt ? 'guest' : ''].filter(Boolean).join(' · ') });
-      if (role) for (const entry of this.#connections) if (entry.info.clientKey === member.clientKey) this.#applyRole(entry, role);
+      this.#log({ type: 'member_added', clientKey: member.clientKey, name: member.name, detail: role?.name ?? member.role });
+      const invite = member.inviteId ? await this.invites.get(member.inviteId) : undefined;
+      if (role) for (const entry of this.#connections) if (entry.info.clientKey === member.clientKey) {
+        this.#applyMembership(entry, member, invite?.inviteName);
+        this.#applyRole(entry, role);
+      }
       this.#changed();
     }
     if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
@@ -292,13 +305,15 @@ export class HostService {
       if (!role) return reject('This device is not a member of the server.');
       const before = await this.members.get(from.clientKey);
       const member = await this.members.put({
-        clientKey: from.clientKey, name: from.name, role: entry.role, source: 'internet', userId: entry.userId,
-        ...(entry.roleDef ? { roleDef: entry.roleDef } : {}), ...(entry.expiresAt === undefined ? {} : { expiresAt: entry.expiresAt }),
+        ...entry, name: from.name, source: 'internet',
       });
       if (!before || before.role !== entry.role) {
         this.#log({ type: before ? 'role_changed' : 'member_added', clientKey: member.clientKey, name: member.name, detail: role.name });
       }
-      for (const live of this.#connections) if (live.info.clientKey === member.clientKey) this.#applyRole(live, role);
+      for (const live of this.#connections) if (live.info.clientKey === member.clientKey) {
+        this.#applyMembership(live, member, member.inviteName);
+        this.#applyRole(live, role);
+      }
       this.#changed();
       const { answer, link } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, ...this.#options.peer });
       void link.then((open) => {
@@ -319,7 +334,9 @@ export class HostService {
       link.close();
       return undefined;
     }
-    const entry = { info: { clientKey: expectedKey, name: '', role: builtinRoles.monitor, since: 0 } as ConnectedClient, connection: undefined as unknown as HostConnection };
+    const entry: ActiveConnection = {
+      info: { clientKey: expectedKey, name: '', role: builtinRoles.monitor, since: 0 }, connection: undefined as unknown as HostConnection,
+    };
     const connection = new HostConnection({
       link, identity: this.#options.identity, lock: this.lock, lockFor: (receiver) => this.lockOf(receiver),
       receivers: { defaultId: defaultReceiverId, list: () => this.#entries() },
@@ -329,11 +346,15 @@ export class HostService {
         if (!member || this.members.expired(member) || (expectedUserId && member.userId !== expectedUserId)) return undefined;
         // An internet membership may have been revoked or changed since its offer was answered.
         const directory = member.source === 'internet' ? await this.#directory?.().catch(() => undefined) : undefined;
-        const role = await this.#stillMember(member, directory);
-        if (typeof role === 'string') return undefined;
-        entry.info.name = member.name;
-        connection.setLabel(member.name);
-        return role;
+        const state = await this.#stillMember(member, directory);
+        if (typeof state === 'string') return undefined;
+        this.#applyMembership(entry, state.member, state.inviteName);
+        return state.role;
+      },
+      now: this.#options.now,
+      onAccessExpired: () => {
+        this.#log({ type: entry.inviteId ? 'invite_expired' : 'guest_expired', clientKey: expectedKey, name: entry.info.name, reason: 'expired' });
+        void this.members.removeExpired(expectedKey).catch(() => undefined);
       },
       execute: (command, params, { receiver, stillAllowed }) => this.#options.control
         ? this.#options.control(command, params, receiver, stillAllowed)
@@ -418,6 +439,15 @@ export class HostService {
     this.#pushLock();
   }
 
+  #applyMembership(entry: ActiveConnection, member: MemberRecord, inviteName?: string) {
+    entry.info.name = member.name;
+    entry.connection.setLabel(member.name);
+    entry.inviteName = inviteName;
+    entry.inviteId = member.inviteId;
+    entry.boundLanInvite = member.boundInvite ? member.inviteId : undefined;
+    entry.connection.setAccessDeadline(member.expiresAt);
+  }
+
   /** Changes a member's role to a built-in role or one of the owner's custom roles. Open connections follow at once. */
   async setRole(clientKey: string, role: string): Promise<void> {
     const resolved = await this.roles.resolve(role);
@@ -450,7 +480,9 @@ export class HostService {
   }
 
   /** Resolve the current role, or the reason the membership no longer qualifies. */
-  async #stillMember(member?: MemberRecord, directory?: DirectoryEntry[]): Promise<Role | 'expired' | 'revoked' | 'unknown'> {
+  async #stillMember(member?: MemberRecord, directory?: DirectoryEntry[]): Promise<
+    { role: Role; member: MemberRecord; inviteName?: string } | 'expired' | 'revoked' | 'unknown'
+  > {
     if (!member) return 'revoked';
     if (this.members.expired(member)) return 'expired';
     if (member.source === 'internet') {
@@ -460,18 +492,22 @@ export class HostService {
       if (entry.expiresAt !== undefined && entry.expiresAt <= this.#now()) return 'expired';
       const role = entry.roleDef ?? (isBuiltinRoleId(entry.role) ? builtinRoles[entry.role] : undefined);
       if (!role) return 'revoked';
-      if (entry.role !== member.role || entry.expiresAt !== member.expiresAt || JSON.stringify(entry.roleDef) !== JSON.stringify(member.roleDef)) {
-        await this.members.put({ ...entry, name, source: 'internet' });
+      if (entry.role !== member.role || entry.expiresAt !== member.expiresAt || entry.inviteId !== member.inviteId
+        || entry.inviteName !== member.inviteName || JSON.stringify(entry.roleDef) !== JSON.stringify(member.roleDef)) {
+        member = await this.members.put({ ...entry, name, source: 'internet' });
       }
-      return role;
+      return { role, member, ...(entry.inviteName ? { inviteName: entry.inviteName } : {}) };
     }
-    return (await resolveMemberRole(member, this.roles)) ?? 'unknown';
+    const invite = member.inviteId ? await this.invites.get(member.inviteId) : undefined;
+    if (member.boundInvite && !invite) return 'revoked';
+    const role = await resolveMemberRole(member, this.roles);
+    return role ? { role, member, ...(invite?.inviteName ? { inviteName: invite.inviteName } : {}) } : 'unknown';
   }
 
   /**
-   * Checks every open connection against the member store, guest expiry, custom roles and (internet mode) the account directory,
+   * Checks every open connection against the member store, access expiry, custom roles and (internet mode) the account directory,
    * and closes the ones that no longer qualify. Runs on a timer while sharing is on and whenever the directory changes
-   * (`directoryChanged`). If the directory fetch fails, internet members whose guest access has not expired get two retry rounds.
+   * (`directoryChanged`). If the directory fetch fails, internet members whose access has not expired get two retry rounds.
    */
   recheck(): Promise<void> {
     this.#rechecking ??= this.#recheck().finally(() => { this.#rechecking = undefined; });
@@ -491,18 +527,26 @@ export class HostService {
     for (const entry of connections) {
       const { clientKey } = entry.info;
       const member = await this.members.get(clientKey);
+      if (!this.#connections.has(entry)) continue;
       if (member?.source === 'internet' && failed && !this.members.expired(member)) {
         if (this.#directoryFailures >= 3) { this.#log({ type: 'revoked', clientKey, name: member.name, reason: 'account directory unreachable' }); entry.connection.close('revoked'); }
         continue;
       }
       const state = await this.#stillMember(member, directory);
+      if (!this.#connections.has(entry)) continue;
       if (typeof state === 'string') {
-        this.#log({ type: state === 'expired' ? 'guest_expired' : 'revoked', clientKey, ...(member ? { name: member.name } : {}), reason: state });
+        const type = state === 'expired' ? (member?.inviteId ? 'invite_expired' : 'guest_expired') : 'revoked';
+        this.#log({ type, clientKey, ...(member ? { name: member.name } : {}), reason: state });
         entry.connection.close(state);
-        if (member?.source === 'internet' || state === 'expired') await this.members.remove(clientKey).catch(() => undefined);
-      } else if (state !== entry.connection.role && JSON.stringify(state) !== JSON.stringify(entry.connection.role)) {
-        this.#applyRole(entry, state);
-        this.#log({ type: 'role_changed', clientKey, name: member?.name, detail: state.name });
+        if (state === 'expired') await this.members.removeExpired(clientKey).catch(() => undefined);
+        else if (member?.source === 'internet') await this.members.remove(clientKey).catch(() => undefined);
+      } else {
+        const { role } = state;
+        this.#applyMembership(entry, state.member, state.inviteName);
+        if (role !== entry.connection.role && JSON.stringify(role) !== JSON.stringify(entry.connection.role)) {
+          this.#applyRole(entry, role);
+          this.#log({ type: 'role_changed', clientKey, name: state.member.name, detail: role.name });
+        }
       }
     }
     this.#changed();
@@ -510,6 +554,18 @@ export class HostService {
 
   /** Tells the host that the account directory may have changed (a member revoked, a role edited). */
   directoryChanged(): void { void this.recheck().catch(() => undefined); }
+
+  /** Stop new redemptions and close live sessions bound to this LAN invite. Legacy memberships stay admitted. */
+  async revokeLanInvite(id: string): Promise<void> {
+    if (!await this.invites.remove(id)) return;
+    for (const entry of this.#connections) {
+      if (entry.boundLanInvite === id) {
+        this.#log({ type: 'revoked', clientKey: entry.info.clientKey, name: entry.info.name, reason: 'invite revoked' });
+        entry.connection.close('revoked');
+      }
+    }
+    this.#changed();
+  }
 
   #startTimers() {
     this.#stopTimers();

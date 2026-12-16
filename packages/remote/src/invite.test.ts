@@ -57,6 +57,13 @@ describe('invite', () => {
     const { text, invite } = await createInvite(host, { role: 'feed', label: 'A' });
     expect(await decodeInvite(`  ${text.slice(0, 40)}\n${text.slice(40)}  `)).toEqual(invite);
   });
+
+  test('explicit No expiry is signed and does not expire in the decoder', async () => {
+    const host = await generateIdentity();
+    const { text, invite } = await createInvite(host, { role: 'listener', label: 'Roof receiver', ttlMs: null });
+    expect(await decodeInvite(text, Number.MAX_SAFE_INTEGER)).toEqual({ ...invite, expires: null });
+    await expect(decodeInvite(edit(text, (value) => { value.e = 1000; }), 500)).rejects.toThrow(/altered/);
+  });
 });
 
 const sdp = (fingerprint = 'AB'.repeat(32).match(/../g)!.join(':')) => `v=0\r\na=fingerprint:sha-256 ${fingerprint}\r\n`;

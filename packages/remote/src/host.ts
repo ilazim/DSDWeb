@@ -33,6 +33,8 @@ export interface HostOptions {
   recording?: RecordingSource;
   radioNames?(receiver: string): RadioNameLookup;
   audit?(entry: AuditEntry): void;
+  now?: () => number;
+  onAccessExpired?(): void;
   handshakeTimeoutMs?: number;
   /** The control lock shared by the connections of one host. Without it control commands are not serialized. */
   lock?: ControlLock;
@@ -74,6 +76,8 @@ export class HostConnection {
   #hostNonce = randomToken();
   #pending = 0;
   #timer: ReturnType<typeof setTimeout>;
+  #accessDeadline?: number;
+  #accessTimer?: ReturnType<typeof setTimeout>;
   #readyListeners: (() => void)[] = [];
   #closeListeners: (() => void)[] = [];
   #roleListeners: ((role: Role) => void)[] = [];
@@ -122,6 +126,30 @@ export class HostConnection {
   get peer(): RTCPeerConnection | undefined { return this.#options.link.peer; }
   onReady(listener: () => void) { this.#readyListeners.push(listener); }
   onClose(listener: () => void) { this.#closeListeners.push(listener); }
+
+  /** Schedule a local cutoff, independent of directory refreshes. Traffic also checks the clock if timers stall. */
+  setAccessDeadline(deadline?: number) {
+    if (this.#state === 'closed' || this.#accessDeadline === deadline) return;
+    this.#accessDeadline = deadline;
+    clearTimeout(this.#accessTimer);
+    if (deadline !== undefined) this.#scheduleAccessCutoff(deadline);
+  }
+
+  #scheduleAccessCutoff(deadline: number) {
+    if (!this.enforceAccessDeadline()) return;
+    const remaining = deadline - (this.#options.now ?? Date.now)();
+    this.#accessTimer = setTimeout(() => this.#scheduleAccessCutoff(deadline), Math.max(1, Math.min(remaining, 2_147_483_647)));
+  }
+
+  enforceAccessDeadline(): boolean {
+    if (this.#state === 'closed') return false;
+    if (this.#accessDeadline !== undefined && this.#accessDeadline <= (this.#options.now ?? Date.now)()) {
+      this.close('expired');
+      this.#options.onAccessExpired?.();
+      return false;
+    }
+    return true;
+  }
 
   close(reason = 'closed') {
     if (this.#state === 'closed') return;
@@ -302,13 +330,13 @@ export class HostConnection {
   publishSpectrum(frame: Omit<Extract<HostMessage, { type: 'spectrum' }>, 'v' | 'type' | 'receiver' | 'selection'>): boolean {
     const channel = this.#options.link.spectrum;
     if (this.#state !== 'ready' || !this.#role || !mayReceiveSpectrum(this.#role) || !modeAllowsSpectrum(this.#mode) || !channel?.open) return false;
-    if (channel.bufferedAmount > spectrumBuffered) return false;
+    if (!this.enforceAccessDeadline() || channel.bufferedAmount > spectrumBuffered) return false;
     const selected = this.#sentReceiverContext ? { receiver: this.#receiver, selection: this.#receiverRevision } : {};
     try { channel.send(encodeMessage({ ...envelope('spectrum'), ...frame, ...selected }, 'spectrum')); return true; } catch { return false; }
   }
 
   #send(message: HostMessage, channel: Channel = this.#options.link.reliable): boolean {
-    if (this.#state === 'closed' || !channel.open) return false;
+    if (!this.enforceAccessDeadline() || !channel.open) return false;
     let text: string;
     try { text = encodeMessage(message); } catch { return false; }
     if (channel.bufferedAmount > maxBuffered) { this.close('client too slow'); return false; }
@@ -332,11 +360,12 @@ export class HostConnection {
     this.#role = undefined;
     this.#recordings.close();
     clearTimeout(this.#timer);
+    clearTimeout(this.#accessTimer);
     this.#closeListeners.forEach((listener) => listener());
   }
 
   async #receive(raw: unknown) {
-    if (this.#state === 'closed' || this.#state === 'rejecting') return;
+    if (!this.enforceAccessDeadline() || this.#state === 'rejecting') return;
     const decoded = decodeClientMessage(raw);
     if (!decoded.ok) {
       if (decoded.error.code === 'unsupported_version' && this.#state === 'hello') {
@@ -483,7 +512,7 @@ export class HostConnection {
     const roleRevision = this.#roleRevision;
     const bandwidthRevision = this.#bandwidthRevision;
     const holdsGrant = control ? lock?.lease(clientKey) : undefined;
-    const stillAllowed = () => this.#state === 'ready' && this.#receiverRevision === receiverRevision && this.#roleRevision === roleRevision && Boolean(this.#role
+    const stillAllowed = () => this.enforceAccessDeadline() && this.#state === 'ready' && this.#receiverRevision === receiverRevision && this.#roleRevision === roleRevision && Boolean(this.#role
       && hasPermission(this.#role, decision.permission) && (!holdsGrant || holdsGrant()));
     try {
       const result = await this.#options.execute(command, decision.params, { clientKey, role, receiver, stillAllowed });

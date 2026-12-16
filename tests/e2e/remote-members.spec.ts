@@ -115,7 +115,7 @@ test('a custom role the owner makes applies to a connected client at once, and e
     // Giving the connected Listener the new role changes what the host allows on the open connection.
     await host.getByLabel('Role of Desk phone').selectOption({ label: 'Night desk' });
     await expect.poll(async () => (await tune(client)).code, { timeout: 15_000 }).toBe('failed');
-    await expect(host.getByRole('table', { name: 'Connected clients' }).getByText('Night desk')).toBeVisible();
+    await expect(host.getByRole('table', { name: 'Active clients' }).getByText('Night desk')).toBeVisible();
 
     // Editing the role (tune off) reaches the open connection as well.
     await host.getByRole('button', { name: 'Edit Night desk' }).click();
@@ -138,7 +138,7 @@ test('a custom role the owner makes applies to a connected client at once, and e
     await host.getByLabel('Guest minutes').fill('30');
     await host.getByRole('button', { name: 'Create invite' }).click();
     const invites = host.getByRole('table', { name: 'Open invites' });
-    await expect(invites.getByRole('row', { name: /Guest pass.*guest.*Monitor.*0\/3/ })).toBeVisible();
+    await expect(invites.getByRole('row', { name: /Guest pass.*Monitor.*guest.*0\/3/ })).toBeVisible();
     await host.getByRole('button', { name: 'Revoke invite Guest pass' }).click();
     await expect(invites.getByRole('row', { name: /Guest pass/ })).toHaveCount(0);
   } finally { await Promise.all([hostContext.close(), clientContext.close()]); }
