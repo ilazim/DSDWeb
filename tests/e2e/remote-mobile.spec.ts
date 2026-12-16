@@ -82,6 +82,7 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
     await expect.poll(() => client.evaluate(() => visualViewport?.scale)).toBe(2);
     await expect(talkgroup).toHaveText('1');
     await expect(radio).toHaveText('1');
+    await screenshot(client, '390-pinch-200');
     await zoom.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 });
     await zoom.detach();
     await client.setViewportSize({ width: 360, height: 844 });
@@ -107,6 +108,8 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
     await client.setViewportSize({ width: 820, height: 900 });
     expect(await fontSize(label)).toBeGreaterThan(normalFont);
     await fitsPhone(client, 820);
+    await label.scrollIntoViewIfNeeded();
+    await screenshot(client, '820-tablet');
     await client.setViewportSize({ width: 320, height: 720 });
     // Model 200% of the browser's normal default text size without applying CSS zoom to the app.
     const largerText = await client.addStyleTag({ content: 'html { font-size: 150% !important; }' });
