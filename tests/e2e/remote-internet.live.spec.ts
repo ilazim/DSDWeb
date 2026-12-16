@@ -59,7 +59,7 @@ test.describe('internet mode against the live project', () => {
       // B opens the invite before signing in, then redeems it and connects over Realtime.
       const { page: client, context } = await openApp(browser, invite.href, true);
       clientContext = context;
-      await client.getByRole('tab', { name: 'Remote' }).click();
+      await expect(client.getByRole('tab', { name: 'Remote' })).toHaveAttribute('aria-selected', 'true');
       await expect(client.getByText('You have an invite link.', { exact: false })).toBeVisible();
       const memberId = await signIn(client, env.SUPABASE_TEST_EMAIL_B!, env.SUPABASE_TEST_PASSWORD_B!);
       expect(memberId).not.toBe(ownerId);

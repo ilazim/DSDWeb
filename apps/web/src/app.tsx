@@ -8,6 +8,7 @@ import { KeysPage } from './keys-page';
 import { ChannelMapsPage, TalkgroupsPage } from './list-pages';
 import { RadioLink, useRadioStatus } from './live-source-controls';
 import { RemotePage } from './remote-page';
+import { pendingJoin } from './remote-internet';
 import { SharePanel } from './share-panel';
 import { refreshLists } from './lists-store';
 import { usePlotsSetting } from './plots-setting';
@@ -54,7 +55,7 @@ export function App() {
   const error = useReceiver((state) => state.error);
   const system = useReceiver((state) => state.system);
   const status = useReceiver((state) => state.status);
-  const [tab, setTab] = useState<TabId>('monitor');
+  const [tab, setTab] = useState<TabId>(() => pendingJoin() ? 'remote' : 'monitor');
   // The sharing tabs open their stores on first use, then stay mounted so a pairing in progress survives a tab switch.
   const [opened, setOpened] = useState<ReadonlySet<TabId>>(new Set());
   if (!opened.has(tab)) setOpened(new Set([...opened, tab]));
