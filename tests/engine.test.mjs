@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -94,13 +95,14 @@ test('parse-only DMR control replay publishes Tier III and Connect Plus grants',
 
 const voiceCaptureStart = 6 * 2 ** 32; // Exercise both words of the ring's capture position.
 
-async function voiceReplay(args, samples) {
+async function voiceReplay(args, samples, setup) {
   const events = [];
   const session = await startDecoder('@dsdweb/engine/browser/voice', {
-    voiceOutput(slot, id, generation, tg, src, enc, reason, samplePos, pcm) {
-      events.push({ slot, id, generation, tg, src, enc, reason, samplePos, pcm: pcm?.slice() });
+    voiceOutput(slot, id, generation, tg, src, enc, reason, samplePos, pcm, decryptable, algid, kid) {
+      events.push({ slot, id, generation, tg, src, enc, reason, samplePos, pcm: pcm?.slice(), decryptable, algid, kid });
     },
   });
+  setup?.(session.engine);
   const ring = session.openVoice();
   ring.request(7);
   session.run([...args, '-i', 'web-complex']);
@@ -152,6 +154,105 @@ test('live CF32 DMR keeps distinct tagged PCM in both slots', { timeout: 25_000 
   assert.deepEqual(frames.map(frame => frame.src), [1001, 1002]);
   for (const frame of frames) assert.ok(frame.samplePos >= voiceCaptureStart / 6);
 });
+// A DMR call on slot 1, AES-256 encrypted with a key made for this run (never written to the repository or the log).
+const words = (hex) => hex.match(/.{16}/g);
+const aesCall = (key, kid, tg = 100) => {
+  const wav = dmrFixture('aes.wav', ['-t', '3', '-o', 'aes.wav', '--alg', 'aes256', '--key', key, '--kid', String(kid), '--tg', String(tg), '--pulse', 'rc']);
+  const data = wav.indexOf('data', 12) + 8;
+  const samples = new Float32Array(wav.readUInt32LE(data - 4));
+  let phase = 0;
+  for (let offset = 0; offset < samples.length; offset += 2) {
+    phase += 2 * Math.PI * 1944 / 48_000 * wav.readInt16LE(data + offset) / 9000;
+    samples[offset] = 0.8 * Math.cos(phase);
+    samples[offset + 1] = 0.8 * Math.sin(phase);
+  }
+  return samples;
+};
+const keyring = (rows) => (engine) => {
+  engine.FS.writeFile('/keys.csv', ['key id (hex),value0,value1,value2,value3', ...rows.map(([id, hex]) => `${id.toString(16)},${words(hex).join(',')}`)].join('\n'));
+};
+const encrypted = (events) => events.filter(event => event.slot === 0 && event.enc === 1);
+const keyApplied = (events) => encrypted(events).map(event => event.decryptable);
+const randomKey = () => randomBytes(32).toString('hex');
+
+test('the decoder reports whether a key is applied to an encrypted call: plain key, no key, short key, wrong key', { timeout: 120_000 }, async () => {
+  const key = randomKey();
+  const samples = aesCall(key, 7);
+  const run = (args, setup) => voiceReplay(['-fs', ...args], samples, setup);
+
+  const keyed = await run(['-H', words(key).join(' ')]);
+  assert.ok(encrypted(keyed.events).length > 0, keyed.log);
+  assert.ok(encrypted(keyed.events).every(event => event.algid === 0x25 && event.kid === 7), 'the call carries its algorithm and key id');
+  assert.ok(keyApplied(keyed.events).every(Boolean), 'a plain key wide enough for AES-256 is applied');
+
+  const none = await run([]);
+  assert.ok(keyApplied(none.events).every(applied => applied === 0), 'no key: not applied');
+
+  const short = await run(['-H', words(key).slice(0, 2).join(' ')]);
+  assert.ok(keyApplied(short.events).every(applied => applied === 0), 'a key too short for AES-256: not applied');
+
+  // The decoder cannot know a key is wrong: it reports it applied and the audio it makes is noise, not the call.
+  const wrong = await run(['-H', words(randomKey()).join(' ')]);
+  assert.ok(keyApplied(wrong.events).every(Boolean), 'a wrong key still counts as applied');
+  const pcm = (events) => encrypted(events).filter(event => event.pcm).map(event => Array.from(event.pcm).join(','));
+  assert.notDeepEqual(pcm(wrong.events), pcm(keyed.events), 'a wrong key does not give the same audio as the right one');
+});
+
+test('a keyring is applied only when it holds the call key id, and a talkgroup map picks the entry by talkgroup', { timeout: 120_000 }, async () => {
+  const key = randomKey();
+  const samples = aesCall(key, 7);
+  const run = (args, rows, tgMap) => voiceReplay(['-fs', ...args], samples, (engine) => {
+    keyring(rows)(engine);
+    if (tgMap) engine.FS.writeFile('/tg.csv', tgMap);
+  });
+  // The keyring entry is activated by the first voice frames, so the frames before that are reported unkeyed (and are ciphertext noise).
+  const settled = (events) => keyApplied(events).slice(-20);
+  const hit = await run(['-K', '/keys.csv'], [[7, key]]);
+  assert.ok(settled(hit.events).length === 20 && settled(hit.events).every(Boolean), 'the keyring entry for the call key id is applied');
+  const miss = await run(['-K', '/keys.csv'], [[9, key]]);
+  assert.ok(keyApplied(miss.events).every(applied => applied === 0), 'a keyring without the call key id applies nothing');
+
+  // The map sends talkgroup 100 to entry 0x21 whatever key id the call signals.
+  const mapped = await run(['-K', '/keys.csv', '--dmr-tg-key-csv', '/tg.csv'], [[0x21, key]], 'tg,keyid\n100,21\n');
+  assert.ok(settled(mapped.events).length === 20 && settled(mapped.events).every(Boolean), 'a talkgroup map hit selects the entry');
+  const other = await run(['-K', '/keys.csv', '--dmr-tg-key-csv', '/tg.csv'], [[0x21, key]], 'tg,keyid\n200,21\n');
+  assert.ok(keyApplied(other.events).every(applied => applied === 0), 'a talkgroup map miss falls back to the signaled key id, which the keyring lacks');
+});
+
+// Documents a decoder defect (reported, not worked around): with a keyring selected, mbe_activate_keyloader_slot() replaces the
+// slot's plain key with the keyring entry for the call's key id, or with nothing when there is none. The flag follows what the
+// decoder does, so it is truthful about the audio, but the plain key the user loaded is lost. If upstream fixes this, update it.
+test('a plain key and a keyring together: the keyring replaces the plain key (known decoder defect)', { timeout: 120_000 }, async () => {
+  const key = randomKey();
+  const other = randomKey();
+  const samples = aesCall(key, 7);
+  const run = (args, rows) => voiceReplay(['-fs', ...args], samples, keyring(rows));
+  const audio = (events) => encrypted(events).filter(event => event.pcm).slice(-20).map(event => Array.from(event.pcm).join(',')).join('|');
+  const plain = await voiceReplay(['-fs', '-H', words(key).join(' ')], samples);
+  const lacking = await run(['-H', words(key).join(' '), '-K', '/keys.csv'], [[9, other]]);
+  assert.equal(encrypted(lacking.events).filter(event => event.pcm).length, 0, 'the right plain key is dropped and the call is muted');
+  const replaced = await run(['-H', words(key).join(' '), '-K', '/keys.csv'], [[7, other]]);
+  assert.ok(keyApplied(replaced.events).slice(-20).every(Boolean), 'the keyring entry counts as a key');
+  assert.notEqual(audio(replaced.events), audio(plain.events), 'but the audio is not what the plain key gives');
+  const right = await run(['-K', '/keys.csv'], [[7, key]]);
+  assert.equal(audio(right.events), audio(plain.events), 'a keyring entry with the right key gives the same audio as the plain key');
+});
+
+test('a clear call is never reported as keyed', { timeout: 60_000 }, async () => {
+  const wav = dmrFixture('clear.wav', ['-t', '3', '-o', 'clear.wav', '--pulse', 'rc']);
+  const data = wav.indexOf('data', 12) + 8;
+  const samples = new Float32Array(wav.readUInt32LE(data - 4));
+  let phase = 0;
+  for (let offset = 0; offset < samples.length; offset += 2) {
+    phase += 2 * Math.PI * 1944 / 48_000 * wav.readInt16LE(data + offset) / 9000;
+    samples[offset] = 0.8 * Math.cos(phase);
+    samples[offset + 1] = 0.8 * Math.sin(phase);
+  }
+  const { events } = await voiceReplay(['-fs'], samples);
+  assert.ok(events.some(event => event.pcm?.some(sample => sample !== 0)));
+  assert.ok(events.every(event => event.enc !== 1 && !event.decryptable));
+});
+
 for (const cipher of ['aes_ofb', 'des', 'rc4']) {
   test(`wasm ${cipher} matches upstream known-answer vectors`, () => {
     execFileSync(process.execPath, [join(cryptoTools, `dsd-web-test-${cipher}.cjs`)], { timeout: 10_000 });

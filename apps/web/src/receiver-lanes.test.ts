@@ -61,7 +61,7 @@ function setup(createVoice?: ReceiverLaneOptions['createVoice']) {
 function send(options: StartOptions, change: Partial<VoiceCallEvent> = {}) {
   if (options.input.kind !== 'complex-ring') throw new Error('Expected voice lane');
   const event: VoiceCallEvent = { lane: options.input.lane, generation: 1, slot: 0, callId: 'voice-0', state: 'start',
-    tg: 100, src: 501, enc: false, atMs: Date.now(), ...change };
+    tg: 100, src: 501, enc: false, decryptable: false, algid: null, kid: null, atMs: Date.now(), ...change };
   options.onVoiceCall?.(event);
   return (overrides: Partial<TaggedPcmBlock> = {}) => options.onTaggedPcm?.({ lane: event.lane, generation: event.generation,
     slot: event.slot, callId: event.callId, samplePos: 240, samples: new Int16Array(160), ...overrides });

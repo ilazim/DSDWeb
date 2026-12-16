@@ -418,6 +418,80 @@ test('the owner-role fix repairs existing Owner roles and leaves custom ones alo
   } finally { await db.close(); }
 }, 30000);
 
+test('the Encryption metadata migration widens the check and upgrades only untouched Owner and Operator rows', async () => {
+  const names = readdirSync(new URL('../../../supabase/migrations/', import.meta.url)).filter((file) => file.endsWith('.sql')).sort();
+  const migration = '20261219000600_remote_encryption_metadata.sql';
+  expect(names).toContain(migration);
+  expect(names.at(-1)).toBe(migration);
+  const db = new PGlite();
+  try {
+    await db.exec(`create role anon; create role authenticated; create schema auth; create schema realtime;
+      create table auth.users (id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+      create table realtime.messages (id uuid primary key default gen_random_uuid(), topic text, extension text);
+      create function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
+      alter table realtime.messages enable row level security;
+      grant usage on schema auth, realtime to authenticated;
+      insert into auth.users values ('${ann}'), ('${bob}');`);
+    const sql = (name: string) => readFileSync(new URL(name, new URL('../../../supabase/migrations/', import.meta.url)), 'utf8');
+    for (const name of names.filter((file) => file < migration)) await db.exec(sql(name));
+    const server = async (owner: string, name: string, key: string) => (await db.query<{ id: string }>(
+      `insert into public.remote_servers (owner_id, name, host_key) values ($1, $2, $3) returning id`, [owner, name, hostKey(key)])).rows[0].id;
+    const permissions = async (id: string, role: string) => (await db.query<{ permissions: string[]; talkgroups: number[] | null }>(
+      'select permissions, talkgroups from public.remote_roles where server_id = $1 and id = $2', [id, role])).rows[0];
+    const untouched = await server(ann, 'Untouched', 'A');
+    const edited = await server(bob, 'Edited', 'B');
+
+    // Before: the name is refused, and only 13 permissions are allowed.
+    await expect(db.query(`insert into public.remote_roles (server_id, id, name, permissions) values ($1, 'ops', 'Ops', array['live.encryption'])`, [untouched]))
+      .rejects.toThrow();
+
+    // An owner customised Owner (a talkgroup list) and Operator (added control.lists) on one server; the other is as seeded.
+    await db.query(`update public.remote_roles set talkgroups = '{5}' where server_id = $1 and id = 'owner'`, [edited]);
+    await db.query(`update public.remote_roles set permissions = array_append(permissions, 'control.lists') where server_id = $1 and id = 'operator'`, [edited]);
+    const before = {
+      listener: await permissions(untouched, 'listener'), monitor: await permissions(untouched, 'monitor'), feed: await permissions(untouched, 'feed'),
+      editedOwner: await permissions(edited, 'owner'), editedOperator: await permissions(edited, 'operator'),
+    };
+    // Set equality, not order, decides "untouched": reorder one Operator.
+    await db.query(`update public.remote_roles set permissions = array(select p from unnest(permissions) p order by p desc) where server_id = $1 and id = 'operator'`, [untouched]);
+
+    await db.exec(sql(migration));
+    for (const role of ['owner', 'operator'] as const) {
+      expect((await permissions(untouched, role)).permissions).toContain('live.encryption');
+      expect((await permissions(edited, role)).permissions).not.toContain('live.encryption');
+    }
+    expect(await permissions(edited, 'owner')).toEqual(before.editedOwner);
+    expect(await permissions(edited, 'operator')).toEqual(before.editedOperator);
+    expect(await permissions(untouched, 'listener')).toEqual(before.listener);
+    expect(await permissions(untouched, 'monitor')).toEqual(before.monitor);
+    expect(await permissions(untouched, 'feed')).toEqual(before.feed);
+    // The upgraded rows equal the app's built-ins.
+    for (const role of ['owner', 'operator'] as const) {
+      expect([...(await permissions(untouched, role)).permissions].sort()).toEqual([...builtinRoles[role].permissions].sort());
+    }
+
+    // Running it again changes nothing, and no permission is listed twice.
+    await db.exec(sql(migration));
+    expect((await permissions(untouched, 'owner')).permissions.filter((name) => name === 'live.encryption')).toHaveLength(1);
+    expect((await permissions(untouched, 'operator')).permissions.filter((name) => name === 'live.encryption')).toHaveLength(1);
+
+    // After: the new name and all 14 are accepted, an unknown one and a 15th entry are not.
+    const all = ['live.view', 'live.spectrum', 'live.encryption', 'audio.listen', 'audio.talkgroups', 'audio.decrypted', 'audio.record',
+      'history.events', 'history.recordings', 'control.tune', 'control.trunking', 'control.lists', 'control.session', 'members.manage'];
+    expect(all).toHaveLength(14);
+    await db.query(`insert into public.remote_roles (server_id, id, name, permissions) values ($1, 'ops', 'Ops', $2)`, [untouched, all]);
+    await expect(db.query(`insert into public.remote_roles (server_id, id, name, permissions) values ($1, 'bad', 'Bad', array['live.keys'])`, [untouched])).rejects.toThrow();
+    await expect(db.query(`insert into public.remote_roles (server_id, id, name, permissions) values ($1, 'many', 'Many', $2)`, [untouched, [...all, 'live.view']])).rejects.toThrow();
+
+    // The replaced seed function is still locked down.
+    const fn = (await db.query<{ definer: boolean; config: string[] | null }>(`select prosecdef as definer, proconfig as config from pg_proc where proname = 'remote_seed_roles'`)).rows[0];
+    expect(fn.definer).toBe(true);
+    expect(fn.config).toContain('search_path=""');
+    expect((await db.query<{ ok: boolean }>(`select has_function_privilege('authenticated', 'public.remote_seed_roles()', 'execute') as ok`)).rows[0].ok).toBe(false);
+  } finally { await db.close(); }
+}, 40000);
+
 test('owners manage their servers; nobody else reads, changes or deletes them', async () => {
   const { db, as, rows, server } = await setup();
   try {

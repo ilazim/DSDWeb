@@ -194,7 +194,8 @@ export class ClientMix {
   #setAudible(sources: readonly Frame[]) {
     this.#lastSources = sources;
     const calls = sources.flatMap((source) => source.calls);
-    const signature = JSON.stringify(calls.map(({ callId, slot, tg_id, tg_text, protocol_label, kind }) => [callId, slot, tg_id, tg_text, protocol_label, kind]));
+    const signature = JSON.stringify(calls.map(({ callId, slot, tg_id, tg_text, protocol_label, kind, enc, decrypted }) =>
+      [callId, slot, tg_id, tg_text, protocol_label, kind, enc, decrypted]));
     if (signature === this.#signature) return;
     this.#signature = signature;
     this.#sendAudible(calls);

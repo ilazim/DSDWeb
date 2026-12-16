@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { maxDelaySeconds, permissions, receiverIdPattern } from './permissions';
 import { utf8Length } from './encoding';
 
-export const PROTOCOL_VERSION = 2;
+/** 3: the `live.encryption` permission and the encrypted/decrypted marker on `audible` entries. Strict schemas reject both in v2. */
+export const PROTOCOL_VERSION = 3;
 
 /** Engine telemetry topics that may be streamed. `result` is per-requester and never broadcast. */
 export const topics = ['status', 'system', 'call', 'event', 'metrics', 'quality', 'positions'] as const;
@@ -73,6 +74,9 @@ const audibleCall = z.strictObject({
   tg_id: z.number().int().min(0).max(0xffffff),
   tg_text: text(64).optional(),
   protocol_label: text(32).optional(),
+  /** Present only for an encrypted call the client hears, which means the host applied a key. No more than that is claimed. */
+  enc: z.literal(true).optional(),
+  decrypted: z.literal(true).optional(),
 });
 export type AudibleCall = z.infer<typeof audibleCall>;
 
@@ -160,6 +164,8 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   message('audible', {
     delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000),
     calls: z.array(audibleCall).max(limits.audibleCalls),
+    /** For a role without Encryption metadata: how many encrypted calls with a key applied are audible. Nothing identifies them. */
+    encrypted: z.number().int().min(1).max(limits.audibleCalls).optional(),
   }),
   /** The state of the receiver this client is served by. Sent on change and every few seconds, so the age of the last decode stays current. */
   message('health', {

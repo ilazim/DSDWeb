@@ -28,7 +28,7 @@ export interface EngineOptions {
   apiReady?: () => boolean;
   voiceGeneration?: () => number;
   voiceOutput?: (slot: number, epoch: number, generation: number, tg: number, src: number, enc: number,
-    reason: number, samplePos: number, samples?: Int16Array) => void;
+    reason: number, samplePos: number, samples?: Int16Array, decryptable?: number, algid?: number, kid?: number) => void;
   visualWrite?: (spectrum: Float32Array, rate: number, constellation: Float32Array, eye: Float32Array, sps: number) => void;
 }
 

@@ -46,8 +46,14 @@ export interface TaggedAudioSource extends Pick<TaggedPcmBlock, 'callId' | 'gene
   src: number | null;
   enc: boolean | null;
   kind: NonNullable<CallInfo['kind']>;
-  /** Host stream policy has approved this PCM, including verified native decryption if protected. */
+  /** Host stream policy has approved this PCM. */
   streamAllowed: boolean;
+  /**
+   * For an encrypted call: the decoder applied a key to its frames (its own verdict, after the keyring chose the key for the
+   * call's key id or talkgroup). Without it the PCM is the decoder's noise or silence and is never forwarded. It says a key is
+   * applied, not that the audio is intelligible: a wrong key decrypts to noise and still counts.
+   */
+  decryptable?: boolean;
   priority?: number;
   tgText?: string;
   protocolLabel?: string;
@@ -140,7 +146,8 @@ export class HostAudio {
       const old = current.tag;
       if (tag.lane === old.lane && tag.generation < old.generation) return;
       if (old.generation === tag.generation && old.lane === tag.lane && old.slot === tag.slot && old.tg === tag.tg
-        && old.src === tag.src && old.kind === tag.kind && old.enc === tag.enc && old.streamAllowed === tag.streamAllowed) {
+        && old.src === tag.src && old.kind === tag.kind && old.enc === tag.enc && old.streamAllowed === tag.streamAllowed
+        && old.decryptable === tag.decryptable) {
         current.tag = { ...tag };
         return;
       }
@@ -169,8 +176,10 @@ export class HostAudio {
     const tag = source.tag;
     if (!tag.streamAllowed || tag.tg === null || tag.enc === null || tag.lane !== block.lane
       || tag.generation !== block.generation || tag.slot !== block.slot) return;
+    // An encrypted call with no key applied is noise or silence: it reaches no client, whatever the role.
+    if (tag.enc && tag.decryptable !== true) return;
     const call: CallInfo = { callId: tag.callId, slot: tag.slot ?? 0, tg_id: tag.tg, kind: tag.kind, enc: tag.enc,
-      tg_text: tag.tgText?.slice(0, 64), protocol_label: tag.protocolLabel?.slice(0, 32) };
+      tg_text: tag.tgText?.slice(0, 64), protocol_label: tag.protocolLabel?.slice(0, 32), ...(tag.enc && { decrypted: true }) };
     const listeners = new Set([...this.#entries].filter((entry) => entry.receiver === receiver && entry.mix.accepts([call])));
     if (!listeners.size) {
       source.resampler.reset();

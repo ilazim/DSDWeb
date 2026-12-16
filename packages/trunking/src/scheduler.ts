@@ -38,6 +38,10 @@ interface Call {
   muted: boolean;
   record?: boolean;
   stream?: boolean;
+  /** What the voice decoder reported for the call's frames: a key is applied, and its ALG ID and key id (identifiers only). */
+  decryptable: boolean;
+  algid: number | null;
+  kid: number | null;
   priority: number;
   assignedAtMs: number;
   startedAtMs: number | null;
@@ -253,6 +257,9 @@ export class Scheduler {
       startedAtMs: null,
       lastGrantAtMs: now,
       lastVoiceAtMs: now,
+      decryptable: false,
+      algid: null,
+      kid: null,
       decoderCallId: null,
       endedAtMs: null,
     };
@@ -284,6 +291,9 @@ export class Scheduler {
     if (event.tg !== null) call.grant = { ...call.grant, tg: event.tg, src: event.src ?? call.grant.src };
     else if (event.src !== null) call.grant = { ...call.grant, src: event.src };
     if (event.enc !== null) call.grant = { ...call.grant, enc: event.enc };
+    call.decryptable = event.enc === true && event.decryptable;
+    call.algid = event.algid;
+    call.kid = event.kid;
 
     call.lastVoiceAtMs = now;
     // A late entry can reach a pending slot before its start; that voice opens the call.
@@ -561,6 +571,9 @@ export class Scheduler {
       muted: call.muted,
       record: call.record,
       stream: call.stream,
+      decryptable: call.decryptable,
+      algid: call.algid,
+      kid: call.kid,
       priority: call.priority,
       startedAtMs: call.startedAtMs,
       assignedAtMs: call.assignedAtMs,

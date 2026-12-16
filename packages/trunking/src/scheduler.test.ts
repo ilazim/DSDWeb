@@ -29,7 +29,8 @@ function setup(policy: Partial<Policy> = {}, extra: Partial<SchedulerOptions> = 
     tg: 100, src: 500, enc: false, emergency: false, update: false, atMs: clock.value, ...change,
   });
   const voice = (lane: string, generation: number, state: VoiceCallEvent['state'], change: Partial<VoiceCallEvent> = {}): VoiceCallEvent => ({
-    lane, generation, callId: `vc-${lane}`, slot: 0, state, tg: 100, src: 500, enc: false, atMs: clock.value, ...change,
+    lane, generation, callId: `vc-${lane}`, slot: 0, state, tg: 100, src: 500, enc: false, decryptable: false, algid: null, kid: null,
+    atMs: clock.value, ...change,
   });
   const of = <T extends SchedulerEvent['type']>(type: T) =>
     events.filter((event): event is Extract<SchedulerEvent, { type: T }> => event.type === type);

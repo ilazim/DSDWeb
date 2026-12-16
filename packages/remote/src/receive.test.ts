@@ -8,6 +8,7 @@ import { builtinRoles, type Role } from './permissions';
 import { envelope, type ReceivePreferences } from './protocol';
 import { linkPair } from './testing';
 
+const everything: ReceivePreferences = { selection: { kind: 'allAllowed' }, audioMode: 'mix' };
 const only = (...ids: number[]): ReceivePreferences => ({ selection: { kind: 'only', ids }, audioMode: 'mix' });
 const slot = (tg_id: number, kind = 2, enc: boolean | null = false) => ({ tg_id, kind, enc, slot: 0, state: 2 });
 const row = (target_id: number, extra = {}) => ({ target_id, category: 2, gi: 0, enc: 0, ring: 'r', slot: 0, push: target_id, ...extra });
@@ -41,12 +42,48 @@ test('the first snapshot and audible label use signed preferences; role edits re
   client.close();
 });
 
+test('audible: audio.decrypted alone hears an encrypted call but is told nothing that identifies it; Encryption metadata adds the call', async () => {
+  const hears: Role = { name: 'Hears', permissions: ['audio.listen', 'audio.decrypted'] };
+  const calls = [
+    { slot: 0, tg_id: 100, kind: 'group' as const, enc: true, decrypted: true, callId: 'enc-one', tg_text: 'Secret TG', protocol_label: 'DMR' },
+    { slot: 1, tg_id: 200, kind: 'group' as const, enc: false, callId: 'clear-one', tg_text: 'Dispatch' },
+    // A call with no key applied is never audible, so it is not counted either, even if it were offered.
+    { slot: 1, tg_id: 300, kind: 'group' as const, enc: true, decrypted: false, callId: 'enc-two' },
+  ];
+  const audible = async (authorized: Role) => {
+    const { host, client, links } = await setup(everything, authorized);
+    host.onReady(() => { host.publishAudible(0, calls); });
+    await client.connect();
+    const frames = links.host.reliable.sent.map((raw) => JSON.parse(raw)).filter((message) => message.type === 'audible');
+    client.close();
+    return frames;
+  };
+  const [anonymous] = await audible(hears);
+  expect(anonymous.calls).toEqual([{ slot: 1, tg_id: 200, kind: 'group', callId: 'clear-one', tg_text: 'Dispatch' }]);
+  expect(anonymous.encrypted).toBe(1);
+  expect(JSON.stringify(anonymous)).not.toMatch(/enc-one|enc-two|Secret TG|"tg_id":100|"tg_id":300|"enc":true|"decrypted"/);
+  const [named] = await audible({ ...hears, permissions: [...hears.permissions, 'live.encryption'] });
+  expect(named.calls.map((entry: { callId: string }) => entry.callId)).toEqual(['enc-one', 'clear-one']);
+  expect(named).not.toHaveProperty('encrypted');
+  // Nothing encrypted audible: the frame has no count at all.
+  const { host, client, links } = await setup(everything, hears);
+  host.onReady(() => { host.publishAudible(0, [calls[1]]); });
+  await client.connect();
+  expect(links.host.reliable.sent.map((raw) => JSON.parse(raw)).find((message) => message.type === 'audible')).not.toHaveProperty('encrypted');
+  client.close();
+});
+
 test('call policy refuses private, unknown, and protected identities and projects event updates', () => {
   const selection = only(100).selection;
   const frame = { ...call, slots: [slot(100), slot(100, 3), slot(100, 0), slot(100, 2, true), slot(100, 2, null), slot(200)] };
-  expect(filterFrame(role, 'call', frame, undefined, selection)?.slots).toEqual([slot(100)]);
-  const scope = { ...role, permissions: [...role.permissions, 'audio.decrypted'] } satisfies Role;
-  expect(filterFrame(scope, 'call', frame, undefined, selection)?.slots).toEqual([slot(100), slot(100, 2, true)]);
+  // Operator holds Encryption metadata: it sees the encrypted call as metadata (red: no audio), never the unknown one.
+  expect(filterFrame(role, 'call', frame, undefined, selection)?.slots).toEqual([slot(100), { ...slot(100, 2, true), decrypted: false }]);
+  const plain = { ...role, permissions: role.permissions.filter((permission) => permission !== 'live.encryption') } satisfies Role;
+  expect(filterFrame(plain, 'call', frame, undefined, selection)?.slots).toEqual([slot(100)]);
+  // audio.decrypted lets a role hear a call, not learn who is on it: the encrypted slot is not listed, only counted.
+  const scope = { ...plain, permissions: [...plain.permissions, 'audio.decrypted'] } satisfies Role;
+  expect(filterFrame(scope, 'call', frame, undefined, selection)?.slots).toEqual([slot(100)]);
+  expect(filterFrame(scope, 'call', frame, undefined, selection)).toMatchObject({ encrypted: 1, decrypted: 0 });
   const candidate = row(100, { event: 'another group appears in this compound description', tgt_str: 'another label' });
   const event = (value: unknown) => filterFrame(role, 'event', { type: 'event', update: true, row: value }, undefined, selection);
   expect(event(candidate)).toEqual({ type: 'event', update: true, row: { target_id: 100, category: 2, ring: 'r', slot: 0, push: 100 } });
@@ -100,9 +137,10 @@ test('a call that becomes protected while get is pending cannot leave from a sta
   await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
   host.publish('call', { ...call, slots: [slot(100, 2, true)] });
   complete({ what: 'call', data: call });
-  await expect(pending).resolves.toMatchObject({ what: 'call', data: { slots: [] } });
+  // Operator sees the call's metadata but never its audio: it is red.
+  await expect(pending).resolves.toMatchObject({ what: 'call', data: { slots: [{ enc: true, decrypted: false }] } });
   execute.mockResolvedValueOnce({ what: 'call', data: call });
-  await expect(client.request('get', { what: 'call' })).resolves.toMatchObject({ what: 'call', data: { slots: [] } });
+  await expect(client.request('get', { what: 'call' })).resolves.toMatchObject({ what: 'call', data: { slots: [{ enc: true, decrypted: false }] } });
   client.close();
 });
 

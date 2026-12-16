@@ -6,7 +6,7 @@ import { createSpanAudio } from './span-audio';
 const call = (id: string, priority: number, muted = false): CallView => ({
   callId: id, decoderCallId: id, site: 'test', freqHz: 500_000_000 + priority * 12_500, slot: 0,
   protocol: 'dmr', kind: 'group', tg: priority, src: null, enc: false, emergency: false, lane: id, generation: 1,
-  state: 'active', muted, priority, startedAtMs: 0, assignedAtMs: 0, lastGrantAtMs: 0,
+  state: 'active', muted, decryptable: false, algid: null, kid: null, priority, startedAtMs: 0, assignedAtMs: 0, lastGrantAtMs: 0,
 });
 const block = (samplePos: number, value: number) => ({ samplePos, samples: new Int16Array(160).fill(value) });
 const pick = (calls: readonly CallView[], mode: PlaybackMode) => {

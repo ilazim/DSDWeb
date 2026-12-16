@@ -25,6 +25,11 @@ export interface VoiceCallEvent {
   tg: number | null;
   src: number | null;
   enc: boolean | null;
+  /** For an encrypted call: the decoder applied a key to its frames. It says a key is applied, not that the audio is intelligible. */
+  decryptable: boolean;
+  /** The call's ALG ID and key id, identifiers only, for an encrypted call. */
+  algid: number | null;
+  kid: number | null;
   reason?: 'terminator' | 'timeout' | 'reset';
   atMs: number;
 }

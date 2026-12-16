@@ -9,6 +9,8 @@ export interface CallInfo extends CallIdentity {
   callId?: string;
   tg_text?: string;
   protocol_label?: string;
+  /** Set by the host for an encrypted call whose audio it forwards: the decoder applied a key. It does not say the audio is intelligible. */
+  decrypted?: boolean;
 }
 
 interface Tracked { info: CallInfo; active: boolean; endedAt: number }

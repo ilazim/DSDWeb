@@ -50,6 +50,7 @@ Error codes: `bad_message`, `unsupported_version`, `too_large`, `unauthorized`, 
 | --- | :-: | :-: | :-: | :-: | :-: |
 | `live.view` | ✓ | ✓ | ✓ | ✓ | |
 | `live.spectrum` | ✓ | ✓ | | ✓ | |
+| `live.encryption` | ✓ | ✓ | | | |
 | `audio.listen` | ✓ | ✓ | ✓ | | ✓ |
 | `audio.talkgroups` | | | | | ✓ |
 | `audio.decrypted` | | | | | |
@@ -76,7 +77,12 @@ or receiver list changes. A client loses access to a removed or newly disallowed
 - Only listed fields are copied. A field the engine adds later stays on the host until it is listed in `filter.ts`.
 - Calls, event rows and history items outside the role's talkgroups are removed. Positions carry no talkgroup, so limited roles get none.
 - Key material never leaves, for any role: any field whose name looks like key material is dropped at any depth, and no command can load, set or read keys.
-- Encrypted calls and recordings need `audio.decrypted`.
+- Encrypted audio and recordings need `audio.decrypted`. **Identifying an encrypted call on the live stream needs `live.encryption`, a separate permission: `audio.decrypted` lets a role hear it, nothing more.**
+- Every role that receives `call` frames learns, as `encrypted` and `decrypted` counts with no identity, that encrypted calls are on the air inside its talkgroup limits and receive selection (muted talkgroups are respected for audio-only roles). Only `enc === true` counts; an unknown call is never announced. A role without `live.encryption` gets nothing else about them: no slot, call id, talkgroup, radio, label, algorithm or key id, whether it holds `audio.decrypted` or not. `decrypted` counts the ones whose audio that client is actually given (a key applied, `audio.listen`, `audio.decrypted`, in scope, a mode that carries audio).
+- The `audible` message follows the same split. Without `live.encryption`, a call that is encrypted is not listed; the message carries `encrypted: n`, the number of audible encrypted calls with a key applied, so a role in Audio only mode (no `call` frames) still learns that an encrypted call is playing and decrypted. Clear calls are listed as before.
+- `live.encryption` ("Encryption metadata") adds the call itself for encrypted calls: the same slot fields a clear call shows, plus `enc_alg` (0-255) and `enc_kid` (0-65535) for roles with `live.view`. A holder without `live.view` gets only the audio slot fields, so never a radio ID or name. It does not allow listening.
+- Live `event` rows that are encrypted, and the followed voice channel in `status` and `system` (`vc_freq_hz`, `trunk_tuned`), need `live.encryption` too. **Not changed by this work:** history events and recordings still follow `audio.decrypted` (and their own `history.*` permissions), so a role with `audio.decrypted` and `history.events` can still read identifiers of encrypted calls from history. That was out of scope and is called out in the pull request.
+- Each encrypted call a role can see carries `decrypted`. It is true only when the decoder applied a key to the call's frames and this client's role, scope and bandwidth mode deliver its audio; otherwise it is false and no audio for that call reaches any client. It says a key is applied, not that the audio is intelligible: a wrong key decrypts to noise and is still green.
 - Spectrum needs `live.spectrum` and is dropped, not queued, when the channel is congested.
 - `decideCommand(role, command, params)` allows a command only if it is in the table, the role has its permission, and its params match exactly. Unknown commands, including `subscribe`, `list_commands` and anything key-related, are refused for every role.
 - A command reply is reduced to `cmd` and `status`; `get` replies are filtered like live frames. Failures say only `command failed`.

@@ -2,6 +2,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum } from './filter';
 import { builtinRoles, canReceiveAudio, parseRole, permissions, type Role } from './permissions';
+import type { BandwidthMode, ReceiveSelection } from './protocol';
 
 const { owner, operator, listener, monitor, feed } = builtinRoles;
 const nothing: Role = { name: 'None', permissions: [] };
@@ -14,10 +15,11 @@ const callFrame = { type: 'call', seq: 1, slots: [slot(100), slot(200)] };
 describe('built-in roles', () => {
   test('match the documented permission sets', () => {
     expect(owner.permissions).toEqual(permissions.filter((permission) => permission !== 'audio.talkgroups' && permission !== 'audio.decrypted'));
+    expect(owner.permissions).toContain('live.encryption');
     expect(listener.permissions).toEqual(['live.view', 'audio.listen']);
     expect(monitor.permissions).toEqual(['live.view', 'live.spectrum']);
     expect(feed.permissions).toEqual(['audio.listen', 'audio.talkgroups']);
-    expect(operator.permissions).toEqual(['live.view', 'live.spectrum', 'audio.listen', 'history.events', 'history.recordings', 'control.tune', 'control.trunking']);
+    expect(operator.permissions).toEqual(['live.view', 'live.spectrum', 'live.encryption', 'audio.listen', 'history.events', 'history.recordings', 'control.tune', 'control.trunking']);
   });
 
   test('no built-in role has audio.decrypted', () => {
@@ -226,5 +228,199 @@ describe('history', () => {
     const granted = { ...role, permissions: [...role.permissions, 'audio.decrypted' as const] };
     expect(filterHistoryItem(granted, 'recordings', recording)).toEqual({ id: '1', tg_id: 100, enc: true });
     expect(filterHistoryItem(granted, 'recordings', { id: '2', tg_id: 7 })).toBeUndefined();
+  });
+});
+
+describe('encrypted calls', () => {
+  const enc = (tg: number, extra: Record<string, unknown> = {}) => slot(tg, { enc: true, decryptable: true, algid: 37, kid: 1234, ...extra });
+  const frame = (...slots: object[]) => ({ type: 'call', seq: 1, slots });
+  const withPerms = (base: Role, ...extra: Role['permissions']): Role => ({ ...base, permissions: [...base.permissions, ...extra] });
+  const plainRoles: [string, Role][] = [['Listener', listener], ['Monitor', monitor], ['Feed', { ...feed, talkgroups: [100] }]];
+  const detailed = withPerms(listener, 'live.encryption');
+  const audioDetailed = withPerms(listener, 'live.encryption', 'audio.decrypted');
+
+  test('every role that receives call frames is told, with counts and no identity', () => {
+    for (const [name, role] of plainRoles) {
+      const out = filterFrame(role, 'call', frame(enc(100)));
+      expect(out, name).toMatchObject({ encrypted: 1, decrypted: 0 });
+      expect((out?.slots as object[]).filter((entry) => 'enc' in entry), name).toEqual([]);
+      expect(JSON.stringify(out), name).not.toMatch(/1234|37|enc_|"enc"/);
+    }
+    expect(filterFrame(nothing, 'call', frame(enc(100)))).toBeUndefined();
+  });
+
+  test('without Encryption metadata a role sees no encrypted slot, even with audio.decrypted: it only hears, and is counted', () => {
+    expect(filterFrame(listener, 'call', frame(enc(100)))?.slots).toEqual([]);
+    const out = filterFrame(withPerms(listener, 'audio.decrypted'), 'call', frame(enc(100, { kid: 4321, algid: 38, src_id: 77, src_text: 'Unit', src_label: 'Alice', callId: 'abc' })));
+    expect(out?.slots).toEqual([]);
+    expect(out).toMatchObject({ encrypted: 1, decrypted: 1 });
+    expect(JSON.stringify(out)).not.toMatch(/4321|\b38\b|\b77\b|Unit|Alice|abc|"tg_id"|"slot"|"callId"|enc_/);
+    expect(Object.keys(out!).sort()).toEqual(['decrypted', 'encrypted', 'seq', 'slots', 'type']);
+  });
+
+  describe('audio.decrypted without live.encryption', () => {
+    // A role that sees the live view and hears decrypted audio, but holds no Encryption metadata.
+    const hearer = withPerms(listener, 'audio.decrypted');
+    const clear = (tg: number, extra: Record<string, unknown> = {}) => slot(tg, { src_id: 900 + tg, src_text: 'ClearUnit', callId: `clear-${tg}`, slot: tg === 200 ? 1 : 0, ...extra });
+    const mixed = frame(enc(100, { src_id: 77, src_text: 'SecretUnit', src_label: 'Alice', callId: 'enc-call', protocol_label: 'DMR' }),
+      clear(200), enc(300, { slot: 1, decryptable: false, callId: 'enc-two', src_text: 'OtherUnit' }));
+    const identifiers = /enc-call|enc-two|SecretUnit|OtherUnit|Alice|"tg_id":100|"tg_id":300|"src_id":77|"src_id":1234|enc_alg|enc_kid|\b1234\b|\b37\b/;
+
+    test('normal mode: concurrent clear calls stay exactly as before and encrypted ones carry no identifier', () => {
+      const out = filterFrame(hearer, 'call', mixed)!;
+      expect(out.slots).toEqual([expect.objectContaining({ tg_id: 200, enc: false, src_id: 900 + 200, callId: 'clear-200' })]);
+      expect(out).toMatchObject({ encrypted: 2, decrypted: 1 });
+      expect(JSON.stringify(out)).not.toMatch(identifiers);
+      // The same frame for a holder of Encryption metadata does carry them, so the difference is the permission and nothing else.
+      expect(JSON.stringify(filterFrame(withPerms(hearer, 'live.encryption'), 'call', mixed))).toMatch(/enc-call/);
+    });
+
+    test('audio-only mode (no live.view): encrypted slots are not listed either, and clear audio labels are unchanged', () => {
+      const audioOnly: Role = { name: 'Audio', permissions: ['audio.listen', 'audio.decrypted'] };
+      const out = filterFrame(audioOnly, 'call', mixed)!;
+      expect(out.slots).toEqual([{ callId: 'clear-200', slot: 1, state: 2, kind: 2, tg_id: 200, tg_text: 'TG 200' }]);
+      expect(out).toMatchObject({ encrypted: 2, decrypted: 1 });
+      expect(JSON.stringify(out)).not.toMatch(identifiers);
+    });
+
+    test('get(call) is filtered the same way', () => {
+      const result = filterGetResult(hearer, { what: 'call', data: mixed }) as { data: Record<string, unknown> };
+      expect((result.data.slots as object[]).length).toBe(1);
+      expect(JSON.stringify(result)).not.toMatch(identifiers);
+    });
+
+    test('a bandwidth mode that carries no audio is never green, and the count stays anonymous', () => {
+      const out = filterFrame(hearer, 'call', frame(enc(100)), undefined, undefined, 'text')!;
+      expect(out).toMatchObject({ encrypted: 1, decrypted: 0, slots: [] });
+    });
+
+    test('scoping still applies to the anonymous count: out-of-scope encrypted calls change nothing', () => {
+      const limited: Role = { ...hearer, permissions: [...hearer.permissions, 'audio.talkgroups'], talkgroups: [100] };
+      expect(filterFrame(limited, 'call', frame(enc(200)))).not.toHaveProperty('encrypted');
+      expect(filterFrame(limited, 'call', frame(enc(100)))).toMatchObject({ encrypted: 1, decrypted: 1, slots: [] });
+      expect(filterFrame(hearer, 'call', frame(enc(100)), undefined, { kind: 'only', ids: [200] })).not.toHaveProperty('encrypted');
+    });
+
+    test('live event rows and the followed voice channel do not name an encrypted call either', () => {
+      const encryptedRow = { ring: 'r', slot: 0, push: 1, category: 2, gi: 0, enc: 1, source_id: 77, target_id: 100, event: 'Group call', alias: 'Alice' };
+      const live = (role: Role, row: unknown) => filterFrame(role, 'event', { type: 'event', row });
+      const viewer = withPerms(hearer, 'history.events');
+      expect(live(viewer, encryptedRow)).toBeUndefined();
+      expect(live(viewer, { ...encryptedRow, enc: 0 })).toBeDefined();
+      expect(live(withPerms(viewer, 'live.encryption'), encryptedRow)).toMatchObject({ row: { source_id: 77, target_id: 100 } });
+      const status = { type: 'status', seq: 1, vc_freq_hz: 851375000, trunk_tuned: true, protocol: 'DMR' };
+      expect(filterFrame(hearer, 'status', status)).not.toHaveProperty('vc_freq_hz');
+      expect(filterFrame(withPerms(hearer, 'live.encryption'), 'status', status)).toHaveProperty('vc_freq_hz');
+    });
+
+    // Evidence, not a guarantee: history was out of scope for this change and still follows audio.decrypted. A role with
+    // audio.decrypted and history.events / history.recordings can read identifiers of encrypted calls from history today.
+    test('KNOWN, UNCHANGED: history events and recordings still reveal encrypted calls to audio.decrypted without live.encryption', () => {
+      const historian = withPerms(hearer, 'history.events', 'history.recordings');
+      const row = { ring: 'r', slot: 0, push: 1, category: 2, gi: 0, enc: 1, source_id: 77, target_id: 100, event: 'Group call' };
+      expect(filterHistoryItem(historian, 'events', row)).toMatchObject({ source_id: 77, target_id: 100 });
+      expect(filterHistoryItem(historian, 'recordings', { id: '1', tg_id: 100, src_id: 77, enc: true })).toMatchObject({ tg_id: 100, src_id: 77 });
+      // The live stream for the same row is closed to that role.
+      expect(filterFrame(historian, 'event', { type: 'event', row })).toBeUndefined();
+    });
+
+    test('key-like fields are still removed for every role, Owner included', () => {
+      const dirty = enc(100, { aes_key: 'ff00', keyid: 'x', key: 'k', keystream: 'z', secret: 's', token: 't', rc4_key: 'r', mi: '12345678' });
+      for (const role of [hearer, withPerms(hearer, 'live.encryption'), owner, operator]) {
+        expect(JSON.stringify(filterFrame(role, 'call', frame(dirty)))).not.toMatch(/ff00|"keyid"|"key"|keystream|"secret"|"token"|rc4|12345678|aes_key/);
+      }
+    });
+  });
+
+  test('a holder of Encryption metadata sees the call and its algorithm and key id, but audio stays with audio.decrypted', () => {
+    const out = filterFrame(detailed, 'call', frame(enc(100, { src_id: 77, src_label: 'Unit' })));
+    expect(out?.slots).toEqual([expect.objectContaining({ enc: true, tg_id: 100, src_id: 77, enc_alg: 37, enc_kid: 1234, decrypted: false })]);
+    expect(canReceiveAudio(detailed, { tg_id: 100, enc: true })).toBe(false);
+  });
+
+  test('Encryption metadata without live.view never reveals radio ids or names, nor algorithm and key id', () => {
+    const audioOnly: Role = { name: 'Audio', permissions: ['audio.listen', 'live.encryption', 'audio.decrypted'] };
+    const out = filterFrame(audioOnly, 'call', frame(enc(100, { src_id: 77, src_text: 'Unit', src_label: 'Alice' })));
+    expect(out?.slots).toEqual([{ slot: 0, state: 2, kind: 2, tg_id: 100, tg_text: 'TG 100', enc: true, decrypted: true }]);
+    expect(JSON.stringify(out)).not.toMatch(/77|Unit|Alice|1234|enc_alg|enc_kid/);
+  });
+
+  test('the green state needs audio.listen, audio.decrypted, a key, a scope that allows it, and a mode that carries audio', () => {
+    const decrypted = (role: Role, extra: Record<string, unknown> = {}, selection?: ReceiveSelection, mode?: BandwidthMode) =>
+      (filterFrame(role, 'call', frame(enc(100, extra)), undefined, selection, mode)?.slots as { decrypted?: boolean }[])[0]?.decrypted;
+    expect(decrypted(audioDetailed)).toBe(true);
+    expect(decrypted(audioDetailed, { decryptable: false })).toBe(false);
+    expect(decrypted(audioDetailed, { decryptable: 'yes' })).toBe(false);
+    expect(decrypted(audioDetailed, {}, undefined, 'text')).toBe(false);
+    expect(decrypted(audioDetailed, {}, undefined, 'low')).toBe(true);
+    expect(decrypted(detailed)).toBe(false);
+    // Without audio.listen no audio is delivered, so the marker is red whatever else the role holds.
+    const silent: Role = { ...audioDetailed, permissions: audioDetailed.permissions.filter((permission) => permission !== 'audio.listen') };
+    expect(decrypted(silent)).toBe(false);
+    // A muted talkgroup gets no audio, so a role with live.view still sees the call, and it is red.
+    expect(decrypted({ ...audioDetailed, mutedTalkgroups: [100] })).toBe(false);
+  });
+
+  test('a muted talkgroup removes the call from an audio-only role, as it removes its audio', () => {
+    const audioOnly: Role = { name: 'A', permissions: ['audio.listen', 'audio.decrypted'], mutedTalkgroups: [100] };
+    const out = filterFrame(audioOnly, 'call', frame(enc(100)));
+    expect(out?.slots).toEqual([]);
+    expect(out).not.toHaveProperty('encrypted');
+  });
+
+  test('talkgroup limits and an `only` selection scope the counts: out-of-scope calls change nothing', () => {
+    const limited: Role = { ...audioDetailed, permissions: [...audioDetailed.permissions, 'audio.talkgroups'], talkgroups: [100] };
+    const calls = frame(enc(100), enc(200), enc(300, { kind: 3 }));
+    expect(filterFrame(limited, 'call', calls)).toMatchObject({ encrypted: 1, decrypted: 1 });
+    expect(filterFrame(limited, 'call', frame(enc(200), enc(300, { kind: 4 })))).not.toHaveProperty('encrypted');
+    const selection: ReceiveSelection = { kind: 'only', ids: [200] };
+    expect(filterFrame(listener, 'call', calls, undefined, selection)).toMatchObject({ encrypted: 1, decrypted: 0 });
+    expect(filterFrame(listener, 'call', frame(enc(100)), undefined, selection)).not.toHaveProperty('encrypted');
+    expect(filterFrame(audioDetailed, 'call', calls, undefined, selection)?.slots).toEqual([expect.objectContaining({ tg_id: 200 })]);
+  });
+
+  test('an unknown call is never announced, a clear call is not counted, and an idle slot is not on the air', () => {
+    const unknown = slot(100, { enc: null });
+    const clear = slot(100, { enc: false });
+    expect(filterFrame(listener, 'call', frame(unknown, clear))).not.toHaveProperty('encrypted');
+    expect(filterFrame(listener, 'call', frame(enc(100, { state: 1 }), enc(100, { state: 3 })))).not.toHaveProperty('encrypted');
+    expect(filterFrame(listener, 'call', frame(enc(100, { enc: 1 })))).not.toHaveProperty('encrypted');
+  });
+
+  test('two simultaneous calls are judged one by one, and the counts add up', () => {
+    const out = filterFrame(audioDetailed, 'call', frame(enc(100), enc(200, { slot: 1, decryptable: false }), slot(300, { slot: 2 })));
+    expect(out).toMatchObject({ encrypted: 2, decrypted: 1 });
+    expect((out?.slots as { tg_id: number; decrypted?: boolean }[]).map((entry) => [entry.tg_id, entry.decrypted])).toEqual([[100, true], [200, false], [300, undefined]]);
+  });
+
+  test('new fields are deny-by-default: nothing else the engine adds leaves, and key material never does, for any role', () => {
+    const dirty = enc(100, { aes_key: 'ff00', keyid: 'x', key: 'k', keystream: 'z', enc_key: 'k', kid_hex: 'aa', secret: 's', token: 't', rc4_key: 'r', mi: '12345678', extra: 'x' });
+    for (const role of [owner, operator, listener, monitor, feed, detailed, audioDetailed, { ...owner, permissions: permissions.filter((item) => item !== 'audio.talkgroups') }]) {
+      const text = JSON.stringify(filterFrame({ ...role, talkgroups: role === feed ? [100] : role.talkgroups }, 'call', frame(dirty)));
+      expect(text).not.toMatch(/ff00|"keyid"|"key"|keystream|enc_key"|kid_hex|secret|token|rc4|12345678|"extra"|"aes_key"/);
+    }
+    const out = filterFrame(audioDetailed, 'call', frame(dirty))!;
+    expect(Object.keys(out).sort()).toEqual(['decrypted', 'encrypted', 'seq', 'slots', 'type']);
+    const [entry] = out.slots as object[];
+    expect(Object.keys(entry).filter((name) => !Object.keys(slot(100)).includes(name)).sort()).toEqual(['decrypted', 'enc_alg', 'enc_kid']);
+    // Only the fields a clear call would show, plus the marker and the two validated integers.
+    expect(Object.keys(entry).every((name) => ['slot', 'state', 'protocol_label', 'tg_id', 'src_id', 'kind', 'tg_text', 'src_text', 'enc',
+      'decrypted', 'enc_alg', 'enc_kid'].includes(name))).toBe(true);
+  });
+
+  test('the algorithm and key id are whole numbers in range or they are dropped', () => {
+    for (const bad of [{ algid: 256 }, { algid: -1 }, { algid: 1.5 }, { algid: '37' }, { kid: 65536 }, { kid: '0xff' }, { kid: -2 }, { kid: Number.NaN }]) {
+      const out = filterFrame(detailed, 'call', frame(enc(100, bad)));
+      const entry = (out?.slots as Record<string, unknown>[])[0];
+      expect(Object.keys(bad)[0] === 'algid' ? entry.enc_alg : entry.enc_kid).toBeUndefined();
+    }
+    const edge = (filterFrame(detailed, 'call', frame(enc(100, { algid: 255, kid: 65535 })))?.slots as Record<string, unknown>[])[0];
+    expect(edge).toMatchObject({ enc_alg: 255, enc_kid: 65535 });
+  });
+
+  test('the engine frame is not modified', () => {
+    const input = structuredClone(frame(enc(100)));
+    filterFrame(audioDetailed, 'call', input);
+    expect(input).toEqual(frame(enc(100)));
   });
 });

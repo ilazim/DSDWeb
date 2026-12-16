@@ -16,8 +16,11 @@ self.onmessage = async ({ data }: MessageEvent<RtlWorkerStart & { failOpen?: boo
   let bias = false;
   let rate = 0;
   let retuning = false;
+  // A spec can ask for the capture to play over and over (response header `x-fixture-loop: 1`), so its calls stay on air.
+  let loop = false;
   const spanIq = data.rawTap && await fetch('/fixture-span.cu8').then(response => {
     if (!response.ok) throw new Error(`Fake RTL span: HTTP ${response.status}`);
+    loop = response.headers.get('x-fixture-loop') === '1';
     return response.arrayBuffer();
   }).catch(error => { self.postMessage({ type: 'error', message: String(error) }); });
   if (data.rawTap && !spanIq) { self.postMessage({ type: 'closed' }); return; }
@@ -39,8 +42,9 @@ self.onmessage = async ({ data }: MessageEvent<RtlWorkerStart & { failOpen?: boo
       await new Promise(resolve => setTimeout(resolve, spanIq ? nextTransfer - performance.now() : duration));
       pending--;
       if (disconnected) throw new DOMException('USB bulk transfer failed', 'NetworkError');
-      const usable = spanIq ? Math.min(block.length, spanIq.byteLength - offset) : 0;
-      const dataView = spanIq && usable === block.length ? new DataView(spanIq, offset, usable) : new DataView(block.buffer);
+      const at = spanIq && loop ? offset % (Math.floor(spanIq.byteLength / block.length) * block.length) : offset;
+      const usable = spanIq ? Math.min(block.length, spanIq.byteLength - at) : 0;
+      const dataView = spanIq && usable === block.length ? new DataView(spanIq, at, usable) : new DataView(block.buffer);
       return { status: 'ok', data: dataView };
     },
   } as unknown as USBDevice;

@@ -6,14 +6,17 @@ import { join, resolve } from 'node:path';
 const span = { centerHz: 600_288_000, controlHz: 600_000_000, voiceHz: 600_150_000, secondHz: 600_400_000, rateHz: 1_152_000 };
 
 /** Synthesize the RTL tap with one DMR control carrier and two overlapping independent voice carriers. */
-export function makeSpanFixture(dir, { long = false } = {}) {
+export function makeSpanFixture(dir, { long = false, aesKey } = {}) {
   const generator = resolve('packages/engine/dist/test/dsd-web-dmr-fixture.cjs');
   const command = (...args) => execFileSync(process.execPath, [generator, ...args], { cwd: dir, timeout: 10_000 });
   for (const file of ['dual.wav', 'single.wav']) rmSync(join(dir, file), { force: true });
   // A longer call gives cold voice workers time to start while the control channel and both calls are still on air.
   const voiceSeconds = long ? '7' : '3';
+  // With `aesKey` (64 hex digits, made by the caller for this run) the dual carrier's two slots are AES-256 encrypted with key ids
+  // 7 and 8, so a keyring can hold one and not the other. The single carrier stays clear, so a clear call is on air with them.
+  const encrypted = (kid) => aesKey ? ['--alg', 'aes256', '--key', aesKey, '--kid', String(kid)] : [];
   command('span');
-  command('-t', voiceSeconds, '-o', 'dual.wav', '--s1', 'voice', '--s2', 'voice', '--pulse', 'rc');
+  command('-t', voiceSeconds, '-o', 'dual.wav', '--s1', 'voice', '--s2', 'voice', '--pulse', 'rc', ...encrypted(7));
   command('-t', voiceSeconds, '-o', 'single.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '102', '--src', '1003');
 
   const factor = span.rateHz / 48_000;
@@ -44,5 +47,5 @@ export function makeSpanFixture(dir, { long = false } = {}) {
   }
   add('dual.wav', span.voiceHz, span.rateHz / 2);
   add('single.wav', span.secondHz, span.rateHz / 2);
-  writeFileSync(join(dir, long ? 'dmr-span-long.cu8' : 'dmr-span.cu8'), Uint8Array.from(iq, value => Math.round(127.5 + 127.5 * value)));
+  writeFileSync(join(dir, `${aesKey ? 'enc-' : ''}${long ? 'dmr-span-long.cu8' : 'dmr-span.cu8'}`), Uint8Array.from(iq, value => Math.round(127.5 + 127.5 * value)));
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Channel, Link } from './channel';
 import type { CallInfo } from './audio/gate';
-import { callPolicy, effectiveSelection } from './call-policy';
+import { callPolicy, effectiveSelection, revealsEncrypted } from './call-policy';
 import { randomToken } from './encoding';
 import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum, remoteEventKey, type RadioNameLookup } from './filter';
 import { clientStatement, hostStatement, verifySignature, type Identity } from './identity';
@@ -190,7 +190,11 @@ export class HostConnection {
     const selection = this.#receiverRevision;
     this.#roleListeners.forEach((listener) => listener(role));
     this.recheckReceiver();
-    if (selection === this.#receiverRevision) this.#recordings.reset();
+    if (selection === this.#receiverRevision) {
+      this.#recordings.reset();
+      // The call frame is computed per role (details, counts and whether decrypted audio is playing), so a role edit re-sends it.
+      if (this.#latestCall !== undefined) this.publish('call', this.#latestCall);
+    }
   }
 
   onRoleChange(listener: (role: Role) => void) { this.#roleListeners.push(listener); }
@@ -213,10 +217,18 @@ export class HostConnection {
   publishAudible(delayMs: number, calls: readonly CallInfo[]): boolean {
     const role = this.#role;
     if (this.#state !== 'ready' || !role || !hasPermission(role, 'audio.listen')) return false;
-    const allowed = calls.filter(callPolicy(role, this.#receivePreferences.selection, true));
+    // An encrypted call is audible only once the host applied a key to it: one without that marker is never listed or counted.
+    const allowed = calls.filter(callPolicy(role, this.#receivePreferences.selection, true)).filter(({ enc, decrypted }) => !enc || decrypted === true);
     if (this.#mode === 'text') return false;
-    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, limits.audibleCalls)
-      .map(({ callId, slot, tg_id, tg_text, protocol_label, kind }) => ({ callId: callId?.slice(0, 128), slot, tg_id, tg_text, protocol_label, kind })) });
+    // `audio.decrypted` lets a role hear an encrypted call, not learn who is on it. Without Encryption metadata the call is not
+    // listed at all (no call id, slot, talkgroup, label or protocol): only how many are playing, as a bare count.
+    const named = revealsEncrypted(role);
+    const listed = named ? allowed : allowed.filter(({ enc }) => !enc);
+    const anonymous = named ? 0 : allowed.filter(({ enc }) => enc).length;
+    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: listed.slice(0, limits.audibleCalls)
+      .map(({ callId, slot, tg_id, tg_text, protocol_label, kind, enc, decrypted }) => ({ callId: callId?.slice(0, 128), slot, tg_id, tg_text, protocol_label, kind,
+        ...(enc && decrypted && { enc: true as const, decrypted: true as const }) })),
+      ...(anonymous > 0 && { encrypted: Math.min(anonymous, limits.audibleCalls) }) });
   }
 
   /** After a role change or a change in the receiver list: a client on a receiver it may no longer use goes back to the default one. */
@@ -319,7 +331,7 @@ export class HostConnection {
     const { reliable } = this.#options.link;
     if (this.#state !== 'ready' || !role || !reliable.open) return false;
     if (topic === 'call') this.#latestCall = data;
-    const filtered = filterFrame(role, topic, data, this.#options.radioNames?.(this.#receiver), this.#receivePreferences.selection);
+    const filtered = filterFrame(role, topic, data, this.#options.radioNames?.(this.#receiver), this.#receivePreferences.selection, this.#mode);
     if (topic === 'event') {
       const row = (data as { row?: unknown } | null)?.row;
       const key = remoteEventKey(row);
@@ -545,7 +557,7 @@ export class HostConnection {
         const topic = decision.params?.what as Topic;
         const latest = this.#latestCall;
         const data = topic === 'call' && latest !== undefined ? { what: 'call', data: latest } : result;
-        const filtered = filterGetResult(current, data, this.#options.radioNames?.(receiver), this.#receivePreferences.selection, topic);
+        const filtered = filterGetResult(current, data, this.#options.radioNames?.(receiver), this.#receivePreferences.selection, topic, this.#mode);
         if (bandwidthRevision !== this.#bandwidthRevision || !modeAllowsTopic(this.#mode, topic)) {
           return this.#reply(id, false, { code: 'denied', message: 'Unavailable in this bandwidth mode' });
         }

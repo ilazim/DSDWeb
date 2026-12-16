@@ -12,6 +12,7 @@ import {
   defaultRules, evaluateAlerts, evaluateEventAlerts, normalizeRules,
   type Alert, type AlertRules,
 } from './client-rules';
+import { encryptionCounts, type EncryptionCounts } from './encryption';
 import { clearPendingJoin } from './remote-internet';
 
 export type RemotePhase = 'idle' | 'connecting' | 'reconnecting' | 'connected' | 'closed';
@@ -20,6 +21,8 @@ export interface RemoteLive {
   status?: Record<string, any>;
   system?: Record<string, any>;
   calls: Record<string, any>[];
+  /** From the host's `call` frame: encrypted calls on the air in this client's scope. Counts only, no identity. */
+  encryption?: EncryptionCounts;
   events: Record<string, any>[];
   metrics?: Record<string, any>;
   quality?: Record<string, any>;
@@ -45,6 +48,8 @@ interface RemoteView {
   receive: { requested: ReceivePreferences; applied?: ReceiveState; pending: boolean; error: string };
   audio?: { volume: number; muted: boolean; state: string; hasTrack: boolean };
   playing: AudibleCall[];
+  /** Encrypted calls with a key applied that the host says are audible without naming them (no Encryption metadata). */
+  playingEncrypted: number;
   stats?: Awaited<ReturnType<ClientAudio['stats']>>;
   history: { items: Record<string, any>[]; next?: number; loading: boolean; error: string; loaded: boolean };
   recording: { active: boolean; bytes: number; saved: string; error: string };
@@ -74,7 +79,7 @@ function loadRules(): AlertRules {
 }
 
 export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', live: { calls: [], events: [] },
-  mode: 'full', names: {}, observedGroups: {}, receive: { requested: defaultReceivePreferences, pending: false, error: '' }, playing: [], history: emptyHistory(),
+  mode: 'full', names: {}, observedGroups: {}, receive: { requested: defaultReceivePreferences, pending: false, error: '' }, playing: [], playingEncrypted: 0, history: emptyHistory(),
   recording: { active: false, bytes: 0, saved: '', error: '' }, rules: loadRules(), alerts: [] }));
 
 export interface SavedReceiver { host: string; label: string; endpoint?: string }
@@ -193,7 +198,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, curren
   preferencesIdentity = scope;
   offer = undefined;
   useRemote.setState({ lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined,
-    live: { calls: [], events: [] }, mode: savedMode(), names: {}, observedGroups: {}, receive: { requested, pending: false, error: '' }, playing: [], history: emptyHistory(),
+    live: { calls: [], events: [] }, mode: savedMode(), names: {}, observedGroups: {}, receive: { requested, pending: false, error: '' }, playing: [], playingEncrypted: 0, history: emptyHistory(),
     recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
   alerted.clear();
   alertedEvents.clear();
@@ -212,7 +217,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, curren
     alerted.clear();
     alertedEvents.clear();
     audio?.clearPlaying();
-    useRemote.setState((view) => ({ live: { ...view.live, calls: [], events: [] }, history: emptyHistory(), alerts: [], playing: [] }));
+    useRemote.setState((view) => ({ live: { ...view.live, calls: [], events: [] }, history: emptyHistory(), alerts: [], playing: [], playingEncrypted: 0 }));
   });
   next.onEventRemove((key) => {
     if (connection !== next) return;
@@ -234,7 +239,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, curren
       alerted.clear();
       alertedEvents.clear();
       audio?.clearPlaying();
-      useRemote.setState({ receivers, live: withoutPlots({ calls: [], events: [] }), history: emptyHistory(), playing: [], observedGroups: {},
+      useRemote.setState({ receivers, live: withoutPlots({ calls: [], events: [] }), history: emptyHistory(), playing: [], playingEncrypted: 0, observedGroups: {},
         lock: undefined, health: undefined, lastDecodeAt: undefined, receive: { ...previous.receive, pending: false } });
       if (!previous.switchingReceiver) {
         void preferencesStore.load({ ...scope, receiver: receivers.current }).then((stored) => {
@@ -306,9 +311,9 @@ function startAudio(session: ClientConnection) {
   }
   audio = player;
   useRemote.setState({ audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: false } });
-  player.onPlaying(({ calls }) => {
+  player.onPlaying(({ calls, encrypted = 0 }) => {
     if (audio === player) useRemote.setState(({ observedGroups }) => ({
-      playing: calls, observedGroups: observeGroups(observedGroups, calls),
+      playing: calls, playingEncrypted: encrypted, observedGroups: observeGroups(observedGroups, calls),
     }));
   });
   void player.resume().catch(() => undefined);
@@ -335,7 +340,7 @@ function endAudio() {
   if (audio) playback = { volume: audio.volume, muted: audio.muted };
   audio?.close();
   audio = undefined;
-  useRemote.setState({ audio: undefined, stats: undefined, playing: [] });
+  useRemote.setState({ audio: undefined, stats: undefined, playing: [], playingEncrypted: 0 });
 }
 
 export function setVolume(volume: number) { if (audio) { audio.volume = volume; useRemote.setState((view) => ({ audio: view.audio && { ...view.audio, volume: audio!.volume } })); } }
@@ -357,7 +362,7 @@ export function setMode(mode: BandwidthMode) {
   if (mode === 'audio') { alerted.clear(); alertedEvents.clear(); }
   try { localStorage.setItem('dsdweb.remote.mode', mode); } catch { /* Storage may be disabled. */ }
   useRemote.setState({ mode, live: { calls: [], events: [] }, history: emptyHistory(),
-    ...(mode === 'audio' && { alerts: [], names: {} }), ...(mode === 'text' && { playing: [] }) });
+    ...(mode === 'audio' && { alerts: [], names: {} }), ...(mode === 'text' && { playing: [], playingEncrypted: 0 }) });
 }
 
 export async function applyReceivePreferences(requested: ReceivePreferences) {
@@ -700,7 +705,7 @@ function receiveLive(topic: Topic, data: Record<string, any>) {
           }
         });
         const calls = (data.slots as Record<string, any>[]).filter((call) => call.state !== 1);
-        return { live: { ...live, calls }, observedGroups: observeGroups(observedGroups, calls) };
+        return { live: { ...live, calls, encryption: encryptionCounts(data) }, observedGroups: observeGroups(observedGroups, calls) };
       }
       case 'event': {
         if (!data.row) return {};

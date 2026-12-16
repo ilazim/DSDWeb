@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { replay, results } from '../node-engine.mjs';
@@ -20,4 +21,7 @@ export default function makeWavs() {
   }
   makeSpanFixture(directory);
   makeSpanFixture(directory, { long: true });
+  // A key made for this run only. It reaches the specs through the environment and is never written to a file or printed.
+  process.env.DSDWEB_E2E_AES_KEY = randomBytes(32).toString('hex');
+  makeSpanFixture(directory, { long: true, aesKey: process.env.DSDWEB_E2E_AES_KEY });
 }
