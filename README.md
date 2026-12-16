@@ -60,10 +60,10 @@ Test coverage and remaining validation are listed separately.
 | Heard tab ([#60](https://github.com/ilazim/DSDWeb/pull/60)) | ✓ | — | Main only |
 | Five new dark themes with Graphite as default ([#64](https://github.com/ilazim/DSDWeb/pull/64)) | ✓ | — | Preview keeps dark, light, amber, red and OLED themes |
 | Hosted email sign-in and sync | — | ✓ | The preview offers sign-in and sync for channel maps, talkgroup lists and theme preference. The production site has sign-in disabled. |
-| Single-receiver WebRTC Share/Remote, host-pinned identity | — | ✓ | Available for preview testing; hosted end-to-end qualification pending |
+| Single-receiver WebRTC Share/Remote, host-pinned identity | — | ✓ | Hosted preview Chrome fixture flow verified (see Verification status); real-RF qualification still pending |
 | LAN pairing without an account | — | ✓ | Copy-paste or QR; verified with browser replay tests |
-| Internet sharing with per-member signaling | — | ◐ | Present in the preview; full connection and real-network tests pending |
-| Invites, roles, revocation, audit and control lock | — | ✓ | Host-enforced; tested with paired browsers and live access-control checks |
+| Internet sharing with per-member signaling | — | ◐ | Hosted preview Chrome fixture flow verified (see Verification status); real-network tests on two machines (LAN/public IP) still pending |
+| Invites, roles, revocation, audit and control lock | — | ✓ | Host-enforced; tested with paired browsers and live access-control checks, including revoking the hosted fixture Listener |
 | Client live data/audio, event history, local recording, alerts and bandwidth modes | — | ✓ | Tested with browser replays. Alerts cover talkgroups and emergencies; bandwidth modes are Full, Low and Audio only. |
 | Browsing and downloading recordings from the host | — | — | Separate from recording received audio locally on a permitted client |
 | Listener delay | — | ✓ | Configurable per role; exercised in the #65 browser tests |
@@ -76,9 +76,15 @@ Test coverage and remaining validation are listed separately.
 
 ## Verification status
 
-- **Verified at this snapshot:** Chrome/Edge automated replays; live Supabase access-control checks.
-- **Pending:** hosted browser end-to-end runs; a real LAN dongle, then direct internet from a
-  public-IP host; Firefox/Safari validation. The [channelizer](https://github.com/ilazim/DSDWeb/pull/66)
+- **Verified at this snapshot:** Chrome/Edge automated replays; live Supabase access-control checks; and one
+  hosted preview production-bundle Chrome fixture flow with two accounts — a registered receiver and invite
+  let a Listener join without tuning or event-history access and receive a replayed system/call, the owner
+  revoked the Listener and the client was cut off, and the temporary test row was removed. That is the
+  observed fixture flow, not a broader test-suite all-clear: a shell-wrapper reporting bug occurred only
+  after cleanup.
+- **Pending:** real-RF two-machine tests on a LAN, then direct internet from a public-IP host;
+  Firefox/Safari validation; multi-radio validation; and the full permission matrix. The
+  [channelizer](https://github.com/ilazim/DSDWeb/pull/66)
   has landed on `multi-decoder`; app integration is still pending.
 - **Foundation:** The core from phases 0–6 is implemented; account availability depends on the
   deployment, and hardening continues. Still pending: longer
