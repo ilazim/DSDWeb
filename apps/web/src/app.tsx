@@ -8,7 +8,7 @@ import { KeysPage } from './keys-page';
 import { ChannelMapsPage, TalkgroupsPage } from './list-pages';
 import { RadioLink, useRadioStatus } from './live-source-controls';
 import { RemotePage } from './remote-page';
-import { internetAvailable, pendingJoin, readJoinFragment } from './remote-internet';
+import { onJoinLink, pendingJoin } from './remote-internet';
 import { SharePanel } from './share-panel';
 import { refreshLists } from './lists-store';
 import { usePlotsSetting } from './plots-setting';
@@ -80,16 +80,7 @@ export function App() {
   const signal = usePlots(visuals, busy, resolved, plots, centerHz, markers);
 
   useEffect(() => { void refreshLists().catch(() => {}); }, []);
-  useEffect(() => {
-    if (!internetAvailable) return;
-    const openInvite = () => {
-      if (!location.hash.startsWith('#join=')) return;
-      const next = readJoinFragment();
-      if (next) { setInvite(next); setTab('remote'); }
-    };
-    window.addEventListener('hashchange', openInvite);
-    return () => window.removeEventListener('hashchange', openInvite);
-  }, []);
+  useEffect(() => onJoinLink((next) => { setInvite(next); setTab('remote'); }), []);
 
   const frequency = system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz || info.frequencyHz;
   const sync = (status?.synctype ?? system?.synctype ?? -1) >= 0 && phase === 'Decoding';

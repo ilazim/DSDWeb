@@ -50,13 +50,14 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
   };
 
   async function openSaved(access: SavedInviteAccess) {
-    if (!access.receiver || !inviteAccess) return;
+    const backend = inviteAccess;
+    if (!access.receiver || !backend) return;
     const { receiver, credential } = access;
     const hostKey = internetHostKey(receiver.server_id, receiver.host_key);
     const name = deviceName();
     const attached = await connectThrough((identity) => new InviteSignaling({ identity, hostKey, name, mailbox: {
-      sendOffer: (id, offer) => inviteAccess.sendOffer(credential, id, offer),
-      takeAnswer: (id) => inviteAccess.takeAnswer(credential, id),
+      sendOffer: (id, offer) => backend.sendOffer(credential, id, offer),
+      takeAnswer: (id) => backend.takeAnswer(credential, id),
     } }), { host: hostKey, label: receiver.name }, name, identityName(access.key));
     if (attached) rememberInternetHost(receiver.server_id, hostKey);
   }
@@ -83,12 +84,13 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
         return;
       }
       const hostKey = value.hostKey;
-      if (!inviteAccess) throw new Error('Invite-only access is unavailable.');
+      const backend = inviteAccess;
+      if (!backend) throw new Error('Invite-only access is unavailable.');
       const key = await inviteTokenHash(value.token);
       const identity = await openIdentity(identityName(key));
       const access = await withStore(async (store) => {
         const saved = await store.prepare(key);
-        const receiver = await inviteAccess.claim(value.token, hostKey, identity.publicKey, saved.credential);
+        const receiver = await backend.claim(value.token, hostKey, identity.publicKey, saved.credential);
         internetHostKey(receiver.server_id, receiver.host_key, hostKey);
         const pinned = { ...receiver, host_key: hostKey };
         await store.remember(saved, pinned);

@@ -9,11 +9,15 @@ revoke all on function public.remote_redeem_account_invite(text, text, text) fro
 create function public.remote_redeem_invite(invite_token text, device_key text, device_proof text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 begin
-  if auth.uid() is not null and exists (select 1 from public.remote_invites where not invite_only
-      and token_hash = sha256(convert_to(invite_token, 'UTF8'))) then
-    return public.remote_redeem_account_invite(invite_token, device_key, device_proof);
+  if auth.uid() is null then
+    raise exception 'Not signed in' using errcode = '42501';
   end if;
-  raise exception 'Invalid invite' using errcode = '22023';
+  -- An invite-only key never creates an account membership; it is redeemed with remote_claim_invite instead.
+  if invite_token is not null and exists (select 1 from public.remote_invites where invite_only
+      and token_hash = sha256(convert_to(invite_token, 'UTF8'))) then
+    raise exception 'Invalid invite' using errcode = '22023';
+  end if;
+  return public.remote_redeem_account_invite(invite_token, device_key, device_proof);
 end;
 $$;
 revoke all on function public.remote_redeem_invite(text, text, text) from public, anon, authenticated;
@@ -63,8 +67,9 @@ begin
   credential_digest := sha256(convert_to(credential, 'UTF8'));
   -- Serialize admission for a receiver as well as spending this invite. Lock the server first (same order as a cascaded delete).
   select s.* into srv from public.remote_servers s join public.remote_invites i on i.server_id = s.id
-    where i.token_hash = token_digest and s.host_key = expected_host_key for no key update of s;
-  select * into inv from public.remote_invites where token_hash = token_digest and server_id = srv.id for update;
+    where i.token_hash = token_digest and i.invite_only and s.host_key = expected_host_key for no key update of s;
+  -- Account invites (invite_only = false) must keep requiring a signed-in redemption, so they never match here.
+  select * into inv from public.remote_invites where token_hash = token_digest and server_id = srv.id and invite_only for update;
   if inv.id is null then
     raise exception 'Invalid or unavailable invite' using errcode = '22023';
   end if;
@@ -101,7 +106,7 @@ language plpgsql security definer set search_path = '' as $$
 begin
   if credential is null or credential !~ '^[A-Za-z0-9_-]{43}$'
      or request_id is null or request_id !~ '^[A-Za-z0-9_-]{22}$'
-     or description is null or char_length(description) not between 1 and 16384 then
+     or description is null or char_length(description) not between 1 and 32768 then
     raise exception 'Invalid receiver connection request' using errcode = '22023';
   end if;
   update public.remote_invite_grants
@@ -113,7 +118,6 @@ begin
   if not found then
     raise exception 'Invite access expired, was revoked, or already has a connection request in progress' using errcode = '22023';
   end if;
-  return request_id;
 end;
 $$;
 
@@ -154,15 +158,17 @@ $$;
 
 create function public.remote_take_invite_answer(credential text, request_id text) returns text
 language plpgsql security definer set search_path = '' as $$
-declare answer text;
+declare
+  answer text;
+  found_id uuid;
 begin
   if credential is null or credential !~ '^[A-Za-z0-9_-]{43}$' then return null; end if;
-  select answer_text into answer from public.remote_invite_grants
+  select id, answer_text into found_id, answer from public.remote_invite_grants
     where credential_hash = sha256(convert_to(credential, 'UTF8')) and offer_id = request_id
       and revoked_at is null and offer_until > clock_timestamp() and (expires_at is null or expires_at > clock_timestamp()) for update;
   if answer is not null then
-    update public.remote_invite_grants set offer_until = null, answer_text = null
-      where offer_id = request_id;
+    -- The answer is handed out once, and only to the credential that made the request.
+    update public.remote_invite_grants set offer_until = null, answer_text = null where id = found_id;
   end if;
   return answer;
 end;

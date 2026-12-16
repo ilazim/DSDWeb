@@ -125,7 +125,11 @@ test('an invite-only grant scopes signaling, locks the role, and cannot be repla
     await expect(claim(oneUse, phone.publicKey, spareCredential)).rejects.toThrow(unavailable);
     await expect(claim(oneUse, spare.publicKey, spareCredential)).rejects.toThrow(unavailable);
     await expect(claim(spareToken, phone.publicKey, phoneCredential)).rejects.toThrow(unavailable);
-    await expect(claim(token('f'), spare.publicKey, phoneCredential, otherHost.publicKey)).rejects.toThrow(unavailable);
+    // A legacy account invite never works without a sign-in, even with a fresh credential and the right host key.
+    await expect(claim(token('f'), spare.publicKey, 'c'.repeat(43), otherHost.publicKey)).rejects.toThrow(unavailable);
+    await expect(claim('short', spare.publicKey, 'c'.repeat(43))).rejects.toThrow(unavailable);
+    await expect(claim(oneUse, spare.publicKey, 'not-a-credential')).rejects.toThrow(unavailable);
+    await expect(rows('select * from public.remote_invites')).rejects.toThrow(/permission denied/);
     expect(await claim(spareToken, spare.publicKey, spareCredential)).toMatchObject([{ grant: { expires_at: expect.any(String) } }]);
     await expect(rows('select * from public.remote_invite_grants')).rejects.toThrow(/permission denied/);
     await expect(offers(receiver)).rejects.toThrow(/permission denied/);

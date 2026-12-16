@@ -233,6 +233,51 @@ test('the internet offer is answered only for the account whose channel it came 
   expect(await service.members.get(device.publicKey)).toBeUndefined();
 });
 
+test('invite grants are listed with their role, and a key that is also an account device is listed for nobody', async () => {
+  const [phone, tablet] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const rows = { serverId: server, members: [], devices: [], roles: [], grants: [
+    { id: 'g1', device_key: phone.publicKey, role_id: 'listener', expires_at: null },
+    { id: 'g2', device_key: tablet.publicKey, role_id: 'ghost', expires_at: null },
+    { id: 'g3', device_key: tablet.publicKey, role_id: 'monitor', expires_at: new Date(5).toISOString() },
+  ] };
+  expect(await buildDirectory(rows, 10)).toEqual([{ clientKey: phone.publicKey, userId: 'invite:g1', role: 'listener' }]);
+  expect(await buildDirectory({ ...rows, grants: [rows.grants[0]!, { ...rows.grants[0]!, id: 'g4' }] }, 10)).toEqual([]);
+  expect(await buildDirectory({ ...rows, grants: [{ ...rows.grants[0]!, expires_at: new Date(5).toISOString() }] }, 10)).toEqual([]);
+});
+
+test('an invite device is answered only for its own grant, is cut off when the grant is revoked, and stays out once banned', async () => {
+  const [device, hostId] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const clock = { now: 1000 };
+  const entry: DirectoryEntry = { clientKey: device.publicKey, userId: 'invite:g1', role: 'listener' };
+  let list: DirectoryEntry[] = [entry];
+  const service = new HostService({
+    identity: hostId, db: await openHostDb(`member-${counter++}`), command: vi.fn(async () => ({})), now: () => clock.now, recheckMs: 1000,
+    peer: { createPeer: () => { throw new Error('no peer'); } },
+  });
+  service.setEnabled(true);
+  let handler!: (offer: { type: 'offer'; sdp: string }, from?: { clientKey: string; name: string; userId?: string }) => Promise<unknown>;
+  service.serveSignaling({ offer: async () => { throw new Error('host only'); }, listen: (next) => { handler = next as typeof handler; return () => {}; } },
+    async () => list);
+  const offer = { type: 'offer' as const, sdp: 'v=0\r\na=fingerprint:sha-256 ' + Array(32).fill('AA').join(':') + '\r\n' };
+  // The mailbox names another grant, or an account channel, for the same key: the host does not answer.
+  await expect(handler(offer, { clientKey: device.publicKey, name: 'x', userId: 'invite:g2' })).rejects.toThrow(/not a member/);
+  await expect(handler(offer, { clientKey: device.publicKey, name: 'x', userId: ann })).rejects.toThrow(/not a member/);
+
+  const joined = await connectInternet(service, hostId, entry, device);
+  await service.recheck();
+  expect(joined.closed).not.toHaveBeenCalled();
+  list = [];
+  service.directoryChanged();
+  await tick(30);
+  expect(joined.closed).toHaveBeenCalled();
+  expect(await service.members.get(device.publicKey)).toBeUndefined();
+
+  list = [entry];
+  await service.members.put({ clientKey: device.publicKey, name: 'Phone', role: 'listener', source: 'internet', userId: entry.userId });
+  await service.ban(device.publicKey);
+  await expect(handler(offer, { clientKey: device.publicKey, name: 'x', userId: 'invite:g1' })).rejects.toThrow(/banned/);
+});
+
 test('invites: use limit, expiry, one device counting once, list and revoke', async () => {
   let clock = 1000;
   const invites = new InviteStore(await openHostDb(`inv-${counter++}`), () => clock);

@@ -63,9 +63,16 @@ export async function replay(page: Page, fixture: string) {
   await expect(page.getByRole('status')).toHaveText('Decoding');
 }
 
+/** Opens the Share tab on its offline LAN pairing controls (the Internet mode is the default when the hosted project is configured). */
+export async function openShare(host: Page) {
+  await host.getByRole('tab', { name: 'Share' }).click();
+  const lan = host.getByRole('group', { name: 'Sharing mode' }).getByRole('button', { name: 'LAN' });
+  if (await lan.count()) await lan.click();
+}
+
 /** Walks the whole manual pairing through the UI: invite, offer, review, approve, answer, connect. */
 export async function pair(host: Page, client: Page, role: string, name: string) {
-  await host.getByRole('tab', { name: 'Share' }).click();
+  await openShare(host);
   await host.getByLabel('Share this receiver').check();
   await host.getByLabel('Invite role').selectOption({ label: role });
   await host.getByLabel('Receiver name').fill('Roof receiver');
@@ -82,7 +89,7 @@ export async function pair(host: Page, client: Page, role: string, name: string)
   const offline = client.getByRole('button', { name: 'Pair without internet' });
   if (await offline.isVisible()) await offline.click();
   await client.getByLabel('Invite', { exact: true }).fill(invite);
-  await client.getByLabel('Device name').fill(name);
+  await client.getByLabel('Device name', { exact: true }).fill(name);
   await client.getByRole('button', { name: 'Create offer' }).click();
   const offer = await client.getByLabel('Offer code').inputValue();
   expect(offer).toMatch(/^dsdweb-pair1\./);

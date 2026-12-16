@@ -2,6 +2,7 @@
 import { expect, firefox, test, webkit, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { openShare } from './remote-helpers';
 
 const shots = process.env.DSDWEB_SHOT_DIR;
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
@@ -23,7 +24,7 @@ async function open(browser: Browser, url: string, width = 1280) {
 
 async function pair(host: Page, client: Page, role: string, name: string, firstTime = true) {
   if (firstTime) {
-    await host.getByRole('tab', { name: 'Share' }).click();
+    await openShare(host);
     await host.getByLabel('Share this receiver').check();
   }
   await host.getByLabel('Invite role').selectOption({ label: role });
@@ -31,8 +32,10 @@ async function pair(host: Page, client: Page, role: string, name: string, firstT
   await host.getByRole('button', { name: 'Create invite' }).click();
   const invite = await host.getByLabel('Invite text').inputValue();
   await client.getByRole('tab', { name: 'Remote' }).click();
+  const offline = client.getByRole('button', { name: 'Pair without internet' });
+  if (await offline.isVisible()) await offline.click();
   await client.getByLabel('Invite', { exact: true }).fill(invite);
-  await client.getByLabel('Device name').fill(name);
+  await client.getByLabel('Device name', { exact: true }).fill(name);
   await client.getByRole('button', { name: 'Create offer' }).click();
   await host.getByLabel('Offer code').fill(await client.getByLabel('Offer code').inputValue());
   await host.getByRole('button', { name: 'Review offer' }).click();

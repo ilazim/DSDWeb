@@ -7,7 +7,10 @@ import { defaultAdapter, syncClient } from './account-sync';
 /** Internet mode needs the hosted project. Without its configuration (the accounts flag is off) it stays hidden. */
 export const internetAvailable = Boolean(syncClient && defaultAdapter);
 export const directory = syncClient && createRemoteDirectory(syncClient);
-const inviteClient = createSyncClient(import.meta.env, { accessToken: async () => null });
+// A second client with no session: invite redemption sends only the publishable key, even in a signed-in browser.
+const inviteClient = createSyncClient({
+  VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
+}, { accessToken: async () => null });
 export const inviteAccess = inviteClient && createInviteAccess(inviteClient);
 
 const joinKey = 'dsdweb.remote.join';
@@ -50,7 +53,19 @@ function takeFromLocation() {
 if (typeof location !== 'undefined' && internetAvailable) takeFromLocation();
 
 export const pendingJoin = () => pending;
-export function readJoinFragment() { takeFromLocation(); return pending; }
+const joinListeners = new Set<(invite: InternetInvite) => void>();
+/** Calls back when an invite link is opened in an already open tab. The fragment is parsed once, so every subscriber sees it. */
+export function onJoinLink(listener: (invite: InternetInvite) => void): () => void {
+  joinListeners.add(listener);
+  return () => { joinListeners.delete(listener); };
+}
+if (typeof window !== 'undefined' && internetAvailable) {
+  window.addEventListener('hashchange', () => {
+    if (!location.hash.includes('join=')) return;
+    takeFromLocation();
+    if (pending) for (const listener of joinListeners) listener(pending);
+  });
+}
 export function clearPendingJoin() {
   pending = undefined;
   try { sessionStorage.removeItem(joinKey); } catch { /* Storage may be disabled. */ }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
-import { expectConnected, openApp, pair, replay } from './remote-helpers';
+import { expectConnected, openApp, pair, replay, openShare } from './remote-helpers';
 import { join, resolve } from 'node:path';
 
 const shots = process.env.DSDWEB_SHOT_DIR;
@@ -27,7 +27,7 @@ test('a Listener pairs through the UI, sees live identity and calls, is refused 
 
     // Reconnect as a known device, then let the receiver decode.
     await client.getByRole('button', { name: 'Reconnect' }).click();
-    await host.getByRole('tab', { name: 'Share' }).click();
+    await openShare(host);
     await host.getByLabel('Offer code').fill(await client.getByLabel('Offer code').inputValue());
     await host.getByRole('button', { name: 'Review offer' }).click();
     await expect(host.getByLabel('Pairing review').getByText('Known device')).toBeVisible();
@@ -61,7 +61,7 @@ test('a Listener pairs through the UI, sees live identity and calls, is refused 
     await expect(client.evaluate(() => (window as unknown as { dsdwebRemote: { request(c: string): Promise<unknown> } }).dsdwebRemote.request('list_commands')))
       .resolves.toEqual({ ok: false, code: 'unknown_command' });
 
-    await host.getByRole('tab', { name: 'Share' }).click();
+    await openShare(host);
     const audit = host.getByRole('table', { name: 'Audit log' });
     await expect(audit.getByRole('row', { name: /denied.*rtl_set_freq/ })).toBeVisible();
     await expect(audit.getByRole('row', { name: /denied.*list_commands/ })).toBeVisible();
@@ -128,7 +128,7 @@ test('remote controls honor the selected receiver, host opt-in, role and lock', 
     const h = host.page;
     const c = desk.page;
     const o = operator.page;
-    await h.getByRole('tab', { name: 'Share' }).click();
+    await openShare(h);
     await h.getByRole('button', { name: 'Add receiver' }).click();
     const second = h.getByRole('region', { name: 'Receiver 2', exact: true });
     const iq = resolve('third_party/dsd-neo/tests/fixtures/iq');

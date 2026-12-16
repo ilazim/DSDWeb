@@ -3,7 +3,7 @@ import { keyFingerprint } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { InternetConnect } from './internet-connect';
 import { QrCode } from './qr-code';
-import { internetAvailable, type InternetInvite } from './remote-internet';
+import { internetAvailable, onJoinLink, pendingJoin, type InternetInvite } from './remote-internet';
 import { RemotePlots } from './signal-plots';
 import { modeView, parseKeywords, parseRadioIds, parseTalkgroups } from './client-rules';
 import { RemoteRecordings } from './remote-recordings';
@@ -24,7 +24,8 @@ function Connect({ opened }: { opened?: InternetInvite }) {
   const [answer, setAnswer] = useState('');
   const [saved, setSaved] = useState<SavedReceiver | undefined>(loadSavedReceiver);
   const [fingerprint, setFingerprint] = useState('');
-  const [offline, setOffline] = useState(!internetAvailable);
+  // A device that already paired offline goes straight back to that flow; otherwise the invite box leads.
+  const [offline, setOffline] = useState(() => !internetAvailable || Boolean(loadSavedReceiver()));
   const check = useRunner();
   const hostKey = invite?.host ?? saved?.host;
   useEffect(() => { setFingerprint(''); if (hostKey) void keyFingerprint(hostKey).then(setFingerprint); }, [hostKey]);
@@ -37,7 +38,7 @@ function Connect({ opened }: { opened?: InternetInvite }) {
     <div className="page-grid">
       {internetAvailable && <InternetConnect opened={opened} />}
       <section aria-labelledby="connect-title">
-        <Head title={internetAvailable ? 'Offline LAN pairing' : 'Connect to a shared receiver'} id="connect-title" />
+        <Head title={offline ? 'Connect to a shared receiver' : 'Offline pairing'} id="connect-title" />
         {phase === 'closed' && <p className="alert" role="alert">{error || 'The connection ended.'}</p>}
         {phase === 'idle' && error && <p className="alert" role="alert">{error}</p>}
         {internetAvailable && !offline && <button type="button" className="btn" disabled={phase === 'connecting'} onClick={() => setOffline(true)}>Pair without internet</button>}
@@ -257,5 +258,8 @@ function View() {
 
 export function RemotePage({ invite }: { invite?: InternetInvite }) {
   const phase = useRemote((state) => state.phase);
-  return phase === 'connected' ? <View /> : <Connect opened={invite} />;
+  const [fromHash, setFromHash] = useState<InternetInvite>();
+  // Works wherever the page is mounted (desktop tab or the remote-only client): a link opened in an open tab redeems at once.
+  useEffect(() => onJoinLink(setFromHash), []);
+  return phase === 'connected' ? <View /> : <Connect opened={fromHash ?? invite ?? pendingJoin()} />;
 }
