@@ -403,12 +403,17 @@ export class HostService {
       this.#sendHealth(id);
       this.#pushLock();
     });
-    connection.onModeChange((mode) => { if (mode !== 'audio') this.#sendSnapshot(connection); });
+    connection.onModeChange((mode) => {
+      if (mode === 'audio') return;
+      this.#sendNames(connection);
+      this.#sendSnapshot(connection);
+    });
+    connection.onReceivePreferences(() => this.#sendSnapshot(connection));
     connection.onReady(() => {
       entry.info.role = connection.role ?? entry.info.role;
       entry.info.since = this.#now();
       void this.members.touch(expectedKey).catch(() => undefined);
-      if (this.#options.names) connection.publishNames(this.#options.names());
+      this.#sendNames(connection);
       this.#sendSnapshot(connection);
       this.#sendHealth(connection.receiver);
       this.#pushLock();
@@ -426,6 +431,10 @@ export class HostService {
 
   #sendSnapshot(connection: HostConnection) {
     for (const [topic, data] of this.#options.snapshot?.(connection.receiver) ?? []) connection.publish(topic, data);
+  }
+
+  #sendNames(connection: HostConnection) {
+    if (this.#options.names) connection.publishNames(this.#options.names());
   }
 
   #dropUnusedLocks(clientKey: string) {
@@ -449,6 +458,8 @@ export class HostService {
 
   #applyRole(entry: { connection: HostConnection; info: ConnectedClient }, role: Role) {
     entry.connection.updateRole(role);
+    this.#sendNames(entry.connection);
+    this.#sendSnapshot(entry.connection);
     entry.info.role = role;
     this.#dropUnusedLocks(entry.info.clientKey);
     this.#sendHealth(entry.connection.receiver);

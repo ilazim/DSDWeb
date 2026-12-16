@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { hasPermission, maxDelaySeconds, talkgroupLimit, type Role } from '../permissions';
+import { hasPermission, maxDelaySeconds, type Role } from '../permissions';
 import type { ReceiveSelection } from '../protocol';
+import { callKind, callPolicy, validTalkgroup } from '../call-policy';
+import type { CallIdentity } from '../call-policy';
 
-export interface CallInfo {
+export interface CallInfo extends CallIdentity {
   slot: number;
-  tg_id: number;
-  enc: boolean | null;
-  kind?: 'group' | 'private' | 'data' | 'other';
   callId?: string;
   tg_text?: string;
   protocol_label?: string;
@@ -26,20 +25,27 @@ export class CallTracker {
   update(frame: unknown, now: number) {
     const slots = (frame as { slots?: unknown } | null)?.slots;
     if (!Array.isArray(slots)) return;
+    const seen = new Set<number>();
     for (const raw of slots) {
       if (typeof raw !== 'object' || raw === null) continue;
-      const { slot, tg_id: tg, state, enc, tg_text: text, protocol_label: label } = raw as Record<string, unknown>;
+      const { slot, tg_id: tg, state, enc, kind, tg_text: text, protocol_label: label } = raw as Record<string, unknown>;
       if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 0 || slot > 7) continue;
+      seen.add(slot);
       const entry = this.#slots.get(slot);
-      if (state === 2 && typeof tg === 'number' && Number.isInteger(tg) && tg >= 0) {
-        const info: CallInfo = { slot, tg_id: tg, enc: Boolean(enc) };
+      if (state === 2 && validTalkgroup(tg)) {
+        const info: CallInfo = { slot, tg_id: tg, enc: typeof enc === 'boolean' ? enc : null, kind: callKind(kind) };
         if (typeof text === 'string') info.tg_text = text.slice(0, 64);
         if (typeof label === 'string') info.protocol_label = label.slice(0, 32);
         this.#slots.set(slot, { info, active: true, endedAt: 0 });
+      } else if (state === 2) {
+        this.#slots.set(slot, { info: { slot, tg_id: -1, enc: null, kind: 'other' }, active: true, endedAt: 0 });
       } else if (entry?.active) {
         entry.active = false;
         entry.endedAt = now;
       }
+    }
+    for (const [slot, entry] of this.#slots) {
+      if (!seen.has(slot) && entry.active) { entry.active = false; entry.endedAt = now; }
     }
   }
 
@@ -51,7 +57,8 @@ export class CallTracker {
       if (entry.active) active.push(entry.info);
       else if (now - entry.endedAt <= this.holdMs) held.push(entry.info);
     }
-    return active.length ? active : held;
+    // Legacy PCM cannot distinguish current voices from a sibling slot's trailing samples.
+    return [...active, ...held];
   }
 
   clear() { this.#slots.clear(); }
@@ -68,18 +75,9 @@ const closed: Gate = { pass: false, calls: [] };
  */
 export function compileGate(role: Role | undefined, selection?: ReceiveSelection): (calls: readonly CallInfo[]) => Gate {
   if (!role || !hasPermission(role, 'audio.listen')) return () => closed;
-  const limit = talkgroupLimit(role);
-  const muted = new Set(role.mutedTalkgroups ?? []);
-  const decrypted = hasPermission(role, 'audio.decrypted');
-  const selected = selection?.kind === 'only' ? new Set(selection.ids) : undefined;
+  const permits = callPolicy(role, selection, true);
   return (calls) => {
-    if (!calls.length) return closed;
-    for (const call of calls) {
-      const group = call.kind === undefined || call.kind === 'group';
-      if (limit && (!group || !limit.has(call.tg_id))) return closed;
-      if ((group && muted.has(call.tg_id)) || call.enc === null || (call.enc && !decrypted)) return closed;
-      if (selected && (!group || !selected.has(call.tg_id))) return closed;
-    }
+    if (!calls.length || !calls.every(permits)) return closed;
     return { pass: true, calls };
   };
 }

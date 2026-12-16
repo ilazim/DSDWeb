@@ -77,6 +77,11 @@ export class ClientMix {
     this.#preferences = preferences;
     this.#gate = compileGate(this.#role, preferences.selection);
     this.#prune((source) => this.accepts(source.calls));
+    this.refreshAudible();
+  }
+
+  refreshAudible() {
+    if (this.#sink && this.#sent) this.#sendAudible(this.#lastSources.flatMap(({ calls }) => calls));
   }
 
   revokeSource(callId: string) {

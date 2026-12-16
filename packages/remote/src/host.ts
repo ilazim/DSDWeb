@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Channel, Link } from './channel';
+import type { CallInfo } from './audio/gate';
+import { callPolicy, effectiveSelection } from './call-policy';
 import { randomToken } from './encoding';
-import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum, type RadioNameLookup } from './filter';
+import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum, remoteEventKey, type RadioNameLookup } from './filter';
 import { clientStatement, hostStatement, verifySignature, type Identity } from './identity';
 import { hasControl, mayTakeOver, type ControlLock } from './lock';
-import { defaultReceiverId, hasPermission, mayChooseReceiver, talkgroupAllowed, talkgroupLimit, type Role } from './permissions';
+import { defaultReceiverId, hasPermission, mayChooseReceiver, talkgroupLimit, type Role } from './permissions';
 import {
-  decodeClientMessage, defaultReceivePreferences, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type ReceivePreferences, type ReceiverEntry, type ReceiverTarget, type Topic,
+  decodeClientMessage, defaultReceivePreferences, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type ReceivePreferences, type ReceiveState, type ReceiverEntry, type ReceiverTarget, type Topic,
 } from './protocol';
 import { HostRecordings, type RecordingSource } from './recordings';
 
@@ -55,10 +57,15 @@ export class HostConnection {
   #roleRevision = 0;
   #mode: BandwidthMode = 'full';
   #receivePreferences: ReceivePreferences = defaultReceivePreferences;
+  #receiveRevision = 0;
+  #lastReceiveUpdate = -Infinity;
   #receiver: string;
   #sentReceiverContext = false;
   #report?: ClientReport;
   #receiverRevision = 0;
+  #preferencesByReceiver = new Map<string, ReceivePreferences>();
+  #visibleEvents = new Set<string>();
+  #latestEvents = new Map<string, unknown>();
   #receiverListeners: ((id: string) => void)[] = [];
   #clientKey = '';
   #clientNonce = '';
@@ -69,6 +76,7 @@ export class HostConnection {
   #closeListeners: (() => void)[] = [];
   #roleListeners: ((role: Role) => void)[] = [];
   #modeListeners: ((mode: BandwidthMode) => void)[] = [];
+  #preferenceListeners: ((preferences: ReceivePreferences) => void)[] = [];
   #rtcListeners: ((message: { kind: 'answer'; sdp: string }) => void)[] = [];
   readonly #options: HostOptions;
   readonly #recordings: HostRecordings;
@@ -98,6 +106,10 @@ export class HostConnection {
   get ready(): boolean { return this.#state === 'ready'; }
   get mode(): BandwidthMode { return this.#mode; }
   get receivePreferences(): ReceivePreferences { return this.#receivePreferences; }
+  #receiveState(role: Role): ReceiveState {
+    const { selection, audioMode } = this.#receivePreferences;
+    return { revision: this.#receiveRevision, effectiveSelection: effectiveSelection(role, selection), audioMode };
+  }
   /** The receiver that serves this client. */
   get receiver(): string { return this.#receiver; }
   /** The client's own audio measurements, when it has sent any. */
@@ -121,8 +133,10 @@ export class HostConnection {
   updateRole(role: Role) {
     if (this.#state !== 'ready') return;
     this.#roleRevision++;
+    this.#receiveRevision++;
     this.#role = role;
-    this.#send({ ...envelope('ready'), role: { name: role.name, permissions: [...role.permissions] } });
+    this.#visibleEvents.clear();
+    this.#send({ ...envelope('ready'), role: { name: role.name, permissions: [...role.permissions] }, receive: this.#receiveState(role) });
     // A role that may no longer use the receiver it is on goes back to the default one.
     const selection = this.#receiverRevision;
     this.#roleListeners.forEach((listener) => listener(role));
@@ -132,6 +146,7 @@ export class HostConnection {
 
   onRoleChange(listener: (role: Role) => void) { this.#roleListeners.push(listener); }
   onModeChange(listener: (mode: BandwidthMode) => void) { this.#modeListeners.push(listener); }
+  onReceivePreferences(listener: (preferences: ReceivePreferences) => void) { this.#preferenceListeners.push(listener); }
 
   /** Receives the client's answers to audio renegotiation offers (see `HostAudio`). */
   onRtc(listener: (message: { kind: 'answer'; sdp: string }) => void) { this.#rtcListeners.push(listener); }
@@ -146,12 +161,13 @@ export class HostConnection {
    * Tells the client which calls are in the audio it hears now. Calls outside the role's talkgroups, or any of them
    * for a role without `audio.listen`, are refused here as well as by the mixer.
    */
-  publishAudible(delayMs: number, calls: readonly AudibleCall[]): boolean {
+  publishAudible(delayMs: number, calls: readonly CallInfo[]): boolean {
     const role = this.#role;
-    if (this.#state !== 'ready' || !role || this.#mode === 'text' || !hasPermission(role, 'audio.listen')) return false;
-    const allowed = calls.filter((call) => talkgroupAllowed(role, call.tg_id) && !role.mutedTalkgroups?.includes(call.tg_id));
+    if (this.#state !== 'ready' || !role || !hasPermission(role, 'audio.listen')) return false;
+    const allowed = calls.filter(callPolicy(role, this.#receivePreferences.selection, true));
+    if (this.#mode === 'text') return false;
     return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, 8)
-      .map(({ callId, slot, tg_id, tg_text, protocol_label }) => ({ callId, slot, tg_id, tg_text, protocol_label })) });
+      .map(({ callId, slot, tg_id, tg_text, protocol_label }) => ({ callId: callId?.slice(0, 128), slot, tg_id, tg_text, protocol_label })) });
   }
 
   /** After a role change or a change in the receiver list: a client on a receiver it may no longer use goes back to the default one. */
@@ -166,6 +182,7 @@ export class HostConnection {
       this.#recordings.reset();
       this.#report = undefined;
       this.sendReceivers();
+      this.#restoreReceiverPreferences(role);
       this.#receiverListeners.forEach((listener) => listener(this.#receiver));
     } else this.sendReceivers();
   }
@@ -199,11 +216,11 @@ export class HostConnection {
   }
 
   /** Moves this client to another receiver when its role allows it. Returns false and audits the refusal otherwise. */
-  chooseReceiver(id: string): boolean {
+  chooseReceiver(id: string, preferences?: ReceivePreferences): boolean {
     const role = this.#role;
     const receivers = this.#options.receivers;
     const allowed = Boolean(role && receivers && receivers.list().some((entry) => entry.id === id) && mayChooseReceiver(role, id, receivers.defaultId));
-    if (!allowed) {
+    if (!role || !allowed) {
       this.#options.audit?.({ type: 'denied', clientKey: this.#clientKey, command: 'receiver.choose', reason: 'denied' });
       return false;
     }
@@ -214,10 +231,20 @@ export class HostConnection {
       this.#report = undefined;
       this.#options.audit?.({ type: 'receiver', clientKey: this.#clientKey, receiver: id });
       // The client learns of the switch first, so it clears the old receiver's data before the new snapshot arrives.
+      if (preferences) this.#preferencesByReceiver.set(id, preferences);
       this.sendReceivers();
+      this.#restoreReceiverPreferences(role);
       this.#receiverListeners.forEach((listener) => listener(id));
     } else this.sendReceivers();
     return true;
+  }
+
+  #restoreReceiverPreferences(role: Role) {
+    this.#receivePreferences = this.#preferencesByReceiver.get(this.#receiver) ?? defaultReceivePreferences;
+    this.#receiveRevision++;
+    this.#visibleEvents.clear();
+    this.#latestEvents.clear();
+    this.#send({ ...envelope('receive_state'), receive: this.#receiveState(role) });
   }
 
   /** Whether this client wants spectrum frames: its role allows them and its bandwidth mode keeps them. */
@@ -229,7 +256,7 @@ export class HostConnection {
    */
   publishNames(names: readonly { id: number; name: string }[]): boolean {
     const role = this.#role;
-    if (this.#state !== 'ready' || !role || !(hasPermission(role, 'live.view') || hasPermission(role, 'audio.listen'))) return false;
+    if (this.#state !== 'ready' || !role || !(hasPermission(role, 'live.view') || hasPermission(role, 'audio.listen')) || this.#mode === 'audio') return false;
     const limit = talkgroupLimit(role);
     const talkgroups = names.filter((entry) => (!limit || limit.has(entry.id)) && entry.name).slice(0, maxSharedNames)
       .map((entry) => ({ id: entry.id, name: entry.name.slice(0, 49) }));
@@ -241,10 +268,30 @@ export class HostConnection {
     const role = this.#role;
     const { reliable } = this.#options.link;
     if (this.#state !== 'ready' || !role || !reliable.open) return false;
-    if (!modeAllowsTopic(this.#mode, topic)) return false;
-    const filtered = filterFrame(role, topic, data, this.#options.radioNames?.(this.#receiver));
-    if (!filtered) return false;
-    return this.#send({ ...envelope('live'), topic, data: filtered });
+    const filtered = filterFrame(role, topic, data, this.#options.radioNames?.(this.#receiver), this.#receivePreferences.selection);
+    if (topic === 'event') {
+      const row = (data as { row?: unknown } | null)?.row;
+      const key = remoteEventKey(row);
+      if (key) {
+        this.#latestEvents.delete(key);
+        this.#latestEvents.set(key, row);
+        if (this.#latestEvents.size > limits.historyPage * 2) this.#latestEvents.delete(this.#latestEvents.keys().next().value!);
+        if (!filtered && modeAllowsTopic(this.#mode, topic) && this.#visibleEvents.delete(key)) {
+          this.#send({ ...envelope('event_remove'), key });
+        }
+      }
+    }
+    if (!filtered || !modeAllowsTopic(this.#mode, topic)) return false;
+    const sent = this.#send({ ...envelope('live'), topic, data: filtered });
+    if (sent && topic === 'event') this.#rememberEvent(filtered.row);
+    return sent;
+  }
+
+  #rememberEvent(row: unknown) {
+    const key = remoteEventKey(row);
+    if (!key) return;
+    this.#visibleEvents.add(key);
+    if (this.#visibleEvents.size > limits.historyPage * 4) this.#visibleEvents.delete(this.#visibleEvents.values().next().value!);
   }
 
   /** Offers a spectrum, waterfall, constellation or eye frame; dropped for roles without `live.spectrum`, in low/audio mode, and when the channel is congested. */
@@ -343,9 +390,10 @@ export class HostConnection {
     clearTimeout(this.#timer);
     this.#role = role;
     this.#receivePreferences = message.receivePreferences;
+    this.#preferencesByReceiver.set(this.#receiver, this.#receivePreferences);
     this.#state = 'ready';
     this.#options.audit?.({ type: 'connected', clientKey: this.#clientKey });
-    this.#send({ ...envelope('ready'), role: { name: role.name, permissions: [...role.permissions] } });
+    this.#send({ ...envelope('ready'), role: { name: role.name, permissions: [...role.permissions] }, receive: this.#receiveState(role) });
     this.sendReceivers();
     this.#readyListeners.forEach((listener) => listener());
   }
@@ -358,14 +406,16 @@ export class HostConnection {
       case 'request': return message.command === 'history.recording'
         ? await this.#recordings.request(message.id, message.params) : await this.#request(role, message);
       case 'history': return await this.#history(role, message);
+      case 'receive_preferences': return this.#setReceivePreferences(role, message);
       case 'mode':
         if (this.#mode !== message.mode) {
           this.#mode = message.mode;
+          this.#visibleEvents.clear();
           this.#modeListeners.forEach((listener) => listener(message.mode));
         }
         return;
       case 'receiver': {
-        const ok = this.chooseReceiver(message.receiver);
+        const ok = this.chooseReceiver(message.receiver, message.receivePreferences);
         return ok ? this.#reply(message.id, true, { status: 'selected' }) : this.#reply(message.id, false, { code: 'denied', message: 'not permitted' });
       }
       case 'report': this.#report = { concealedPct: message.concealedPct, delayMs: message.delayMs, at: Date.now() }; return;
@@ -373,6 +423,23 @@ export class HostConnection {
       case 'rtc': this.#rtcListeners.forEach((listener) => listener({ kind: message.kind, sdp: message.sdp })); return;
       default: return this.#reject('unexpected message');
     }
+  }
+
+  #setReceivePreferences(role: Role, { id, selection, audioMode }: Extract<ClientMessage, { type: 'receive_preferences' }>) {
+    const now = performance.now();
+    if (now - this.#lastReceiveUpdate < 150) return this.#reply(id, false, { code: 'busy', message: 'Please wait before applying another change.' });
+    this.#lastReceiveUpdate = now;
+    if (!(hasPermission(role, 'live.view') || hasPermission(role, 'audio.listen') || hasPermission(role, 'history.events'))) {
+      return this.#reply(id, false, { code: 'denied', message: 'This role cannot receive calls or events.' });
+    }
+    this.#receivePreferences = { selection, audioMode };
+    this.#preferencesByReceiver.set(this.#receiver, this.#receivePreferences);
+    this.#receiveRevision++;
+    this.#visibleEvents.clear();
+    const receive = this.#receiveState(role);
+    this.#reply(id, true, receive);
+    this.#send({ ...envelope('receive_state'), receive });
+    this.#preferenceListeners.forEach((listener) => listener(this.#receivePreferences));
   }
 
   #reply(id: string, ok: true, result?: unknown): void;
@@ -419,8 +486,9 @@ export class HostConnection {
       if (!current || this.#state !== 'ready') return;
       if (receiverRevision !== this.#receiverRevision || !hasPermission(current, decision.permission)) return this.#reply(id, false, { code: 'denied', message: 'not permitted' });
       if (command === 'get') {
-        const names = modeAllowsTopic(this.#mode, 'call') ? this.#options.radioNames?.(receiver) : undefined;
-        const filtered = filterGetResult(current, result, names);
+        const topic = decision.params?.what as Topic;
+        const filtered = filterGetResult(current, result, this.#options.radioNames?.(receiver), this.#receivePreferences.selection, topic);
+        if (!modeAllowsTopic(this.#mode, topic)) return this.#reply(id, false, { code: 'denied', message: 'Unavailable in this bandwidth mode' });
         return filtered === undefined ? this.#reply(id, false, { code: 'denied', message: 'not permitted' }) : this.#reply(id, true, filtered);
       }
       const { cmd, status } = (typeof result === 'object' && result !== null ? result : {}) as { cmd?: unknown; status?: unknown };
@@ -482,9 +550,15 @@ export class HostConnection {
       if (receiverRevision !== this.#receiverRevision || !hasPermission(current, needed) || (kind === 'recordings' && roleRevision !== this.#roleRevision)) {
         return this.#error('denied', 'not permitted', id);
       }
-      const names = kind === 'events' && modeAllowsTopic(this.#mode, 'event') ? this.#options.radioNames?.(receiver) : undefined;
-      const items = page.items.slice(0, message.limit).map((item) => filterHistoryItem(current, kind, item, names)).filter((item) => item !== undefined);
-      this.#send({ ...envelope('history_page'), id, kind, items, ...(page.next === undefined ? {} : { next: page.next }) });
+      const names = kind === 'events' ? this.#options.radioNames?.(receiver) : undefined;
+      const items = page.items.slice(0, message.limit).map((item) => {
+        const key = kind === 'events' ? remoteEventKey(item) : undefined;
+        return filterHistoryItem(current, kind, (key && this.#latestEvents.get(key)) || item, names, this.#receivePreferences.selection);
+      }).filter((item) => item !== undefined);
+      if (kind === 'events' && !modeAllowsTopic(this.#mode, 'event')) return this.#error('denied', 'Unavailable in this bandwidth mode', id);
+      if (this.#send({ ...envelope('history_page'), id, kind, items, ...(page.next === undefined ? {} : { next: page.next }) }) && kind === 'events') {
+        items.forEach((item) => this.#rememberEvent(item));
+      }
     } catch { this.#error('failed', 'history failed', id); } finally { this.#pending--; }
   }
 }

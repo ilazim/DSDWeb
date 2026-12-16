@@ -271,7 +271,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       check();
       const input = source ?? await read();
       if (current !== revision.current) return;
-      setHostReceiverState(id, { input: input.kind });
+      setHostReceiverState(id, { input: input.kind === 'complex-ring' ? 'none' : input.kind });
       if (input.kind === 'bridge' && input.options.mode === 'pcm' && 'requiresIq' in voiceModes[mode]) {
         throw new Error('This decode mode requires an I/Q bridge source.');
       }

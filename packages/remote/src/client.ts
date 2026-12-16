@@ -4,7 +4,7 @@ import { fromBase64Url, randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
 import { defaultReceiverId } from './permissions';
 import {
-  decodeHostMessage, defaultReceivePreferences, encodeMessage, envelope, limits, receivePreferencesSchema, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type ReceivePreferences, type ReceiverTarget, type RoleSummary, type Topic,
+  decodeHostMessage, defaultReceivePreferences, encodeMessage, envelope, limits, receivePreferencesSchema, receiveStateSchema, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type ReceivePreferences, type ReceiveState, type ReceiverTarget, type RoleSummary, type Topic,
 } from './protocol';
 import { recordingAccess, recordingChunk, recordingChunkBytes, recordingOpened } from './recordings';
 
@@ -35,6 +35,7 @@ export interface ClientOptions {
 
 export interface Session {
   role: RoleSummary;
+  receive: ReceiveState;
   /** Code to compare with the one the host shows, for hosts paired without a trusted invite. */
   safetyNumber: string;
 }
@@ -54,6 +55,8 @@ export class ClientConnection {
   readonly #rtc: ((sdp: string) => void)[] = [];
   readonly #health: ((health: Health) => void)[] = [];
   readonly #roles: ((role: RoleSummary) => void)[] = [];
+  readonly #receiveListeners: ((state: ReceiveState) => void)[] = [];
+  readonly #eventRemovals: ((key: string) => void)[] = [];
   readonly #receivers: ((receivers: Receivers) => void)[] = [];
   readonly #recordingAccess = new Set<(allowed: boolean) => void>();
   readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
@@ -62,6 +65,7 @@ export class ClientConnection {
   #open = true;
   #next = 0;
   #role?: RoleSummary;
+  #receiveState?: ReceiveState;
   #receiverContext?: Receivers;
   #receivingRecording = false;
   #recordingRevision = 0;
@@ -74,7 +78,10 @@ export class ClientConnection {
   }
 
   get role(): RoleSummary | undefined { return this.#role; }
+  get receiveState(): ReceiveState | undefined { return this.#receiveState; }
   onRole(listener: (role: RoleSummary) => void) { this.#roles.push(listener); }
+  onReceiveState(listener: (state: ReceiveState) => void) { this.#receiveListeners.push(listener); }
+  onEventRemove(listener: (key: string) => void) { this.#eventRemovals.push(listener); }
   onLive(listener: (frame: Live) => void) { this.#live.push(listener); }
   onSpectrum(listener: (frame: Spectrum) => void) { this.#spectrum.push(listener); }
   onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
@@ -140,8 +147,8 @@ export class ClientConnection {
   }
 
   /** Asks to be served by another receiver. Rejects with `denied` when the role does not allow it. */
-  async chooseReceiver(receiver: string, timeoutMs = 15_000): Promise<void> {
-    const reply = await this.#call({ ...envelope('receiver'), id: this.#id(), receiver }, timeoutMs);
+  async chooseReceiver(receiver: string, timeoutMs = 15_000, receivePreferences?: ReceivePreferences): Promise<void> {
+    const reply = await this.#call({ ...envelope('receiver'), id: this.#id(), receiver, receivePreferences }, timeoutMs);
     if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
     if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
   }
@@ -180,6 +187,17 @@ export class ClientConnection {
   setMode(mode: BandwidthMode) {
     if (!this.#open || !this.#role) throw new RemoteError('closed', 'not connected');
     this.#options.link.reliable.send(encodeMessage({ ...envelope('mode'), mode }));
+  }
+
+  async setReceivePreferences(preferences: ReceivePreferences, timeoutMs = 15_000): Promise<ReceiveState> {
+    const parsed = receivePreferencesSchema.safeParse(preferences);
+    if (!parsed.success) throw new RemoteError('invalid_params', 'Invalid receive preferences');
+    const reply = await this.#call({ ...envelope('receive_preferences'), id: this.#id(), ...parsed.data }, timeoutMs);
+    if (reply.type !== 'reply') throw new RemoteError('bad_message', 'Unexpected receive preferences reply');
+    if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
+    const state = receiveStateSchema.safeParse(reply.result);
+    if (!state.success) throw new RemoteError('bad_message', 'Invalid receive preferences reply');
+    return state.data;
   }
 
   close() { this.#end('closed'); this.#options.link.close(); }
@@ -221,8 +239,8 @@ export class ClientConnection {
       }));
       const ready = expect('ready');
       link.reliable.send(encodeMessage({ ...envelope('auth'), signature, receivePreferences }));
-      const { role } = await ready;
-      return { role, safetyNumber: await safetyNumber(pinnedHostKey, identity.publicKey) };
+      const { role, receive } = await ready;
+      return { role, receive, safetyNumber: await safetyNumber(pinnedHostKey, identity.publicKey) };
     } catch (error) {
       this.#handshake = undefined;
       this.close();
@@ -290,13 +308,20 @@ export class ClientConnection {
       const handshake = this.#handshake;
       if (message.type === 'ready' && handshake.type === 'ready') {
         this.#role = message.role;
+        this.#applyReceiveState(message.receive);
         this.#handshake = undefined;
       }
       return handshake.resolve(message);
     }
     if (!this.#role) return;
     switch (message.type) {
-      case 'ready': this.#role = message.role; this.#roles.forEach((listener) => listener(message.role)); return;
+      case 'ready':
+        this.#role = message.role;
+        this.#roles.forEach((listener) => listener(message.role));
+        this.#applyReceiveState(message.receive);
+        return;
+      case 'receive_state': this.#applyReceiveState(message.receive); return;
+      case 'event_remove': this.#eventRemovals.forEach((listener) => listener(message.key)); return;
       case 'live': this.#live.forEach((listener) => listener(message)); return;
       case 'audible': this.#lastAudible = message; this.#audible.forEach((listener) => listener(message)); return;
       case 'health': {
@@ -327,6 +352,16 @@ export class ClientConnection {
         return;
       default: return;
     }
+  }
+
+  #applyReceiveState(state: ReceiveState) {
+    if (this.#receiveState && this.#receiveState.revision >= state.revision) return;
+    this.#receiveState = state;
+    if (this.#lastAudible) {
+      this.#lastAudible = { ...this.#lastAudible, calls: [] };
+      this.#audible.forEach((listener) => listener(this.#lastAudible!));
+    }
+    this.#receiveListeners.forEach((listener) => listener(state));
   }
 
   #matchesSelection(frame: Spectrum): boolean {

@@ -271,7 +271,7 @@ export class HostAudio {
       if (entry.mix.hasTrack && entry.mix.delayMs > 0) client.publishAudible(entry.mix.delayMs, []);
     };
     if (client.ready) start(); else client.onReady(start);
-    client.onRoleChange(update);
+    client.onRoleChange(() => { update(); entry.mix.refreshAudible(); });
     client.onModeChange?.(update);
     client.onReceivePreferences?.((preferences) => {
       entry.mix.setPreferences(preferences);
@@ -307,6 +307,7 @@ export class HostAudio {
       this.#pruneCaptured(entry, true);
       entry.receiver = receiver;
       entry.mix.reset();
+      if (client.receivePreferences) entry.mix.setPreferences(client.receivePreferences);
     }
   }
 

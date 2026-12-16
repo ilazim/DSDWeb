@@ -9,7 +9,7 @@ import { HostAudio, type AudioClient, type TaggedAudioSource } from './host-audi
 import { Resampler } from './resample';
 import { frameSamples, type TrackSink } from './sink';
 
-const call = (tg: number, extra: Partial<CallInfo> = {}): CallInfo => ({ slot: 0, tg_id: tg, enc: false, ...extra });
+const call = (tg: number, extra: Partial<CallInfo> = {}): CallInfo => ({ slot: 0, tg_id: tg, enc: false, kind: 'group', ...extra });
 const role = (extra: Partial<Role> & Pick<Role, 'permissions'>): Role => ({ name: 'Test', ...extra });
 const listen = ['audio.listen'] as const;
 
@@ -72,8 +72,8 @@ describe('call tracker', () => {
   const frame = (...slots: Record<string, unknown>[]) => ({ type: 'call', slots });
   test('follows the active call per slot and holds an ended one briefly for trailing audio', () => {
     const tracker = new CallTracker(500);
-    tracker.update(frame({ slot: 0, state: 2, tg_id: 7, enc: false, tg_text: 'Dispatch' }), 0);
-    expect(tracker.current(10)).toEqual([{ slot: 0, tg_id: 7, enc: false, tg_text: 'Dispatch' }]);
+    tracker.update(frame({ slot: 0, state: 2, tg_id: 7, kind: 2, enc: false, tg_text: 'Dispatch' }), 0);
+    expect(tracker.current(10)).toEqual([call(7, { tg_text: 'Dispatch' })]);
     tracker.update(frame({ slot: 0, state: 3, tg_id: 7 }), 100);
     expect(tracker.current(300)).toHaveLength(1);
     expect(tracker.current(700)).toEqual([]);
@@ -82,7 +82,7 @@ describe('call tracker', () => {
   test('takes encryption from the decoder and ignores malformed slots', () => {
     const tracker = new CallTracker();
     tracker.update(frame({ slot: 0, state: 2, tg_id: 1, enc: true }, { slot: 99, state: 2, tg_id: 2 }, { slot: 1, state: 2, tg_id: -1 }, null as never), 0);
-    expect(tracker.current(0)).toEqual([{ slot: 0, tg_id: 1, enc: true }]);
+    expect(tracker.current(0)).toEqual([call(1, { enc: true, kind: 'other' }), call(-1, { slot: 1, enc: null, kind: 'other' })]);
   });
 
   test('an idle slot never labels audio', () => {

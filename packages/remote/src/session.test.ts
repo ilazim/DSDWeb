@@ -7,7 +7,7 @@ import { builtinRoles, type Role } from './permissions';
 import { defaultReceivePreferences, envelope, PROTOCOL_VERSION } from './protocol';
 import { linkPair } from './testing';
 
-const slot = (tg: number) => ({ slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 9, tg_text: `TG ${tg}`, enc: false });
+const slot = (tg: number) => ({ slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 9, tg_text: `TG ${tg}`, enc: false, kind: 2 });
 const call = { type: 'call', seq: 1, slots: [slot(100), slot(200)] };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 

@@ -46,7 +46,7 @@ describe('bandwidth modes', () => {
     expect(audio.host.publish('call', call)).toBe(false);
     expect(audio.host.publishSpectrum({ kind: 'spectrum', seq: 0, bins: 'AAAA' })).toBe(false);
     expect(audio.hostLink.spectrum!.sent).toEqual([]);
-    expect(audio.host.publishAudible(0, [{ slot: 0, tg_id: 100 }])).toBe(true);
+    expect(audio.host.publishAudible(0, [{ slot: 0, tg_id: 100, enc: false }])).toBe(true);
   });
 
   test('a client changes mode after connecting, and cannot get more than its role', async () => {
@@ -77,7 +77,7 @@ describe('bandwidth modes', () => {
     try {
       expect(opened).toBe(0);
       expect(host.publish('call', call)).toBe(true);
-      expect(host.publishAudible(0, [{ slot: 0, tg_id: 100 }])).toBe(false);
+      expect(host.publishAudible(0, [{ slot: 0, tg_id: 100, enc: false }])).toBe(false);
       await tick();
       expect(live).toEqual(['call']);
       client.setMode('low');
