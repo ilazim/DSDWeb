@@ -49,6 +49,7 @@ export class ClientAudio {
   readonly #element: HTMLAudioElement;
   readonly #samples: Float32Array<ArrayBuffer>;
   readonly #listeners = new Set<(playing: Playing) => void>();
+  readonly #taps = new Set<AudioNode>();
   #source?: MediaStreamAudioSourceNode;
   #volume: number;
   #muted: boolean;
@@ -81,6 +82,7 @@ export class ClientAudio {
       this.#source = this.#context.createMediaStreamSource(stream);
       this.#source.connect(this.#analyser);
       this.#source.connect(this.#gain);
+      for (const node of this.#taps) this.#source.connect(node);
     });
     session.onRtcOffer((sdp) => { void this.#answer(sdp); });
     session.onAudible(({ delayMs, calls }) => this.#audible(delayMs, calls));
@@ -95,7 +97,16 @@ export class ClientAudio {
   get state(): AudioContextState { return this.#context.state; }
   get hasTrack() { return this.#source !== undefined; }
 
+  get context(): AudioContext { return this.#context; }
+
   resume() { return this.#context.resume(); }
+
+  /** Feeds the received audio, before volume and mute, to another node of the same context (a recorder). Returns an undo function. */
+  tap(node: AudioNode): () => void {
+    this.#taps.add(node);
+    this.#source?.connect(node);
+    return () => { this.#taps.delete(node); try { this.#source?.disconnect(node); } catch { /* Already disconnected. */ } };
+  }
 
   onPlaying(listener: (playing: Playing) => void): () => void {
     this.#listeners.add(listener);

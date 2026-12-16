@@ -3,7 +3,7 @@ import type { Link } from './channel';
 import { randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
 import {
-  decodeHostMessage, encodeMessage, envelope, limits, type ErrorCode, type HostMessage, type LockStateMessage, type RoleSummary, type Topic,
+  decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type RoleSummary, type Topic,
 } from './protocol';
 
 export class RemoteError extends Error {
@@ -23,6 +23,8 @@ export interface ClientOptions {
   /** The host public key from the invite. The connection fails unless the host proves it holds this key. */
   pinnedHostKey: string;
   name?: string;
+  /** The bandwidth mode to start in; the host sends nothing outside it from the first frame. */
+  mode?: BandwidthMode;
   timeoutMs?: number;
 }
 
@@ -44,6 +46,7 @@ export class ClientConnection {
   readonly #closed: ((reason: string) => void)[] = [];
   readonly #audible: ((frame: Audible) => void)[] = [];
   readonly #rtc: ((sdp: string) => void)[] = [];
+  readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
   readonly #pendingRtc: string[] = [];
   #handshake?: { resolve(message: HostMessage): void; reject(error: Error): void };
   #open = true;
@@ -83,6 +86,13 @@ export class ClientConnection {
     this.#options.link.reliable.send(encodeMessage({ ...envelope('rtc'), kind: 'answer', sdp }));
   }
   get peer(): RTCPeerConnection | undefined { return this.#options.link.peer; }
+  /** Talkgroup names the host shares, already limited to what the role may see. */
+  onNames(listener: (talkgroups: { id: number; name: string }[]) => void) { this.#names.push(listener); }
+  /** Asks the host for less traffic. The host applies it to what it sends; it can never ask for more than the role allows. */
+  setMode(mode: BandwidthMode) {
+    if (!this.#open || !this.#role) throw new RemoteError('closed', 'not connected');
+    this.#options.link.reliable.send(encodeMessage({ ...envelope('mode'), mode }));
+  }
 
   close() { this.#end('closed'); this.#options.link.close(); }
 
@@ -105,6 +115,7 @@ export class ClientConnection {
       const hostHello = expect('host_hello');
       link.reliable.send(encodeMessage({
         ...envelope('hello'), clientKey: identity.publicKey, nonce: clientNonce, ...(this.#options.name ? { name: this.#options.name } : {}),
+        ...(this.#options.mode ? { mode: this.#options.mode } : {}),
       }));
       const hello = await hostHello;
       // The pinned key is the only trust anchor: a different key, or a signature over any other
@@ -177,6 +188,7 @@ export class ClientConnection {
     switch (message.type) {
       case 'live': this.#live.forEach((listener) => listener(message)); return;
       case 'audible': this.#audible.forEach((listener) => listener(message)); return;
+      case 'names': this.#names.forEach((listener) => listener(message.talkgroups)); return;
       case 'lock_state': this.#lockListeners.forEach((listener) => listener(message.state)); return;
       case 'rtc':
         // The host offers right after `ready`, possibly before the app has attached its audio handler.

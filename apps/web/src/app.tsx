@@ -93,7 +93,7 @@ export function App() {
   }
 
   return (
-    <div className="app">
+    <div className="app" data-tab={tab}>
       <header className="topbar">
         <h1 className="wordmark">DSDWEB</h1>
         <div className="tabs" role="tablist" aria-label="Sections">

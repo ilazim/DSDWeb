@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { describe, expect, test } from 'vitest';
+import { ClientConnection } from './client';
+import { HostConnection } from './host';
+import { generateIdentity } from './identity';
+import { builtinRoles, type Role } from './permissions';
+import { modeAllowsSpectrum, modeAllowsTopic, topics, type BandwidthMode } from './protocol';
+import { linkPair } from './testing';
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const call = { type: 'call', seq: 1, slots: [{ slot: 0, state: 2, protocol_label: 'P25', tg_id: 100, src_id: 9, tg_text: 'TG 100', enc: false }] };
+
+async function connect(role: Role, mode?: BandwidthMode) {
+  const [hostId, clientId] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const { host: hostLink, client: clientLink } = linkPair();
+  const host = new HostConnection({ link: hostLink, identity: hostId, execute: async () => ({}), authorize: () => role });
+  const client = new ClientConnection({ link: clientLink, identity: clientId, pinnedHostKey: hostId.publicKey, ...(mode ? { mode } : {}) });
+  const live: string[] = [];
+  const names: { id: number; name: string }[][] = [];
+  client.onLive(({ topic }) => live.push(topic));
+  client.onNames((list) => names.push(list));
+  await client.connect();
+  return { host, client, live, names, hostLink };
+}
+
+describe('bandwidth modes', () => {
+  test('the topic and spectrum rules', () => {
+    expect(topics.filter((topic) => modeAllowsTopic('full', topic))).toEqual([...topics]);
+    expect(topics.filter((topic) => modeAllowsTopic('low', topic))).toEqual(['status', 'system', 'call', 'event']);
+    expect(topics.filter((topic) => modeAllowsTopic('audio', topic))).toEqual([]);
+    expect([modeAllowsSpectrum('full'), modeAllowsSpectrum('low'), modeAllowsSpectrum('audio')]).toEqual([true, false, false]);
+  });
+
+  test('low mode drops metrics and spectrum on the host, and audio mode drops all live frames', async () => {
+    const low = await connect(builtinRoles.operator, 'low');
+    expect(low.host.publish('metrics', { type: 'metrics', seq: 1, snr_db: 9 })).toBe(false);
+    expect(low.host.publish('call', call)).toBe(true);
+    expect(low.host.wantsSpectrum).toBe(false);
+    await tick();
+    expect(low.live).toEqual(['call']);
+
+    const audio = await connect(builtinRoles.operator, 'audio');
+    expect(audio.host.publish('call', call)).toBe(false);
+    expect(audio.host.publishSpectrum({ kind: 'spectrum', seq: 0, bins: 'AAAA' })).toBe(false);
+    expect(audio.hostLink.spectrum!.sent).toEqual([]);
+    expect(audio.host.publishAudible(0, [{ slot: 0, tg_id: 100 }])).toBe(true);
+  });
+
+  test('a client changes mode after connecting, and cannot get more than its role', async () => {
+    const full = await connect(builtinRoles.operator);
+    expect(full.host.wantsSpectrum).toBe(true);
+    full.client.setMode('audio');
+    await tick();
+    expect(full.host.wantsSpectrum).toBe(false);
+    expect(full.host.publish('call', call)).toBe(false);
+    full.client.setMode('full');
+    await tick();
+    expect(full.host.publish('call', call)).toBe(true);
+
+    const listener = await connect(builtinRoles.listener, 'full');
+    expect(listener.host.wantsSpectrum).toBe(false);
+    expect(listener.host.publishSpectrum({ kind: 'spectrum', seq: 0, bins: 'AAAA' })).toBe(false);
+  });
+});
+
+describe('shared names', () => {
+  const list = [{ id: 100, name: 'Fire' }, { id: 200, name: 'Police' }, { id: 300, name: '' }];
+
+  test('are limited to the role talkgroups, and not sent to a role with no live view or audio', async () => {
+    const feed = await connect({ ...builtinRoles.feed, talkgroups: [200] });
+    expect(feed.host.publishNames(list)).toBe(true);
+    await tick();
+    expect(feed.names).toEqual([[{ id: 200, name: 'Police' }]]);
+
+    const listener = await connect(builtinRoles.listener);
+    listener.host.publishNames(list);
+    await tick();
+    expect(listener.names).toEqual([[{ id: 100, name: 'Fire' }, { id: 200, name: 'Police' }]]);
+
+    const none = await connect({ name: 'None', permissions: ['history.events'] });
+    expect(none.host.publishNames(list)).toBe(false);
+  });
+});

@@ -40,6 +40,11 @@ async function save(capture: Capture) {
   if (!rate || !bytes) return;
   const protocol = call.protocol_label.replace(/[^\w-]/g, '') || 'Voice';
   const name = `${start}_${protocol}_slot${call.slot + 1}_${call.kind === 3 ? 'ID' : 'TG'}${call.tg_id}_src${call.src_id}_${crypto.randomUUID().slice(0, 8)}.wav`;
+  await writeWav(name, rate, bytes, chunks);
+}
+
+/** Writes 16-bit mono PCM chunks as a WAV file into the recordings directory, dropping the oldest files over the size cap. */
+export async function writeWav(name: string, rate: number, bytes: number, chunks: Uint8Array<ArrayBuffer>[]) {
   await navigator.locks.request('dsdweb-call-recordings', async () => {
     const dir = await directory();
     const files = await entries(dir);

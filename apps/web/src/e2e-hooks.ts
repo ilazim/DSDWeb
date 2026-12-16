@@ -2,7 +2,7 @@
 // Test hooks for the Playwright suite. This module is imported only behind the compile-time `__E2E__` flag, which is true only
 // for the build that `playwright.config.ts` makes (DSDWEB_E2E=1). The production bundle never contains it (CI greps for it).
 import { syncClient } from './account-sync';
-import { requestLock, sendCommand } from './remote-client';
+import { requestLock, sendCommand, testProbes } from './remote-client';
 
 type Failure = { code?: string };
 const refused = (error: Failure) => ({ ok: false, code: error.code });
@@ -15,6 +15,7 @@ function install() {
   try { if (localStorage.getItem('dsdweb.remote.debug') !== '1') return; } catch { return; }
   Object.assign(window, {
     dsdwebRemote: {
+      ...testProbes,
       lock: (action: 'request' | 'release' | 'takeover') => requestLock(action).then((status) => ({ ok: true, status }), refused),
       request: (command: string, params?: Record<string, unknown>) => sendCommand(command, params).then((result) => ({ ok: true, result }), refused),
       /** Password sign-in for the live internet test (no email is sent). The app's own session handling takes over from there. */
