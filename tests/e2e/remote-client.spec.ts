@@ -136,6 +136,39 @@ test('an Operator sees controls, spectrum and history, and can switch to audio o
   } finally { await close(); }
 });
 
+test('host radio names appear on a permitted call and its event history', async ({ browser }) => {
+  const { host, client, close } = await session(browser, 'Operator');
+  try {
+    await replay(host);
+    const clientCall = client.getByRole('row', { name: 'Slot 1 call' });
+    await expect(clientCall).toBeVisible({ timeout: 30_000 });
+    const source = (await clientCall.getByRole('cell').nth(3).textContent())?.trim();
+    expect(source).toMatch(/^[1-9]\d*$/);
+    await expect(host.getByRole('status')).toHaveText('Replay complete', { timeout: 30_000 });
+    await host.getByRole('tab', { name: 'Share' }).click();
+    const names = host.getByRole('region', { name: 'Radio names' });
+    await expect(names.getByLabel('Radio name system')).toHaveValue(/P25 /);
+    const csv = `id,name\n${source},Engine 21\n`;
+    await names.getByLabel('Import source ID CSV').setInputFiles({ name: 'src.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+    await expect(names.getByLabel('Radio names CSV')).toHaveValue(csv);
+    await expect(clientCall.getByText('Engine 21', { exact: true })).toBeVisible();
+    await client.getByRole('button', { name: 'Load history' }).click();
+    await expect(client.getByRole('table', { name: 'History' }).getByText(/Engine 21/).first()).toBeVisible();
+    await client.getByRole('button', { name: 'Audio only' }).click();
+    await expect(client.getByText(/Engine 21/)).toHaveCount(0);
+    await client.getByRole('button', { name: 'Full', exact: true }).click();
+    await names.getByRole('button', { name: 'Clear radio names' }).click();
+    await expect(clientCall.getByText('Engine 21', { exact: true })).toHaveCount(0);
+
+    await names.getByLabel('Radio names CSV').fill(csv);
+    await names.getByRole('button', { name: 'Save radio names' }).click();
+    await expect(names.getByText('Saved radio names.')).toBeVisible();
+    await host.reload();
+    await host.getByRole('tab', { name: 'Share' }).click();
+    await expect(names.getByLabel('Radio names CSV')).toHaveValue(csv);
+  } finally { await close(); }
+});
+
 test('an Owner can record received audio, which is saved on the device', async ({ browser }) => {
   const { host, client, close } = await session(browser, 'Owner');
   try {

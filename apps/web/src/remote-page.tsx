@@ -12,7 +12,7 @@ import {
   setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote, type SavedReceiver,
 } from './remote-client';
 import { RemoteCallControls, RemoteControls } from './remote-controls';
-import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
+import { eventSource, Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
 
 const deviceKey = 'dsdweb.remote.device-name';
 const defaultName = () => { try { return localStorage.getItem(deviceKey) ?? 'Browser'; } catch { return 'Browser'; } };
@@ -148,7 +148,7 @@ function History() {
       <tbody>{items.map((row) => <tr key={`${row.ring}:${row.slot}:${row.push}`}>
         <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
         <td className="wrap">{row.event || 'Decoder event'}</td>
-        <td className="wrap muted">{[row.src_str, row.tgt_str, row.text].filter(Boolean).join(' · ') || '—'}</td>
+        <td className="wrap muted">{[eventSource(row), row.tgt_str, row.text].filter(Boolean).join(' · ') || '—'}</td>
       </tr>)}</tbody>
     </table> : <p className="empty-row">No earlier events.</p>)}
     {loaded && next !== undefined && <div className="btns single"><button type="button" className="btn" disabled={loading} onClick={() => void loadHistory(true)}>Older events</button></div>}
@@ -227,11 +227,11 @@ function View() {
       </section>
       <section aria-labelledby="remote-calls-title">
         {show.audio && <AudioSection />}
-        <AlertSection />
-        {show.history && <History />}
+        {mode !== 'audio' && <AlertSection />}
+        {mode !== 'audio' && show.history && <History />}
         <RemoteRecordings />
         <Head title="Calls" id="remote-calls-title" />
-        {live.calls.length ? <table className="grid" aria-label="Calls">
+        {mode !== 'audio' && live.calls.length ? <table className="grid" aria-label="Calls">
           <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>
           <tbody>{live.calls.map((call) => <tr key={String(call.slot)} aria-label={`Slot ${Number(call.slot) + 1} call`} data-live={call.state === 2}>
             <td>{String(Number(call.slot) + 1).padStart(2, '0')}</td><td>{call.protocol_label || '—'}</td>
@@ -243,12 +243,12 @@ function View() {
           </tr>)}</tbody>
         </table> : <p className="empty-row">No calls yet.</p>}
         <Head title="Events" id="remote-events-title">{live.events.length}</Head>
-        {live.events.length ? <table className="grid" aria-label="Events">
+        {seeLive && live.events.length ? <table className="grid" aria-label="Events">
           <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
           <tbody>{live.events.slice(0, 50).map((row) => <tr key={`${row.ring}:${row.slot}:${row.push}`}>
             <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
             <td className="wrap">{row.event || 'Decoder event'}</td>
-            <td className="wrap muted">{[row.src_str || (row.source_id ? `Source ${row.source_id}` : ''), row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.text].filter(Boolean).join(' · ') || '—'}</td>
+            <td className="wrap muted">{[eventSource(row), row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.text].filter(Boolean).join(' · ') || '—'}</td>
           </tr>)}</tbody>
         </table> : <p className="empty-row">{seeLive ? 'No events yet.' : mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no events.'}</p>}
       </section>

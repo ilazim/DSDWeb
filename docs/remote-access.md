@@ -141,7 +141,12 @@ and then from a host with a public IP address, which needs no relay.
 ## Extras
 
 - **Alerts:** per-user rules for emergency flags, talkgroups, radio IDs or text keywords, with sound and a system notification.
-- **Shared names:** clients see the host's talkgroup and radio names, read-only unless they have `control.lists`.
+- **Shared names:** clients see talkgroup names and the source radio name on the calls and events their role can view.
+  On the host, open **Share → Receivers → Radio names** after decoding a radio on an identified system. Select the
+  system and import or edit a dsd-neo source ID CSV (`id,name`, with optional ranges or digit patterns). Names are
+  display-only and scoped to the receiver and decoded system; rows without a known scope keep their decoded aliases.
+  The main receiver's lists are saved in this browser. Extra receivers and their lists last until the receiver is
+  removed or the tab closes.
 - **Bandwidth modes:** full, low (audio and events) or text only. Opus bitrate and spectrum rate adapt per client.
 - **Host dashboard:**
   - connected clients, with role, connection type (LAN, direct or relayed), bandwidth and latency;
