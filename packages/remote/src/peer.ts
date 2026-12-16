@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { fingerprintFromSdp, wrapDataChannel, type Link } from './channel';
+import { RemoteError } from './client';
 import type { SignalDescription } from './signaling';
 
 export const reliableLabel = 'live';
@@ -45,11 +46,12 @@ function toLink(pc: RTCPeerConnection, channels: { reliable: RTCDataChannel; spe
 
 function whenOpen(channel: RTCDataChannel, pc: RTCPeerConnection, timeoutMs: number): Promise<void> {
   if (channel.readyState === 'open') return Promise.resolve();
+  if (pc.connectionState === 'closed' || pc.connectionState === 'failed') return Promise.reject(new RemoteError('closed', 'Connection failed'));
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Connection timed out')), timeoutMs);
+    const timer = setTimeout(() => reject(new RemoteError('timeout', 'Connection timed out')), timeoutMs);
     channel.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
     pc.addEventListener('connectionstatechange', () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') { clearTimeout(timer); reject(new Error('Connection failed')); }
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') { clearTimeout(timer); reject(new RemoteError('closed', 'Connection failed')); }
     });
   });
 }

@@ -130,11 +130,12 @@ export async function enterInvite(client: Page, invite: string) {
 }
 
 /** Shares one key; a paste starts the connection with no further action on either device. */
-export async function pair(host: Page, client: Page, role: string, name: string, viaLink = false) {
+export async function pair(host: Page, client: Page, role: string, name: string, viaLink = false, uses?: number) {
   await openShare(host);
   await setupLan(host, client);
   await host.getByLabel('Invite role').selectOption({ label: role });
   await host.getByLabel('Receiver name', { exact: true }).fill('Roof receiver');
+  if (uses !== undefined) await host.getByLabel('Invite uses').fill(String(uses));
   // An earlier pairing leaves its invite on screen; wait for the new one so the old, used one is never handed to the client.
   const invitebox = host.getByLabel('Invite text');
   const before = (await invitebox.count()) ? await invitebox.inputValue() : '';

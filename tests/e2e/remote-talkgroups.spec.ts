@@ -78,9 +78,12 @@ test('two clients receive different replay talkgroups, edit in place, and restor
     await expect(picker(a.page).getByLabel('Selected talkgroups')).toHaveCount(0);
     await expect(calls(a.page).getByText('No current calls.')).toBeVisible();
 
+    // The saved access resumes by itself after a reload; there is nothing to click.
     await b.page.reload();
-    await b.page.getByRole('button', { name: 'Reconnect to Roof receiver' }).click();
     await expectConnected(b.page, host.page);
+    // One connection per client (header plus two rows): the resume did not leave a duplicate behind.
+    await openShare(host.page);
+    await expect(host.page.getByRole('table', { name: 'Active clients' }).getByRole('row')).toHaveCount(3);
     await remoteControls(b.page).click();
     await expect(picker(b.page).getByLabel('Receive talkgroups')).toHaveValue('only');
     await expect(picker(b.page).getByRole('button', { name: 'Remove TG 100' })).toBeVisible();

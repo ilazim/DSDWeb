@@ -535,7 +535,7 @@ export class HostService {
       const member = await this.members.get(clientKey);
       if (!this.#connections.has(entry)) continue;
       if (member?.source === 'internet' && failed && !this.members.expired(member)) {
-        if (this.#directoryFailures >= 3) { this.#log({ type: 'revoked', clientKey, name: member.name, reason: 'account directory unreachable' }); entry.connection.close('revoked'); }
+        if (this.#directoryFailures >= 3) { this.#log({ type: 'revoked', clientKey, name: member.name, reason: 'account directory unreachable' }); entry.connection.close('directory unreachable'); }
         continue;
       }
       const state = await this.#stillMember(member, directory);
