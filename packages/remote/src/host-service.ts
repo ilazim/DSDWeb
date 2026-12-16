@@ -12,7 +12,7 @@ import { builtinRoles, defaultReceiverId, hasPermission, receiverIdPattern, type
 import { isBuiltinRoleId, resolveMemberRole, RolesStore } from './roles';
 import { decodePairOffer, type PairOffer } from './pairing';
 import { acceptOffer, internetRtcConfig, type PeerOptions } from './peer';
-import { maxReceivers, type BandwidthMode, type InputKind, type ReceiverEntry, type Topic } from './protocol';
+import { maxReceivers, type BandwidthMode, type InputKind, type ReceiverEntry, type Topic, type UsbRecovery } from './protocol';
 import { summarizePeerStats, type PeerStats } from './dashboard';
 import { encodeSignal, type SignalingAdapter } from './signaling';
 import type { RecordingSource } from './recordings';
@@ -76,7 +76,8 @@ export interface ConnectedClient {
 }
 
 /** One receiver as the host runs it: its own engine, input and state. */
-export interface ReceiverInfo { id: string; name: string; input: InputKind; up: boolean; lastDecodeAt?: number }
+export interface ReceiverInfo { id: string; name: string; input: InputKind; up: boolean; lastDecodeAt?: number; recovery?: UsbRecovery }
+export interface ReceiverState { up?: boolean; input?: InputKind; resetDecode?: boolean; recovery?: UsbRecovery | null }
 
 /** A connected client as the host dashboard shows it. */
 export interface ClientDetails extends ConnectedClient {
@@ -191,12 +192,14 @@ export class HostService {
   }
 
   /** Marks a receiver up or down or changes its input, and tells its clients. */
-  receiverState(id: string, state: { up?: boolean; input?: InputKind; resetDecode?: boolean }) {
+  receiverState(id: string, state: ReceiverState) {
     const info = this.#receivers.get(id);
     if (!info) return;
     if (state.up !== undefined) info.up = state.up;
     if (state.input) info.input = state.input;
     if (state.resetDecode) delete info.lastDecodeAt;
+    if (state.recovery === null) delete info.recovery;
+    else if (state.recovery !== undefined) info.recovery = state.recovery;
     for (const { connection } of this.#connections) connection.sendReceivers();
     this.refreshReceiverControls(id);
     this.#changed();
@@ -239,6 +242,7 @@ export class HostService {
       const info = this.#receivers.get(connection.receiver);
       if (!info) continue;
       connection.publishHealth({ name: info.name, up: info.up, input: info.input, controls: this.#options.controls?.(info.id),
+        ...(info.recovery && { recovery: info.recovery }),
         ...(info.lastDecodeAt === undefined ? {} : { lastDecodeAgoMs: Math.min(31 * 86_400_000, Math.max(0, Math.round(now - info.lastDecodeAt))) }),
         ...(this.#throttled ? { throttled: true } : {}) });
     }

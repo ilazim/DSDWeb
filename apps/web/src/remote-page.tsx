@@ -170,6 +170,7 @@ function ReceiverHealth() {
     </Row>}
     {health && <Readout label="Receiver health" items={[
       ['Receiver', <span className={health.up ? 'ok' : 'muted'}>{health.receiver.name} · {health.up ? 'Up' : 'Down'}</span>],
+      ...(health.recovery ? [['USB recovery', health.recovery === 'retrying' ? 'Retrying' : 'Failed']] satisfies [string, string][] : []),
       ['Input', inputs[health.input]], ['Last decode', lastDecodeAt === undefined ? '—' : new Date(lastDecodeAt).toLocaleTimeString()],
     ]} />}
     {health?.throttled && <p className="alert" role="alert">The host tab is hidden and its timers are being throttled.</p>}

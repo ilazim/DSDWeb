@@ -32,7 +32,7 @@ export {
   downsampleSpectrum, encodeSpectrum, decodeSpectrum, spectrumBins, constellationPoints, eyeSamples,
   downsampleConstellation, trimEye, encodeConstellation, decodeConstellation, encodeEye, decodeEye,
 } from './spectrum';
-export { HostService, type HostServiceOptions, type PairReview, type ConnectedClient, type ClientDetails, type ReceiverInfo, type DirectorySource } from './host-service';
+export { HostService, type HostServiceOptions, type PairReview, type ConnectedClient, type ClientDetails, type ReceiverInfo, type ReceiverState, type DirectorySource } from './host-service';
 export { encodePairOffer, decodePairOffer, type PairOffer } from './pairing';
 export { createClientOffer, acceptOffer, internetRtcConfig, type ClientOffer, type HostAnswer, type PeerOptions } from './peer';
 export * from './dashboard';

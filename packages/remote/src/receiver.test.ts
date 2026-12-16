@@ -41,12 +41,14 @@ test('radio labels follow the selected receiver in snapshots, get and event hist
   } finally { service.setEnabled(false); db.close(); }
 });
 
-test('a health frame carries only receiver identity, input, uptime and decode age', () => {
+test('a health frame carries receiver state without exposing USB errors', () => {
   const health = { ...envelope('health'), receiver: { id: 'main', name: 'Main receiver' }, input: 'iq', up: true, lastDecodeAgoMs: 250 } as const;
   expect(decodeHostMessage(encodeMessage(health))).toEqual({ ok: true, message: health });
   expect(decodeHostMessage(JSON.stringify({ ...health, lastDecodeAgoMs: -1 }))).toMatchObject({ ok: false });
   expect(decodeHostMessage(JSON.stringify({ ...health, input: 'file.mp3' }))).toMatchObject({ ok: false });
   expect(decodeHostMessage(JSON.stringify({ ...health, token: 'bad' }))).toMatchObject({ ok: false });
+  expect(decodeHostMessage(JSON.stringify({ ...health, input: 'rtl-sdr', up: false, recovery: 'retrying' }))).toMatchObject({ ok: true });
+  expect(decodeHostMessage(JSON.stringify({ ...health, recovery: 'USB serial is ABC' }))).toMatchObject({ ok: false });
 });
 
 test('stale control and lock targets cannot act on a fallback receiver or an earlier visit to the same receiver', async () => {
@@ -240,6 +242,15 @@ test('health and telemetry follow the selected receiver, locks are independent, 
     expect(feed.health.at(-1)).toMatchObject({ receiver: { id: 'main' }, input: 'none', up: false });
     expect(desk.telemetry).toEqual(['status']);
     expect(feed.telemetry).toEqual([]);
+    service.receiverState('spare', { up: false, input: 'rtl-sdr', recovery: 'retrying', resetDecode: true });
+    await Promise.resolve();
+    expect(desk.health.at(-1)).toMatchObject({ receiver: { id: 'spare' }, up: false, input: 'rtl-sdr', recovery: 'retrying' });
+    expect(desk.health.at(-1)).not.toHaveProperty('lastDecodeAgoMs');
+    expect(feed.health.at(-1)).not.toHaveProperty('recovery');
+    service.receiverState('spare', { up: true, recovery: null });
+    await Promise.resolve();
+    expect(desk.health.at(-1)).toMatchObject({ receiver: { id: 'spare' }, up: true });
+    expect(desk.health.at(-1)).not.toHaveProperty('recovery');
     const history = expect(desk.connection.history('events')).rejects.toMatchObject({ code: 'denied' });
     await desk.connection.chooseReceiver('main');
     await desk.connection.chooseReceiver('spare');

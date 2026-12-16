@@ -48,6 +48,7 @@ export function HostDashboard({ service }: { service: HostService }) {
       const last = receiver.lastDecodeAt;
       return <Readout key={receiver.id} label={receiver.name} items={[
         [receiver.name, `${receiver.up ? 'Up' : 'Down'} · ${inputLabel[receiver.input]}`],
+        ...(receiver.recovery ? [['USB recovery', receiver.recovery === 'retrying' ? 'Retrying' : 'Failed']] satisfies [string, string][] : []),
         ['Last decode', last === undefined ? '—' : new Date(last).toLocaleTimeString()],
         ['Audio ring', audio ? `${Math.round(audio.ringFill * 100)} %` : '—'],
         ['Dropped frames', audio ? audio.droppedFrames.toLocaleString() : '—'],
@@ -99,12 +100,13 @@ function ExtraReceiver({ id, name, service, remove }: { id: string; name: string
   const [store] = useState(createReceiver);
   const { phase, error } = store();
   const replay = useReplay(true, id, name, store);
-  const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
+  const recovering = phase === 'Recovering RTL-SDR';
+  const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping' || recovering;
   return <section aria-labelledby={id}>
     <Head title={name} id={id}>{phase} <button className="btn small" type="button" disabled={busy} onClick={remove}>Remove receiver</button></Head>
     <Readout label="Receiver identity" items={[[ 'Receiver ID', id ]]} />
     {error && <p className="alert" role="alert">{error}</p>}
-    <SourcePanel receiver={id} busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'}
+    <SourcePanel receiver={id} busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} recovering={recovering}
       live={replay.live} onStart={replay.start} onStop={replay.stop} decode={replay.decode} />
     <AudioPanel audio={replay.audio} error={replay.audioError} />
     <label className="check"><input type="checkbox" checked={replay.recording} disabled={!canStoreRecordings()}

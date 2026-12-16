@@ -3,7 +3,9 @@ import { runRadio, type RtlSetting, type RtlWorkerStart } from '../../packages/i
 import type { OpenRadio } from '../../packages/inputs/src/rtl-device';
 
 const settings: RtlSetting[] = [];
-self.onmessage = ({ data }: MessageEvent<RtlWorkerStart | RtlSetting>) => {
+let disconnected = false;
+self.onmessage = ({ data }: MessageEvent<RtlWorkerStart & { failOpen?: boolean } | RtlSetting | { fault: true }>) => {
+  if ('fault' in data) { disconnected = true; return; }
   if ('id' in data) { settings.push(data); return; }
   let pending = 0;
   let opens = 0;
@@ -22,10 +24,12 @@ self.onmessage = ({ data }: MessageEvent<RtlWorkerStart | RtlSetting>) => {
       pending++;
       await new Promise(resolve => setTimeout(resolve, 90));
       pending--;
+      if (disconnected) throw new DOMException('USB bulk transfer failed', 'NetworkError');
       return { status: 'ok', data: new DataView(block.buffer) };
     },
   } as unknown as USBDevice;
   const open = async (): Promise<OpenRadio> => {
+    if (data.failOpen) throw new Error('Authorized RTL-SDR is unavailable');
     opens++;
     opened = true;
     ppm = 0;
