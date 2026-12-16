@@ -79,6 +79,15 @@ export class ControlLock {
     return this.acquire(clientKey, name);
   }
 
+  /** Checks the same grant after an asynchronous operation, including release and reacquisition by the same device. */
+  lease(clientKey: string): () => boolean {
+    const grant = this.#holder;
+    return () => {
+      this.tick();
+      return grant?.clientKey === clientKey && this.#holder === grant;
+    };
+  }
+
   acquire(clientKey: string, name: string): boolean {
     this.tick();
     const holder = this.#holder;

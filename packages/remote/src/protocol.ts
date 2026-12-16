@@ -80,6 +80,8 @@ export const inputKinds = ['none', 'wav', 'iq', 'rtl-sdr', 'bridge', 'microphone
 export type InputKind = (typeof inputKinds)[number];
 const receiverId = z.string().regex(receiverIdPattern);
 const selection = z.number().int().nonnegative();
+const receiverTarget = z.strictObject({ receiver: receiverId, selection });
+export type ReceiverTarget = z.infer<typeof receiverTarget>;
 const receiverEntry = z.strictObject({ id: receiverId, name: text(64), input: z.enum(inputKinds), up: z.boolean() });
 export type ReceiverEntry = z.infer<typeof receiverEntry>;
 export const maxReceivers = 16;
@@ -88,12 +90,12 @@ export const maxReceivers = 16;
 export const clientMessageSchema = z.discriminatedUnion('type', [
   message('hello', { clientKey: publicKeySchema, nonce: nonceSchema, name: text(64).optional(), mode: z.enum(bandwidthModes).optional() }),
   message('auth', { signature: signatureSchema }),
-  message('request', { id: requestId, command: commandName, params: params.optional() }),
+  message('request', { id: requestId, command: commandName, params: params.optional(), target: receiverTarget.optional() }),
   message('history', {
     id: requestId, kind: z.enum(historyKinds),
     before: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(limits.historyPage),
   }),
-  message('lock', { id: requestId, action: z.enum(lockActions) }),
+  message('lock', { id: requestId, action: z.enum(lockActions), target: receiverTarget.optional() }),
   message('ping', { t: z.number() }),
   message('rtc', rtcBody('answer')),
   message('mode', { mode: z.enum(bandwidthModes) }),
@@ -141,6 +143,10 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     lastDecodeAgoMs: z.number().int().min(0).max(31 * 86_400_000).optional(),
     /** The host tab is hidden and its timers are being throttled, so audio and data may stall. */
     throttled: z.boolean().optional(),
+    controls: z.strictObject({
+      gainPpm: z.boolean().optional(),
+      session: z.strictObject({ armed: z.boolean(), busy: z.boolean(), iq: z.boolean(), mode: text(32).optional() }).optional(),
+    }).optional(),
   }),
   /** The current receiver and selection, ordered ahead of the new receiver's data on the reliable channel. */
   message('receivers', { current: receiverId, selection: selection.optional(), list: z.array(receiverEntry).max(maxReceivers) }),
