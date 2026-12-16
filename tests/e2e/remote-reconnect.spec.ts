@@ -3,6 +3,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { expectConnected, openApp, pair } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
 
+test.use({ trace: 'off', video: 'off', screenshot: 'off' });
+
 const forceTransportFailure = (page: Page) => page.evaluate(() => {
   const peers = (window as Window & { __peers?: RTCPeerConnection[] }).__peers;
   const current = peers?.filter((peer) => peer.connectionState === 'connected').at(-1);
@@ -153,6 +155,7 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
 
 test('saved internet access stops locally at its effective expiry', async ({ browser }, info) => {
   test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses local migrated PostgreSQL and an advanced client clock.');
+  test.setTimeout(90_000);
   const backend = await hostedTestBackend();
   const url = String(info.config.metadata.previewURL);
   const [host, client] = await Promise.all([
@@ -173,9 +176,12 @@ test('saved internet access stops locally at its effective expiry', async ({ bro
     await host.page.getByLabel('Guest minutes').fill('1');
     await create.click();
     const link = await host.page.getByLabel('Invite link', { exact: true }).inputValue();
+    const claimed = client.page.waitForResponse((response) => response.url().endsWith('/rpc/remote_claim_invite'));
     await client.page.evaluate((hash) => { location.hash = hash; }, new URL(link).hash);
+    const { expires_at } = await (await claimed).json() as { expires_at: string };
+    expect(Number.isFinite(Date.parse(expires_at))).toBe(true);
     await expectConnected(client.page, host.page);
-    await client.page.clock.setFixedTime(new Date(Date.now() + 65_000));
+    await client.page.clock.setFixedTime(new Date(Date.parse(expires_at) + 1000));
     await client.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await expect(client.page.getByRole('alert')).toContainText('Invite access has expired.');
     await expect(client.page.getByLabel('Connection')).toBeHidden();
