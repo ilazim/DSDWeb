@@ -6,7 +6,7 @@ import { clientStatement, hostStatement, verifySignature, type Identity } from '
 import { hasControl, mayTakeOver, type ControlLock } from './lock';
 import { defaultReceiverId, hasPermission, mayChooseReceiver, talkgroupAllowed, talkgroupLimit, type Role } from './permissions';
 import {
-  decodeClientMessage, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type InputKind, type LockStateMessage, type ReceiverEntry, type ReceiverTarget, type Topic,
+  decodeClientMessage, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type LockStateMessage, type ReceiverEntry, type ReceiverTarget, type Topic,
 } from './protocol';
 import { HostRecordings, type RecordingSource } from './recordings';
 
@@ -185,7 +185,7 @@ export class HostConnection {
   }
 
   /** Sends the health of the receiver serving this client. */
-  publishHealth(health: { name: string; up: boolean; input: InputKind; lastDecodeAgoMs?: number; throttled?: boolean; controls?: ReceiverControls }): boolean {
+  publishHealth(health: Omit<Extract<HostMessage, { type: 'health' }>, 'v' | 'type' | 'receiver' | 'controls'> & { name: string; controls?: ReceiverControls }): boolean {
     if (this.#state !== 'ready' || !this.#role) return false;
     const { name, controls, ...rest } = health;
     const visible = {

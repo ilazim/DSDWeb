@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { EngineAudio } from '@dsdweb/engine';
-import { defaultReceiverId, HostAudio, HostService, openHostDb, openIdentity, type Health, type HostServiceOptions, type InputKind, type Topic } from '@dsdweb/remote';
+import { defaultReceiverId, HostAudio, HostService, openHostDb, openIdentity, type Health, type HostServiceOptions, type ReceiverInfo, type ReceiverState, type Topic } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { monitorHostHealth } from './host-health';
 import { hostRecordingHistory, openHostRecording } from './host-recordings';
@@ -8,22 +8,18 @@ import { useLists } from './lists-store';
 import { forgetReceiverRadioNames, loadRadioNames, lookupRadioName, useRadioNames } from './radio-names';
 import { useReceiver } from './receiver-store';
 
-interface ReceiverSession {
-  name: string;
+interface ReceiverSession extends ReceiverInfo {
   store: typeof useReceiver;
   audio: EngineAudio;
   control(name: string, params: Record<string, unknown> | undefined, stillAllowed: () => boolean): Promise<unknown>;
   controls(): Health['controls'];
-  input: InputKind;
-  up: boolean;
-  lastDecodeAt?: number;
 }
 const sessions = new Map<string, ReceiverSession>();
 let current: HostService | undefined;
 let pending: Promise<HostService> | undefined;
 
-export function registerHostReceiver(id: string, config: Omit<ReceiverSession, 'input' | 'up' | 'lastDecodeAt'>) {
-  const session: ReceiverSession = { ...config, input: 'none', up: false };
+export function registerHostReceiver(id: string, config: Omit<ReceiverSession, 'id' | 'input' | 'up' | 'lastDecodeAt' | 'recovery'>) {
+  const session: ReceiverSession = { ...config, id, input: 'none', up: false };
   sessions.set(id, session);
   const { name } = session;
   current?.setReceiver({ id, name, input: 'none', up: false });
@@ -32,18 +28,20 @@ export function registerHostReceiver(id: string, config: Omit<ReceiverSession, '
     sessions.delete(id);
     forgetReceiverRadioNames(id);
     hostAudio.resetInput(id);
-    if (id === defaultReceiverId) current?.receiverState(id, { up: false, input: 'none' });
+    if (id === defaultReceiverId) current?.receiverState(id, { up: false, input: 'none', recovery: null });
     else current?.removeReceiver(id);
   };
 }
 
 export function refreshHostReceiverControls(id: string) { current?.refreshReceiverControls(id); }
 
-export function setHostReceiverState(id: string, state: { input?: InputKind; up?: boolean; resetDecode?: boolean }) {
+export function setHostReceiverState(id: string, state: ReceiverState) {
   const session = sessions.get(id);
   if (!session) return;
   Object.assign(session, { ...(state.input && { input: state.input }), ...(state.up !== undefined && { up: state.up }) });
   if (state.resetDecode) delete session.lastDecodeAt;
+  if (state.recovery === null) delete session.recovery;
+  else if (state.recovery !== undefined) session.recovery = state.recovery;
   current?.receiverState(id, state);
 }
 
@@ -107,7 +105,7 @@ export function hostService(): Promise<HostService> {
     current = new HostService({ identity, db, control: run, controls: (id) => sessions.get(id)?.controls(), snapshot, audio: hostAudio, names, history,
       recording: openHostRecording, radioNames: lookupRadioName,
       ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
-    for (const [id, { name, input, up, lastDecodeAt }] of sessions) current.setReceiver({ id, name, input, up, ...(lastDecodeAt === undefined ? {} : { lastDecodeAt }) });
+    for (const { id, name, input, up, lastDecodeAt, recovery } of sessions.values()) current.setReceiver({ id, name, input, up, lastDecodeAt, recovery });
     monitorHostHealth(current);
     useLists.subscribe((state, before) => { if (state.groups !== before.groups || state.groupId !== before.groupId) current?.publishNames(); });
     useRadioNames.subscribe(({ receivers }, before) => {

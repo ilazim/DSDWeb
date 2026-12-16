@@ -29,6 +29,8 @@ export interface RtlSdrSource {
   settings: Readonly<RtlSdrSettings>;
   attach(ring: InputRing, command: (name: string, value: number) => Promise<void>): Promise<void>;
   detach(): void;
+  /** Fatal input failure, including one that occurs after attach has resolved. */
+  onError?(handler: (message: string) => void): () => void;
 }
 
 export type BridgeSourceOptions =

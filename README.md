@@ -107,6 +107,11 @@ Test coverage and remaining validation are listed separately.
 - **Next:** complete the remaining web features and qualify sharing on the preview. Then finish
   simultaneous decoding and the client talkgroup picker together before promoting remote access to production.
 
+The browser host can restart an RTL-SDR session after a USB fault using the same authorized,
+uniquely identified dongle. The Share dashboard and remote receiver health show when recovery is
+in progress or has failed. Browser hosts still need an open tab; Wake Lock helps keep a visible
+host awake on supported browsers.
+
 ### Web features still to complete
 
 - Expose the remaining remote controls for gain and PPM, trunking actions, list editing and
@@ -117,9 +122,6 @@ Test coverage and remaining validation are listed separately.
   ([#81](https://github.com/ilazim/DSDWeb/pull/81), still an open pull request).
 - Complete hosted guest-expiry validation for the deployed current-membership enforcement at sign-in
   ([#80](https://github.com/ilazim/DSDWeb/pull/80)).
-- Restart the decoder after a USB fault that ends a session
-  ([#79](https://github.com/ilazim/DSDWeb/pull/79), still an open pull request). Browser hosts still
-  need an open tab; Wake Lock helps keep a visible host awake on supported browsers.
 
 ## Build and test
 
