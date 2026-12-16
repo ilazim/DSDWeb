@@ -123,6 +123,8 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     id: requestId, kind: z.enum(historyKinds),
     items: z.array(z.record(z.string(), z.unknown())).max(limits.historyPage), next: z.number().int().min(0).optional(),
   }),
+  /** Sent only to subscribers of the recording view. Previously listed items and pending transfers are invalidated. */
+  message('recording_access', { allowed: z.boolean() }),
   message('error', { id: requestId.optional(), error: errorBody }),
   message('lock_state', { state: lockStateSchema }),
   message('pong', { t: z.number() }),

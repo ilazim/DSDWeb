@@ -75,6 +75,7 @@ export function forgetSavedReceiver() { try { localStorage.removeItem(savedKey);
 let offer: ClientOffer | undefined;
 let target: { host: string; label: string; inviteId?: string } | undefined;
 let connection: ClientConnection | undefined;
+export const remoteConnection = () => connection;
 let name = 'Browser';
 let audio: ClientAudio | undefined;
 let recording: ClientRecording | undefined;

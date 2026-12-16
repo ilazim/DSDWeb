@@ -8,6 +8,7 @@ import { defaultReceiverId, hasPermission, mayChooseReceiver, talkgroupAllowed, 
 import {
   decodeClientMessage, encodeMessage, envelope, limits, maxSharedNames, modeAllowsSpectrum, modeAllowsTopic, type AudibleCall, type BandwidthMode, type ClientMessage, type ErrorCode, type HostMessage, type InputKind, type LockStateMessage, type ReceiverEntry, type Topic,
 } from './protocol';
+import { HostRecordings, type RecordingSource } from './recordings';
 
 export type AuditEntry =
   | { type: 'connected' | 'disconnected'; clientKey: string }
@@ -23,7 +24,9 @@ export interface HostOptions {
   authorize(clientKey: string, name: string | undefined): Role | undefined | Promise<Role | undefined>;
   /** Runs a command that the role filter already allowed. Its result is filtered again before it is sent. */
   execute(command: string, params: Record<string, unknown> | undefined, context: { clientKey: string; role: Role; receiver: string }): Promise<unknown>;
-  history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver?: string): Promise<{ items: unknown[]; next?: number }>;
+  /** A recording provider receives the role to page over permitted entries. Results are filtered again before sending. */
+  history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver?: string, role?: Role): Promise<{ items: unknown[]; next?: number }>;
+  recording?: RecordingSource;
   audit?(entry: AuditEntry): void;
   handshakeTimeoutMs?: number;
   /** The control lock shared by the connections of one host. Without it control commands are not serialized. */
@@ -46,6 +49,7 @@ type State = 'hello' | 'auth' | 'ready' | 'closed';
 export class HostConnection {
   #state: State = 'hello';
   #role?: Role;
+  #roleRevision = 0;
   #mode: BandwidthMode = 'full';
   #receiver: string;
   #sentReceiverContext = false;
@@ -62,11 +66,22 @@ export class HostConnection {
   #roleListeners: ((role: Role) => void)[] = [];
   #rtcListeners: ((message: { kind: 'answer'; sdp: string }) => void)[] = [];
   readonly #options: HostOptions;
+  readonly #recordings: HostRecordings;
 
   constructor(options: HostOptions) {
     this.#options = options;
     this.#receiver = options.receivers?.defaultId ?? defaultReceiverId;
     const { reliable } = options.link;
+    this.#recordings = new HostRecordings({
+      source: options.recording, role: () => this.#role, receiver: () => this.#receiver,
+      buffered: () => reliable.bufferedAmount,
+      reply: (id, result) => this.#reply(id, true, result),
+      error: (id, code, message) => {
+        if (code === 'denied') options.audit?.({ type: 'denied', clientKey: this.#clientKey, command: 'history.recording', reason: code });
+        this.#error(code, message, id);
+      },
+      reset: (allowed) => this.#send({ ...envelope('recording_access'), allowed }),
+    });
     reliable.onMessage((data) => { void this.#receive(data); });
     reliable.onClose(() => this.#shutdown());
     // The client has no business sending on the spectrum channel; whatever arrives is ignored.
@@ -100,9 +115,12 @@ export class HostConnection {
   updateRole(role: Role) {
     if (this.#state !== 'ready') return;
     this.#role = role;
+    this.#roleRevision++;
     // A role that may no longer use the receiver it is on goes back to the default one.
+    const selection = this.#receiverRevision;
     this.#roleListeners.forEach((listener) => listener(role));
     this.recheckReceiver();
+    if (selection === this.#receiverRevision) this.#recordings.reset();
   }
 
   onRoleChange(listener: (role: Role) => void) { this.#roleListeners.push(listener); }
@@ -136,6 +154,7 @@ export class HostConnection {
     if (!stillThere || !mayChooseReceiver(role, this.#receiver, receivers.defaultId)) {
       this.#receiver = receivers.defaultId;
       this.#receiverRevision++;
+      this.#recordings.reset();
       this.#report = undefined;
       this.sendReceivers();
       this.#receiverListeners.forEach((listener) => listener(this.#receiver));
@@ -178,6 +197,7 @@ export class HostConnection {
     if (id !== this.#receiver) {
       this.#receiver = id;
       this.#receiverRevision++;
+      this.#recordings.reset();
       this.#report = undefined;
       this.#options.audit?.({ type: 'receiver', clientKey: this.#clientKey, receiver: id });
       // The client learns of the switch first, so it clears the old receiver's data before the new snapshot arrives.
@@ -228,8 +248,8 @@ export class HostConnection {
     let text: string;
     try { text = encodeMessage(message); } catch { return false; }
     if (channel.bufferedAmount > maxBuffered) { this.close('client too slow'); return false; }
-    channel.send(text);
-    return true;
+    try { channel.send(text); return true; }
+    catch { this.close('could not send'); return false; }
   }
 
   #error(code: ErrorCode, message: string, id?: string) {
@@ -246,6 +266,7 @@ export class HostConnection {
     if (this.#state === 'closed') return;
     this.#state = 'closed';
     this.#role = undefined;
+    this.#recordings.close();
     clearTimeout(this.#timer);
     this.#closeListeners.forEach((listener) => listener());
   }
@@ -309,7 +330,8 @@ export class HostConnection {
     if (!role) return;
     switch (message.type) {
       case 'ping': this.#send({ ...envelope('pong'), t: message.t }); return;
-      case 'request': return await this.#request(role, message);
+      case 'request': return message.command === 'history.recording'
+        ? await this.#recordings.request(message.id, message.params) : await this.#request(role, message);
       case 'history': return await this.#history(role, message);
       case 'mode': this.#mode = message.mode; return;
       case 'receiver': {
@@ -404,12 +426,16 @@ export class HostConnection {
     this.#pending++;
     const receiver = this.#receiver;
     const receiverRevision = this.#receiverRevision;
+    const roleRevision = this.#roleRevision;
     try {
       const query = { before: message.before, limit: message.limit };
-      const page = this.#options.receivers ? await this.#options.history(kind, query, receiver) : await this.#options.history(kind, query);
+      const page = kind === 'recordings' ? await this.#options.history(kind, query, receiver, role)
+        : this.#options.receivers ? await this.#options.history(kind, query, receiver) : await this.#options.history(kind, query);
       const current = this.#role;
       if (!current || this.#state !== 'ready') return;
-      if (receiverRevision !== this.#receiverRevision || !hasPermission(current, needed)) return this.#error('denied', 'not permitted', id);
+      if (receiverRevision !== this.#receiverRevision || !hasPermission(current, needed) || (kind === 'recordings' && roleRevision !== this.#roleRevision)) {
+        return this.#error('denied', 'not permitted', id);
+      }
       const items = page.items.slice(0, message.limit).map((item) => filterHistoryItem(current, kind, item)).filter((item) => item !== undefined);
       this.#send({ ...envelope('history_page'), id, kind, items, ...(page.next === undefined ? {} : { next: page.next }) });
     } catch { this.#error('failed', 'history failed', id); } finally { this.#pending--; }

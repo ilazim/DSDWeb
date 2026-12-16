@@ -2,6 +2,7 @@
 export * from './permissions';
 export { toBase64Url, fromBase64Url, lengthPrefixed } from './encoding';
 export * from './protocol';
+export { recordingMetadataSchema, maxRecordingBytes, type RecordingMetadata, type RecordingSource } from './recordings';
 export { filterFrame, filterHistoryItem, filterGetResult, decideCommand, mayReceiveSpectrum, type CommandDecision } from './filter';
 export {
   openIdentity, generateIdentity, deleteIdentity, verifySignature, safetyNumber, keyFingerprint, hostStatement, clientStatement, type Identity,
