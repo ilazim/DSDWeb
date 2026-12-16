@@ -102,7 +102,7 @@ function ExtraReceiver({ id, name, service, remove }: { id: string; name: string
     <Readout label="Receiver identity" items={[[ 'Receiver ID', id ]]} />
     {error && <p className="alert" role="alert">{error}</p>}
     <SourcePanel receiver={id} busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'}
-      live={replay.live} onStart={replay.start} onStop={replay.stop} />
+      live={replay.live} onStart={replay.start} onStop={replay.stop} decode={replay.decode} />
     <AudioPanel audio={replay.audio} error={replay.audioError} />
     <LockSection service={service} receiver={id} />
   </section>;
