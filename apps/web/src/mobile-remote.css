@@ -7,6 +7,7 @@
   --mobile-unit: clamp(.083333rem, calc(.05rem + .103vw), .104167rem);
   --ui-unit: var(--mobile-unit);
   --mobile-touch: max(44px, calc(44 * var(--mobile-unit)));
+  --mobile-gutter: clamp(12px, 3vw, calc(12 * var(--mobile-unit)));
   height: 100dvh;
   font-size: calc(12 * var(--mobile-unit));
 }
@@ -20,7 +21,7 @@
 .mobile-remote .statusbar, .mobile-remote .statusbar .account { min-height: var(--mobile-touch); }
 .mobile-remote .statusbar { font-size: calc(10.5 * var(--mobile-unit)); }
 .mobile-remote .statusbar > span:last-child { overflow: hidden; }
-.mobile-content > .page { padding-inline: calc(12 * var(--mobile-unit)); }
+.mobile-content > .page { padding-inline: var(--mobile-gutter); }
 .mobile-content .head h2 { font-size: calc(11 * var(--mobile-unit)); }
 .mobile-content .k, .mobile-content .note { font-size: calc(12 * var(--mobile-unit)); }
 .mobile-content .btn, .mobile-remote .dialog .btn {
@@ -50,13 +51,15 @@
 /* At large text sizes, give form fields the full column rather than truncating the selected value. */
 @container (max-width: 17rem) {
   .mobile-content .mobile-receiver .kv { grid-template-columns: minmax(0, 1fr); row-gap: .35em; margin-block: .4em; }
+  .mobile-content .mobile-receiver .kv select { font-family: var(--sans); }
+  .mobile-receiver .head .aside { min-width: 0; overflow-wrap: anywhere; }
 }
 
 .mobile-remote .statusbar .lamp { flex: none; }
 .mobile-remote .statusbar b { overflow: hidden; text-overflow: ellipsis; }
 
 .mobile-receiver-status {
-  padding: calc(8 * var(--mobile-unit)) calc(12 * var(--mobile-unit)) calc(12 * var(--mobile-unit));
+  padding: calc(8 * var(--mobile-unit)) var(--mobile-gutter) calc(12 * var(--mobile-unit));
   background: var(--pane);
   border: 1px solid var(--rule);
 }
@@ -78,7 +81,7 @@
 }
 
 .current-call {
-  padding: calc(8 * var(--mobile-unit)) calc(12 * var(--mobile-unit)) calc(12 * var(--mobile-unit));
+  padding: calc(8 * var(--mobile-unit)) var(--mobile-gutter) calc(12 * var(--mobile-unit));
   border: 1px solid var(--rule);
   border-inline-start: 2px solid var(--accent);
   background: var(--pane);
@@ -103,7 +106,7 @@
   align-items: center;
   gap: calc(10 * var(--mobile-unit));
   min-height: max(46px, calc(46 * var(--mobile-unit)));
-  padding: calc(6 * var(--mobile-unit)) calc(12 * var(--mobile-unit));
+  padding: calc(6 * var(--mobile-unit)) var(--mobile-gutter);
   list-style: none;
   color: var(--text);
   font: 600 calc(12 * var(--mobile-unit)) var(--sans);
@@ -128,6 +131,6 @@
 .mobile-disclosure > summary > span { min-width: 0; overflow-wrap: anywhere; }
 .mobile-disclosure-caption { margin-inline-start: auto; color: var(--muted); font: calc(11 * var(--mobile-unit)) var(--mono); letter-spacing: normal; text-transform: none; text-align: end; }
 
-.mobile-disclosure-content { padding: calc(6 * var(--mobile-unit)) calc(12 * var(--mobile-unit)) calc(12 * var(--mobile-unit)); }
+.mobile-disclosure-content { padding: calc(6 * var(--mobile-unit)) var(--mobile-gutter) calc(12 * var(--mobile-unit)); }
 .mobile-disclosure-content > section + section { margin-top: calc(12 * var(--mobile-unit)); }
 .mobile-disclosure-content form + form { margin-top: calc(8 * var(--mobile-unit)); }

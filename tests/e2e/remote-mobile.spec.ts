@@ -77,6 +77,7 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
     expect(callBox!.y + callBox!.height).toBeLessThan(controlsBox!.y);
     await fitsPhone(client, 390);
     await screenshot(client, '390-active');
+    if (process.env.DSDWEB_SHOT_DIR) await currentCalls.evaluate((section) => section.scrollIntoView({ block: 'start' }));
     const zoom = await client.context().newCDPSession(client);
     await zoom.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
     await expect.poll(() => client.evaluate(() => visualViewport?.scale)).toBe(2);
@@ -115,7 +116,14 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
     const largerText = await client.addStyleTag({ content: 'html { font-size: 150% !important; }' });
     expect(await fontSize(label)).toBeGreaterThanOrEqual(normalFont * 1.9);
     await fitsPhone(client, 320);
-    expect(await label.evaluate((field) => field.getBoundingClientRect().width)).toBeGreaterThan(200);
+    expect(await label.evaluate((field: HTMLSelectElement) => {
+      const style = getComputedStyle(field);
+      const context = document.createElement('canvas').getContext('2d')!;
+      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const textWidth = context.measureText(field.selectedOptions[0].text).width;
+      const available = field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      return available - textWidth;
+    })).toBeGreaterThanOrEqual(20); // Leave room for the native dropdown arrow.
     await label.focus();
     await expect(label).toBeFocused();
     await expect(label).toBeInViewport();
