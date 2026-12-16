@@ -261,3 +261,99 @@ export function ScopePlots({ plots, visible }: { plots: ReturnType<typeof usePlo
     <canvas ref={canvases.eye} className="scope eye" role="img" aria-label="Eye diagram" width={212} height={84} />
   </>;
 }
+
+export interface RemotePlotFrames {
+  spectrum?: Float32Array;
+  /** A waterfall row sent as its own frame; spectrum frames are also scrolled into the waterfall. */
+  waterfall?: Float32Array;
+  constellation?: Float32Array;
+  eye?: Float32Array;
+  samplesPerSymbol?: number;
+  spanHz?: number;
+  centerHz?: number;
+  markers?: readonly ChannelMarker[];
+}
+
+/**
+ * The local plots fed by frames off the unreliable spectrum channel instead of a decoder tap.
+ * Each new spectrum frame redraws the line and scrolls one waterfall row, so the history lives
+ * only in the canvas; clearing the frames (mode or receiver switch) clears every canvas.
+ */
+export function RemotePlots({ spectrum, waterfall, constellation, eye, samplesPerSymbol, spanHz, centerHz, markers = [] }: RemotePlotFrames) {
+  const spectrumRef = useRef<HTMLCanvasElement>(null);
+  const waterfallRef = useRef<HTMLCanvasElement>(null);
+  const constellationRef = useRef<HTMLCanvasElement>(null);
+  const eyeRef = useRef<HTMLCanvasElement>(null);
+  const row = useRef<ImageData | null>(null);
+  const view = useRef({ centerHz, markers, spanHz });
+  view.current = { centerHz, markers, spanHz };
+
+  const waterfallRow = (ctx: CanvasRenderingContext2D) => {
+    if (!row.current || row.current.width !== ctx.canvas.width) row.current = ctx.createImageData(ctx.canvas.width, 1);
+    return row.current;
+  };
+
+  useEffect(() => {
+    const ctx = spectrumRef.current?.getContext('2d');
+    const waterfallCtx = waterfallRef.current?.getContext('2d');
+    if (!ctx || !waterfallCtx) return;
+    readPalette();
+    if (!spectrum) {
+      grid(ctx, 3, 4);
+      grid(waterfallCtx, 1, 1);
+      return;
+    }
+    if (spectrum.length > 1) {
+      drawSpectrum(ctx, spectrum, view.current.spanHz ?? 0, view.current.centerHz, view.current.markers);
+      pushWaterfall(waterfallCtx, waterfallRow(waterfallCtx), spectrum);
+    }
+  }, [spectrum]);
+
+  useEffect(() => {
+    const ctx = waterfallRef.current?.getContext('2d');
+    if (!ctx || !waterfall || waterfall.length <= 1) return;
+    readPalette();
+    pushWaterfall(ctx, waterfallRow(ctx), waterfall);
+  }, [waterfall]);
+
+  useEffect(() => {
+    const ctx = constellationRef.current?.getContext('2d');
+    if (!ctx) return;
+    readPalette();
+    if (!constellation) grid(ctx, 4, 4);
+    else if (constellation.some((value) => value !== 0)) drawConstellation(ctx, constellation);
+  }, [constellation]);
+
+  useEffect(() => {
+    const ctx = eyeRef.current?.getContext('2d');
+    if (!ctx) return;
+    readPalette();
+    if (!eye) grid(ctx, 4, 2);
+    else if (samplesPerSymbol && samplesPerSymbol > 0 && eye.length > 2 * samplesPerSymbol && eye.some((value) => value !== 0)) {
+      drawEye(ctx, eye, samplesPerSymbol);
+    }
+  }, [eye, samplesPerSymbol]);
+
+  return <>
+    <section className="plot-strip" aria-labelledby="remote-signal-plots-title">
+      <h2 id="remote-signal-plots-title" className="sr-only">Signal plots</h2>
+      <canvas ref={spectrumRef} className="spectrum" role="img" aria-label="Spectrum" width={1024} height={112}
+        title={`${bottomDb} to +${topDb} dB relative`} />
+      <div className="axis" aria-hidden="true">
+        {spanHz ? axisLabels(spanHz, centerHz).map((label, i) => <span key={i} style={{ left: `${i * 25}%` }}>{label}</span>)
+          : <span style={{ left: 0 }}>No samples</span>}
+      </div>
+      <canvas ref={waterfallRef} className="waterfall" role="img" aria-label="Waterfall" width={1024} height={132} />
+    </section>
+    <div className="split">
+      <section aria-label="Constellation">
+        <div className="head"><h2>Constellation</h2><span className="aside muted">I / Q</span></div>
+        <canvas ref={constellationRef} className="scope" role="img" aria-label="Constellation" width={212} height={150} />
+      </section>
+      <section aria-label="Eye">
+        <div className="head"><h2>Eye</h2><span className="aside muted">{samplesPerSymbol ? `${samplesPerSymbol} sps` : '2 symbols'}</span></div>
+        <canvas ref={eyeRef} className="scope eye" role="img" aria-label="Eye diagram" width={212} height={84} />
+      </section>
+    </div>
+  </>;
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
-  ClientAudio, ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
+  ClientAudio, ClientConnection, constellationPoints, createClientOffer, decodeConstellation, decodeEye, decodeInvite, decodeSignal,
+  decodeSpectrum, encodePairOffer, eyeSamples, openIdentity, spectrumBins,
   type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type Receivers, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
@@ -21,6 +22,12 @@ export interface RemoteLive {
   quality?: Record<string, any>;
   spectrum?: Float32Array;
   spectrumSpanHz?: number;
+  spectrumCenterHz?: number;
+  /** Latest explicit waterfall row, when a host sends rows as `waterfall` frames instead of spectrum frames. */
+  waterfall?: Float32Array;
+  constellation?: Float32Array;
+  eye?: Float32Array;
+  eyeSamplesPerSymbol?: number;
 }
 
 interface RemoteView {
@@ -49,6 +56,10 @@ interface RemoteView {
 
 const savedKey = 'dsdweb.remote.receiver';
 const eventLimit = 200;
+
+/** Drops every plot field, so switching mode or receiver can never resurrect the previous receiver's traces. */
+const withoutPlots = (live: RemoteLive): RemoteLive => ({ ...live, spectrum: undefined, spectrumSpanHz: undefined,
+  spectrumCenterHz: undefined, waterfall: undefined, constellation: undefined, eye: undefined, eyeSamplesPerSymbol: undefined });
 
 const rulesKey = 'dsdweb.remote.alerts';
 function emptyHistory(): RemoteView['history'] { return { items: [], loading: false, error: '', loaded: false }; }
@@ -127,14 +138,37 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
       alerted.clear();
       alertedEvents.clear();
       audio?.clearPlaying();
-      useRemote.setState({ receivers, live: { calls: [], events: [] }, history: emptyHistory(), playing: [], lock: undefined, health: undefined, lastDecodeAt: undefined });
+      useRemote.setState({ receivers, live: withoutPlots({ calls: [], events: [] }), history: emptyHistory(), playing: [], lock: undefined, health: undefined, lastDecodeAt: undefined });
     } else useRemote.setState({ receivers });
   });
   next.onLive(({ topic, data }) => receiveLive(topic, data));
   next.onLock((state) => useRemote.setState({ lock: state }));
   next.onSpectrum((frame) => {
     counts.spectrum++;
-    if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
+    // The host already limits plot frames to `live.spectrum` in full mode, and the transport drops
+    // frames for a stale receiver selection; this keeps the store clean if either ever lets one through.
+    const view = useRemote.getState();
+    if (view.mode !== 'full' || !view.role?.permissions.includes('live.spectrum')) return;
+    try {
+      switch (frame.kind) {
+        case 'spectrum':
+          useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins).slice(0, spectrumBins),
+            spectrumSpanHz: frame.spanHz, spectrumCenterHz: frame.centerHz } }));
+          return;
+        case 'waterfall':
+          useRemote.setState(({ live }) => ({ live: { ...live, waterfall: decodeSpectrum(frame.bins).slice(0, spectrumBins),
+            spectrumSpanHz: frame.spanHz ?? live.spectrumSpanHz, spectrumCenterHz: frame.centerHz ?? live.spectrumCenterHz } }));
+          return;
+        case 'constellation':
+          useRemote.setState(({ live }) => ({ live: { ...live, constellation: decodeConstellation(frame.bins).slice(0, constellationPoints * 2) } }));
+          return;
+        case 'eye':
+          useRemote.setState(({ live }) => ({ live: { ...live, eye: decodeEye(frame.bins).slice(0, eyeSamples),
+            eyeSamplesPerSymbol: frame.samplesPerSymbol } }));
+          return;
+        default: return;
+      }
+    } catch { /* A malformed plot frame is dropped, never fatal to the connection. */ }
   });
   next.onNames((list) => useRemote.setState({ names: Object.fromEntries(list.map((entry) => [entry.id, entry.name])) }));
   next.onClose((reason) => {
@@ -192,7 +226,7 @@ export function setMode(mode: BandwidthMode) {
   if (mode === 'audio') { alerted.clear(); alertedEvents.clear(); }
   try { localStorage.setItem('dsdweb.remote.mode', mode); } catch { /* Storage may be disabled. */ }
   useRemote.setState((view) => mode === 'audio' ? { mode, live: { calls: [], events: [] }, alerts: [] }
-    : { mode, live: { ...view.live, spectrum: mode === 'full' ? view.live.spectrum : undefined } });
+    : { mode, live: mode === 'full' ? view.live : withoutPlots(view.live) });
 }
 
 export function setRules(incoming: AlertRules) {

@@ -16,7 +16,9 @@ import { maxReceivers, type BandwidthMode, type InputKind, type ReceiverEntry, t
 import { summarizePeerStats, type PeerStats } from './dashboard';
 import { encodeSignal, type SignalingAdapter } from './signaling';
 import type { RecordingSource } from './recordings';
-import { downsampleSpectrum, encodeSpectrum, spectrumBins } from './spectrum';
+import {
+  downsampleConstellation, downsampleSpectrum, encodeConstellation, encodeEye, encodeSpectrum, spectrumBins, trimEye,
+} from './spectrum';
 
 export interface HostServiceOptions {
   identity: Identity;
@@ -359,13 +361,10 @@ export class HostService {
         if (!this.#enabled || clientKey !== expectedKey) return undefined;
         const member = await this.members.get(clientKey);
         if (!member || this.members.expired(member)) return undefined;
-        // Internet members are checked against the directory again, so a revocation since their offer is not missed.
-        if (member.source === 'internet') {
-          const current = this.#directory ? (await this.#directory().catch(() => undefined))?.find((item) => item.clientKey === clientKey) : undefined;
-          if (!current) return undefined;
-        }
-        const role = await resolveMemberRole(member, this.roles);
-        if (!role) return undefined;
+        // An internet membership may have been revoked or changed since its offer was answered.
+        const directory = member.source === 'internet' ? await this.#directory?.().catch(() => undefined) : undefined;
+        const role = await this.#stillMember(member, directory);
+        if (typeof role === 'string') return undefined;
         entry.info.name = member.name;
         connection.setLabel(member.name);
         return role;
@@ -468,30 +467,29 @@ export class HostService {
     if (removed) { this.#log({ type: 'role_deleted', detail: id }); this.#changed(); }
   }
 
-  /** Whether a member's role and membership still hold: false for an expired guest, a revoked internet member or a role that is gone. */
-  async #stillMember(clientKey: string, directory?: DirectoryEntry[]): Promise<{ role: Role; member: MemberRecord } | 'expired' | 'revoked' | 'unknown'> {
-    const member = await this.members.get(clientKey);
+  /** Resolve the current role, or the reason the membership no longer qualifies. */
+  async #stillMember(member?: MemberRecord, directory?: DirectoryEntry[]): Promise<Role | 'expired' | 'revoked' | 'unknown'> {
     if (!member) return 'revoked';
     if (this.members.expired(member)) return 'expired';
     if (member.source === 'internet') {
-      const entry = directory?.find((item) => item.clientKey === clientKey);
+      const { clientKey, userId, name } = member;
+      const entry = directory?.find((item) => item.clientKey === clientKey && item.userId === userId);
       if (!entry) return 'revoked';
       if (entry.expiresAt !== undefined && entry.expiresAt <= this.#now()) return 'expired';
       const role = entry.roleDef ?? (isBuiltinRoleId(entry.role) ? builtinRoles[entry.role] : undefined);
       if (!role) return 'revoked';
-      if (entry.role !== member.role || JSON.stringify(entry.roleDef) !== JSON.stringify(member.roleDef)) {
-        await this.members.put({ clientKey, name: member.name, role: entry.role, source: 'internet', ...(entry.userId ? { userId: entry.userId } : {}), ...(entry.roleDef ? { roleDef: entry.roleDef } : {}), ...(entry.expiresAt === undefined ? {} : { expiresAt: entry.expiresAt }) });
+      if (entry.role !== member.role || entry.expiresAt !== member.expiresAt || JSON.stringify(entry.roleDef) !== JSON.stringify(member.roleDef)) {
+        await this.members.put({ ...entry, name, source: 'internet' });
       }
-      return { role, member };
+      return role;
     }
-    const role = await resolveMemberRole(member, this.roles);
-    return role ? { role, member } : 'unknown';
+    return (await resolveMemberRole(member, this.roles)) ?? 'unknown';
   }
 
   /**
    * Checks every open connection against the member store, guest expiry, custom roles and (internet mode) the account directory,
    * and closes the ones that no longer qualify. Runs on a timer while sharing is on and whenever the directory changes
-   * (`directoryChanged`). A failing directory fetch keeps connections for two rounds and then closes the internet ones.
+   * (`directoryChanged`). If the directory fetch fails, internet members whose guest access has not expired get two retry rounds.
    */
   recheck(): Promise<void> {
     this.#rechecking ??= this.#recheck().finally(() => { this.#rechecking = undefined; });
@@ -511,18 +509,18 @@ export class HostService {
     for (const entry of connections) {
       const { clientKey } = entry.info;
       const member = await this.members.get(clientKey);
-      if (member?.source === 'internet' && failed) {
+      if (member?.source === 'internet' && failed && !this.members.expired(member)) {
         if (this.#directoryFailures >= 3) { this.#log({ type: 'revoked', clientKey, name: member.name, reason: 'account directory unreachable' }); entry.connection.close('revoked'); }
         continue;
       }
-      const state = await this.#stillMember(clientKey, directory);
+      const state = await this.#stillMember(member, directory);
       if (typeof state === 'string') {
         this.#log({ type: state === 'expired' ? 'guest_expired' : 'revoked', clientKey, ...(member ? { name: member.name } : {}), reason: state });
         entry.connection.close(state);
         if (member?.source === 'internet' || state === 'expired') await this.members.remove(clientKey).catch(() => undefined);
-      } else if (state.role !== entry.connection.role && JSON.stringify(state.role) !== JSON.stringify(entry.connection.role)) {
-        this.#applyRole(entry, state.role);
-        this.#log({ type: 'role_changed', clientKey, name: state.member.name, detail: state.role.name });
+      } else if (state !== entry.connection.role && JSON.stringify(state) !== JSON.stringify(entry.connection.role)) {
+        this.#applyRole(entry, state);
+        this.#log({ type: 'role_changed', clientKey, name: member?.name, detail: state.name });
       }
     }
     this.#changed();
@@ -621,14 +619,50 @@ export class HostService {
 
   /** Offers a spectrum snapshot: at most 10 per second, 256 bins, and only to roles with `live.spectrum`. */
   publishSpectrum(values: ArrayLike<number>, rate: number, centerHz?: number, receiver = defaultReceiverId): boolean {
+    return this.publishPlots({ spectrum: values, rate }, centerHz, receiver);
+  }
+
+  /**
+   * Offers one decoder visual snapshot: the spectrum row (clients scroll it into the waterfall),
+   * the constellation and the eye diagram, each bounded and peak-scaled. At most 10 snapshots a
+   * second per receiver, and only to clients whose role has `live.spectrum` in full bandwidth
+   * mode (`wantsSpectrum`); in low or audio mode nothing plot-related is sent at all.
+   */
+  publishPlots(snapshot: {
+    spectrum: ArrayLike<number>; rate: number;
+    constellation?: ArrayLike<number>; eye?: ArrayLike<number>; samplesPerSymbol?: number;
+  }, centerHz?: number, receiver = defaultReceiverId): boolean {
     const wanted = [...this.#connections].filter(({ connection }) => connection.receiver === receiver && connection.wantsSpectrum);
     const now = this.#now();
-    if (!wanted.length || now - (this.#lastSpectrum.get(receiver) ?? -Infinity) < (this.#options.spectrumIntervalMs ?? 100) || values.length < 2) return false;
+    const hasSpectrum = snapshot.spectrum.length > 1;
+    const anySignal = (values: ArrayLike<number> | undefined) => {
+      if (!values) return false;
+      for (let at = 0; at < values.length; at++) if (Number.isFinite(values[at]) && values[at] !== 0) return true;
+      return false;
+    };
+    const constellation = snapshot.constellation && snapshot.constellation.length > 1 && anySignal(snapshot.constellation)
+      ? snapshot.constellation : undefined;
+    const sps = snapshot.samplesPerSymbol ?? 0;
+    const eye = snapshot.eye && sps > 0 && snapshot.eye.length > 2 * sps && anySignal(snapshot.eye) ? snapshot.eye : undefined;
+    if (!wanted.length || (!hasSpectrum && !constellation && !eye)
+      || now - (this.#lastSpectrum.get(receiver) ?? -Infinity) < (this.#options.spectrumIntervalMs ?? 100)) return false;
     this.#lastSpectrum.set(receiver, now);
-    const bins = encodeSpectrum(downsampleSpectrum(values, spectrumBins));
-    const frame = { kind: 'spectrum', seq: this.#spectrumSeq++, ...(centerHz ? { centerHz } : {}), spanHz: rate, bins } as const;
+    const seq = this.#spectrumSeq++;
+    const frames: Parameters<HostConnection['publishSpectrum']>[0][] = [];
+    if (hasSpectrum) {
+      frames.push({ kind: 'spectrum', seq, ...(centerHz ? { centerHz } : {}), spanHz: snapshot.rate,
+        bins: encodeSpectrum(downsampleSpectrum(snapshot.spectrum, spectrumBins)) });
+    }
+    if (constellation) {
+      frames.push({ kind: 'constellation', seq, bins: encodeConstellation(downsampleConstellation(constellation)) });
+    }
+    if (eye) {
+      frames.push({ kind: 'eye', seq, samplesPerSymbol: sps, bins: encodeEye(trimEye(eye)) });
+    }
     let sent = false;
-    for (const { connection } of wanted) sent = connection.publishSpectrum(frame) || sent;
+    for (const connectionFrame of frames) {
+      for (const { connection } of wanted) sent = connection.publishSpectrum(connectionFrame) || sent;
+    }
     return sent;
   }
 

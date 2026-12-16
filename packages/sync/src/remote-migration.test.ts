@@ -52,14 +52,29 @@ async function setup() {
     return (await rows<{ r: Record<string, unknown> }>('select public.remote_redeem_invite($1, $2, $3) as r', [text, hostKey(device), devProof]))[0].r;
   };
   const topicAllowed = async (user: string | null, topic: string, kind = 'broadcast') => {
+    // Seed as the database owner so SELECT is tested even when INSERT is denied.
+    await root();
+    await db.query('insert into realtime.messages (topic, extension) values ($1, $2)', [topic, kind]);
     await as(user);
-    await db.exec(`select set_config('realtime.topic', '${topic}', false)`);
+    await db.query(`select set_config('realtime.topic', $1, false)`, [topic]);
+    let receive = false;
+    let send = false;
+    try {
+      receive = (await rows('select 1 from realtime.messages where topic = $1', [topic])).length > 0;
+    } catch (error) {
+      if ((error as { code?: string }).code !== '42501') throw error;
+    }
     try {
       await db.query('insert into realtime.messages (topic, extension) values ($1, $2)', [topic, kind]);
-    } catch { return { send: false, receive: false }; }
-    const seen = await rows('select 1 from realtime.messages where topic = $1', [topic]);
-    await root(); await db.exec('truncate realtime.messages'); await as(user);
-    return { send: true, receive: seen.length > 0 };
+      send = true;
+    } catch (error) {
+      if ((error as { code?: string }).code !== '42501') throw error;
+    } finally {
+      await root();
+      await db.exec('truncate realtime.messages');
+      await as(user);
+    }
+    return { send, receive };
   };
   const devices = (server: string) => rows<{ user_id: string; device_key: string; proof: string | null; claim: string | null }>('select user_id, device_key, proof, claim from public.remote_devices where server_id = $1 order by device_key', [server]);
   return { db, as, root, rows, server, invite, redeem, topicAllowed, devices };
@@ -291,7 +306,7 @@ test('revocation deletes the member row and cuts access at once; guests expire b
     await as(cy);
     expect(await rows('select * from public.remote_servers')).toEqual([]);
     expect(await rows('select * from public.remote_members')).toEqual([]);
-    expect((await topicAllowed(cy, cyTopic)).send).toBe(false);
+    expect(await topicAllowed(cy, cyTopic)).toEqual({ send: false, receive: false });
     await redeem(cy, token('m'), 'C');
     expect((await rows<{ role_id: string; expires_at: string | null }>('select role_id, expires_at from public.remote_members'))).toEqual([{ role_id: 'listener', expires_at: null }]);
     // Revoked members can come back only with a new invite; deleting an invite stops it for everyone.
@@ -316,6 +331,8 @@ test('signaling topics are per member: only that member and the owner can use on
     expect(await topicAllowed(cy, own)).toEqual({ send: true, receive: true });
     expect(await topicAllowed(cy, `remote:${anns}:${dee}`)).toEqual({ send: false, receive: false });
     expect(await topicAllowed(dee, own)).toEqual({ send: false, receive: false });
+    expect(await topicAllowed(cy, own, 'presence')).toEqual({ send: true, receive: true });
+    expect(await topicAllowed(dee, own, 'presence')).toEqual({ send: false, receive: false });
     // A member cannot name another account to get in, nor use another server's topic; strangers and anon get nothing.
     expect(await topicAllowed(bob, own)).toEqual({ send: false, receive: false });
     expect(await topicAllowed(bob, `remote:${anns}:${bob}`)).toEqual({ send: false, receive: false });

@@ -151,6 +151,50 @@ test('a role edited in the account applies to the open connection at the next re
   expect(closed).toHaveBeenCalled();
 });
 
+test('a guest expires on the first recheck at the deadline even when the account directory is unreachable', async () => {
+  const device = await generateIdentity();
+  const clock = { now: 5000 };
+  const guest: DirectoryEntry = { clientKey: device.publicKey, userId: ann, role: 'listener', expiresAt: 6000 };
+  let list: DirectoryEntry[] | Error = [guest];
+  const { service, hostId } = await rig(() => list, clock);
+  try {
+    const { closed } = await connectInternet(service, hostId, guest, device);
+    list = new Error('offline');
+    await service.recheck();
+    expect(closed).not.toHaveBeenCalled();
+
+    clock.now = 6000;
+    await service.recheck();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(await service.members.get(device.publicKey)).toBeUndefined();
+    expect(await service.audit.recent()).toContainEqual(expect.objectContaining({ type: 'guest_expired', reason: 'expired' }));
+  } finally { service.close(); }
+});
+
+test('an internet link uses the current role at authentication and cannot reconnect after revocation', async () => {
+  const device = await generateIdentity();
+  const previous: DirectoryEntry = { clientKey: device.publicKey, userId: ann, role: 'operator' };
+  let list: DirectoryEntry[] = [{ ...previous, role: 'listener' }];
+  const { service, hostId } = await rig(() => list, { now: 5000 });
+  try {
+    // The offer stored Operator, but the role was changed before the data channels opened.
+    const { connection } = await connectInternet(service, hostId, previous, device);
+    expect(service.clients()).toMatchObject([{ role: { name: 'Listener' } }]);
+    await expect(connection.request('rtl_set_freq', { value: 400_000_000 })).rejects.toMatchObject({ code: 'denied' });
+    await expect(connection.history('events')).rejects.toMatchObject({ code: 'denied' });
+    connection.close();
+
+    // The local member still exists; revocation in the directory wins before the next periodic recheck.
+    expect(await service.members.get(device.publicKey)).toBeDefined();
+    list = [];
+    const { host, client } = linkPair();
+    service.attach(host, device.publicKey);
+    await expect(new ClientConnection({ link: client, identity: device, pinnedHostKey: hostId.publicKey }).connect())
+      .rejects.toMatchObject({ code: 'closed' });
+    expect(service.clients()).toEqual([]);
+  } finally { service.close(); }
+});
+
 test('the LAN host also drops an expired guest and a member whose custom role was removed', async () => {
   const clock = { now: 5000 };
   const hostId = await generateIdentity();
