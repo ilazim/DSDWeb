@@ -76,7 +76,11 @@ function filterSlots(role: Role, slots: unknown, allowed: ReadonlySet<string>, l
   return slots.filter(isObject)
     .filter((slot) => slot.state !== 1 && validTalkgroup(slot.tg_id) && permits({ tg_id: slot.tg_id,
       kind: callKind(slot.kind), enc: typeof slot.enc === 'boolean' ? slot.enc : null }))
-    .map((slot) => namedSource(scrub(pick(slot, allowed)) as Obj, slot, 'src_id', lookup));
+    .map((slot) => {
+      const out = namedSource(scrub(pick(slot, allowed)) as Obj, slot, 'src_id', lookup);
+      if (out.callId === undefined && typeof slot.call_epoch === 'string') out.callId = `legacy:${slot.slot}:${slot.call_epoch}`;
+      return out;
+    });
 }
 
 function filterEventRow(role: Role, source: Obj, lookup?: RadioNameLookup, selection?: ReceiveSelection): Obj | undefined {

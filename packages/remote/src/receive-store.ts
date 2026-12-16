@@ -26,7 +26,10 @@ export function createReceivePreferenceStore(database = 'dsdweb-remote-receive')
           const newer = session.get(sessionKey);
           return newer ? receivePreferencesSchema.parse(newer) : (stored.success ? stored.data : undefined);
         } finally { db.close(); }
-      } catch { return session.get(sessionKey); }
+      } catch {
+        const current = session.get(sessionKey);
+        return current ? receivePreferencesSchema.parse(current) : undefined;
+      }
     },
     async save(identity: ReceivePreferenceKey, preferences: ReceivePreferences): Promise<void> {
       const key = keyOf(identity);

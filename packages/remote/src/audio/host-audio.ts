@@ -64,6 +64,7 @@ interface TaggedPipe {
 
 const taggedSamples = 160;
 const alignmentMs = 60;
+const maxAlignmentLeadMs = 1000;
 
 /**
  * Per-client audio on the host. Feed it the decoder's PCM and call frames; `attach` each connection.
@@ -119,8 +120,12 @@ export class HostAudio {
     return dropped;
   }
 
-  /** Clear input framing when a new decoder session starts; already-delayed audio can finish. */
-  resetInput(receiver: string) { this.#pipes.delete(receiver); this.#tagged.delete(receiver); }
+  /** Forget input framing at a decoder reset, including queued audio from the previous generation. */
+  resetInput(receiver: string) {
+    this.#pipes.delete(receiver);
+    this.#tagged.delete(receiver);
+    for (const entry of this.#entries) if (entry.receiver === receiver) entry.mix.reset();
+  }
 
   /** Register/update the verified identity and host policy before feeding a call's PCM. */
   setTaggedSource(tag: TaggedAudioSource, receiver = defaultReceiverId) {
@@ -176,11 +181,11 @@ export class HostAudio {
     pipe.origin ??= { samplePos: block.samplePos, at: now };
     let at = pipe.origin.at + Math.round((block.samplePos - pipe.origin.samplePos) / taggedSamples) * frameMs;
     // Re-anchor after an idle capture gap or clock drift that outran the alignment window.
-    if (!pipe.frames.size && pipe.lastCaptureAt !== undefined && now - pipe.lastCaptureAt > 1000) {
+    if (!pipe.frames.size && pipe.lastCaptureAt !== undefined && now - pipe.lastCaptureAt > maxAlignmentLeadMs) {
       pipe.origin = { samplePos: block.samplePos, at: now };
       at = now;
     }
-    if (at <= pipe.releasedAt || at < now - 1000 || at > now + 1000) return;
+    if (at <= pipe.releasedAt || at < now - maxAlignmentLeadMs || at > now + maxAlignmentLeadMs) return;
     pipe.lastCaptureAt = now;
     if (source.nextPos !== block.samplePos) source.resampler.reset();
     source.nextPos = block.samplePos + taggedSamples;
@@ -198,7 +203,10 @@ export class HostAudio {
     return pipe;
   }
 
-  pushCall(frame: unknown, receiver = defaultReceiverId) { this.#pipe(receiver).tracker.update(frame, this.#now()); }
+  pushCall(frame: unknown, receiver = defaultReceiverId) {
+    const revoked = this.#pipe(receiver).tracker.update(frame, this.#now());
+    for (const callId of revoked) for (const entry of this.#entries) if (entry.receiver === receiver) entry.mix.revokeSource(callId);
+  }
 
   pushPcm(bytes: Uint8Array, format: PcmFormat, receiver = defaultReceiverId) {
     if (format.sampleRate !== 8000) return;
@@ -208,11 +216,19 @@ export class HostAudio {
     const pipe = this.#pipe(receiver);
     // The legacy stream does not attest to successful decryption for this block.
     const calls = pipe.tracker.current(now).map((call) => call.enc ? { ...call, enc: null } : call);
-    const signature = JSON.stringify(calls.map(({ slot, tg_id, enc, kind }) => [slot, tg_id, enc, kind]));
+    const signature = JSON.stringify(calls.map(({ callId, slot, tg_id, enc, kind }) => [callId, slot, tg_id, enc, kind]));
     if (pipe.signature !== signature) {
       pipe.signature = signature;
       pipe.resampler.reset();
       pipe.carry = new Float32Array(0);
+    }
+    if (!listeners.some(({ mix }) => mix.accepts(calls))) {
+      // Keep the framing/drop counters but never carry a denied block into a newly allowed call.
+      pipe.resampler.reset();
+      pipe.carry = new Float32Array(0);
+      for (const { mix } of listeners) if (mix.hasTrack) mix.stats.gated++;
+      this.tick();
+      return;
     }
     const fresh = pipe.resampler.process(bytes, format.channels);
     const all = new Float32Array(pipe.carry.length + fresh.length);
@@ -279,6 +295,7 @@ export class HostAudio {
         entry.mix.setRole(client.role);
       }
       this.#pruneCaptured(entry);
+      this.#resetLegacyCarry(entry.receiver);
     };
     const start = () => {
       if (client.receivePreferences) entry.mix.setPreferences(client.receivePreferences);
@@ -291,6 +308,7 @@ export class HostAudio {
     client.onReceivePreferences?.((preferences) => {
       entry.mix.setPreferences(preferences);
       this.#pruneCaptured(entry);
+      this.#resetLegacyCarry(entry.receiver);
     });
     const detach = () => {
       if (!this.#entries.delete(entry)) return;
@@ -301,6 +319,13 @@ export class HostAudio {
     };
     client.onClose(detach);
     return detach;
+  }
+
+  #resetLegacyCarry(receiver: string) {
+    const pipe = this.#pipes.get(receiver);
+    if (!pipe) return;
+    pipe.resampler.reset();
+    pipe.carry = new Float32Array(0);
   }
 
   #pruneCaptured(entry: Entry, all = false) {

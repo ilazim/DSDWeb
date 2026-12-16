@@ -22,18 +22,22 @@ export class CallTracker {
   /** How long a slot that just ended still labels trailing audio. */
   constructor(readonly holdMs = 800) {}
 
-  update(frame: unknown, now: number) {
+  update(frame: unknown, now: number): string[] {
     const slots = (frame as { slots?: unknown } | null)?.slots;
-    if (!Array.isArray(slots)) return;
+    if (!Array.isArray(slots)) return [];
     const seen = new Set<number>();
+    const revoked: string[] = [];
     for (const raw of slots) {
       if (typeof raw !== 'object' || raw === null) continue;
-      const { slot, tg_id: tg, state, enc, kind, tg_text: text, protocol_label: label } = raw as Record<string, unknown>;
+      const { slot, tg_id: tg, state, enc, kind, call_epoch: epoch, tg_text: text, protocol_label: label } = raw as Record<string, unknown>;
       if (typeof slot !== 'number' || !Number.isInteger(slot) || slot < 0 || slot > 7) continue;
       seen.add(slot);
       const entry = this.#slots.get(slot);
       if (state === 2 && validTalkgroup(tg)) {
         const info: CallInfo = { slot, tg_id: tg, enc: typeof enc === 'boolean' ? enc : null, kind: callKind(kind) };
+        if (typeof epoch === 'string') info.callId = `legacy:${slot}:${epoch}`;
+        if (entry?.info.callId && info.callId === entry.info.callId && (info.enc !== entry.info.enc
+          || info.tg_id !== entry.info.tg_id || info.kind !== entry.info.kind)) revoked.push(info.callId);
         if (typeof text === 'string') info.tg_text = text.slice(0, 64);
         if (typeof label === 'string') info.protocol_label = label.slice(0, 32);
         this.#slots.set(slot, { info, active: true, endedAt: 0 });
@@ -47,6 +51,7 @@ export class CallTracker {
     for (const [slot, entry] of this.#slots) {
       if (!seen.has(slot) && entry.active) { entry.active = false; entry.endedAt = now; }
     }
+    return revoked;
   }
 
   /** Possible contributors to an untagged block, including recently ended sibling slots. */

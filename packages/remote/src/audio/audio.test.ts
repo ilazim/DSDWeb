@@ -333,6 +333,18 @@ test('mix averages contributors and priority picks the highest ranked permitted 
   audio.close();
 });
 
+test('legacy PCM does not release a queued call after its encryption classification changes', () => {
+  const { audio, listener, tick } = taggedHost();
+  const a = listener({ selection: { kind: 'only', ids: [100] }, audioMode: 'priority' }, 1);
+  const update = (enc: boolean) => audio.pushCall({ slots: [{ slot: 0, state: 2, kind: 2, tg_id: 100, call_epoch: '1', enc }] });
+  update(false);
+  audio.pushPcm(new Uint8Array(new Int16Array(160).fill(8192).buffer), { sampleRate: 8000, channels: 1 });
+  update(true);
+  tick(1000);
+  expect(a.writes.every(({ frame }) => peak(frame) === 0)).toBe(true);
+  audio.close();
+});
+
 function taggedHost() {
   let now = 0;
   const sinks: TrackSink[] = [];

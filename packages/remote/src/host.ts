@@ -58,6 +58,7 @@ export class HostConnection {
   #mode: BandwidthMode = 'full';
   #receivePreferences: ReceivePreferences = defaultReceivePreferences;
   #receiveRevision = 0;
+  #bandwidthRevision = 0;
   #lastReceiveUpdate = -Infinity;
   #receiver: string;
   #sentReceiverContext = false;
@@ -410,6 +411,7 @@ export class HostConnection {
       case 'mode':
         if (this.#mode !== message.mode) {
           this.#mode = message.mode;
+          this.#bandwidthRevision++;
           this.#visibleEvents.clear();
           this.#modeListeners.forEach((listener) => listener(message.mode));
         }
@@ -476,6 +478,7 @@ export class HostConnection {
     const receiver = this.#receiver;
     const receiverRevision = this.#receiverRevision;
     const roleRevision = this.#roleRevision;
+    const bandwidthRevision = this.#bandwidthRevision;
     const holdsGrant = control ? lock?.lease(clientKey) : undefined;
     const stillAllowed = () => this.#state === 'ready' && this.#receiverRevision === receiverRevision && this.#roleRevision === roleRevision && Boolean(this.#role
       && hasPermission(this.#role, decision.permission) && (!holdsGrant || holdsGrant()));
@@ -488,7 +491,9 @@ export class HostConnection {
       if (command === 'get') {
         const topic = decision.params?.what as Topic;
         const filtered = filterGetResult(current, result, this.#options.radioNames?.(receiver), this.#receivePreferences.selection, topic);
-        if (!modeAllowsTopic(this.#mode, topic)) return this.#reply(id, false, { code: 'denied', message: 'Unavailable in this bandwidth mode' });
+        if (bandwidthRevision !== this.#bandwidthRevision || !modeAllowsTopic(this.#mode, topic)) {
+          return this.#reply(id, false, { code: 'denied', message: 'Unavailable in this bandwidth mode' });
+        }
         return filtered === undefined ? this.#reply(id, false, { code: 'denied', message: 'not permitted' }) : this.#reply(id, true, filtered);
       }
       const { cmd, status } = (typeof result === 'object' && result !== null ? result : {}) as { cmd?: unknown; status?: unknown };
@@ -541,6 +546,7 @@ export class HostConnection {
     const receiver = this.#receiver;
     const receiverRevision = this.#receiverRevision;
     const roleRevision = this.#roleRevision;
+    const bandwidthRevision = this.#bandwidthRevision;
     try {
       const query = { before: message.before, limit: message.limit };
       const page = kind === 'recordings' ? await this.#options.history(kind, query, receiver, role)
@@ -555,7 +561,9 @@ export class HostConnection {
         const key = kind === 'events' ? remoteEventKey(item) : undefined;
         return filterHistoryItem(current, kind, (key && this.#latestEvents.get(key)) || item, names, this.#receivePreferences.selection);
       }).filter((item) => item !== undefined);
-      if (kind === 'events' && !modeAllowsTopic(this.#mode, 'event')) return this.#error('denied', 'Unavailable in this bandwidth mode', id);
+      if (kind === 'events' && (bandwidthRevision !== this.#bandwidthRevision || !modeAllowsTopic(this.#mode, 'event'))) {
+        return this.#error('denied', 'Unavailable in this bandwidth mode', id);
+      }
       if (this.#send({ ...envelope('history_page'), id, kind, items, ...(page.next === undefined ? {} : { next: page.next }) }) && kind === 'events') {
         items.forEach((item) => this.#rememberEvent(item));
       }

@@ -425,6 +425,10 @@ const counts = { live: 0, spectrum: 0 };
 function receiveLive(topic: Topic, data: Record<string, any>) {
   counts.live++;
   if (!modeAllowsTopic(useRemote.getState().mode, topic)) return;
+  const current = connection;
+  const revision = current?.receiveState?.revision;
+  const currentAlerts = () => current === connection && revision === current?.receiveState?.revision
+    && modeAllowsTopic(useRemote.getState().mode, topic);
   useRemote.setState(({ live, observedGroups }) => {
     switch (topic) {
       case 'status': return { live: { ...live, status: data } };
@@ -438,6 +442,7 @@ function receiveLive(topic: Topic, data: Record<string, any>) {
         // replayed on connect or receiver switch: record those calls as seen, but do not alert for them.
         const replay = data.seq === 0;
         queueMicrotask(() => {
+          if (!currentAlerts()) return;
           const { rules, names } = useRemote.getState();
           for (const alert of evaluateAlerts(rules, data.slots, alerted, new Map(Object.entries(names).map(([id, text]) => [Number(id), text])), { replay })) {
             raise(formatAlert(alert));
@@ -460,6 +465,7 @@ function receiveLive(topic: Topic, data: Record<string, any>) {
         // seq of 0 marks a replayed row, which is recorded for deduplication but must not alert.
         const replay = data.seq === 0;
         queueMicrotask(() => {
+          if (!currentAlerts()) return;
           const { rules } = useRemote.getState();
           for (const alert of evaluateEventAlerts(rules, [data.row], alertedEvents, { replay })) raise(formatAlert(alert));
         });
