@@ -125,6 +125,32 @@ export class BridgeInput implements BridgeSource {
     (this.options.settings as RtlSdrSettings).autoPpm = on;
   }
 
+  async setPpm(value: number) {
+    const command = this.#command;
+    if (!command || this.options.mode !== 'rtl-tcp') throw new Error('The bridge has no active tuner');
+    if (!Number.isInteger(value) || Math.abs(value) > 300) throw new RangeError('Invalid PPM');
+    if (this.options.settings.autoPpm) await this.setAutoPpm(false);
+    await command('rtl_set_ppm', value);
+    (this.options.settings as RtlSdrSettings).ppm = value;
+  }
+
+  setGain(db: number | null) {
+    if (!this.#command || this.options.mode !== 'rtl-tcp' || this.ws.readyState !== WebSocket.OPEN || this.ws.bufferedAmount > 8192) {
+      throw new Error('The bridge has no active tuner');
+    }
+    if (db !== null && (!Number.isInteger(db) || db < 1 || db > 49)) throw new RangeError('Invalid gain');
+    // rtl_set_gain would reopen the decoder's single-use browser transport. Apply the two rtl_tcp gain controls in place.
+    const send = (code: number, value: number) => {
+      const packet = new DataView(new ArrayBuffer(5));
+      packet.setUint8(0, code);
+      packet.setUint32(1, value);
+      this.ws.send(packet);
+    };
+    send(3, db === null ? 0 : 1);
+    if (db !== null) send(4, db * 10);
+    (this.options.settings as RtlSdrSettings).gainDb = db;
+  }
+
   async attach(ring: InputRing, command: (name: string, value: number) => Promise<void>) {
     const ws = this.ws;
     if (this.#dispose || ws.readyState !== WebSocket.OPEN) throw new Error(this.#error ?? 'Bridge is not available for a new session');

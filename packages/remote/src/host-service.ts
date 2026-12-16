@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Link } from './channel';
 import { AuditLog } from './audit';
-import { HostConnection, type AuditEntry, type HostOptions } from './host';
+import { HostConnection, type AuditEntry, type HostOptions, type ReceiverControls } from './host';
 import type { HostDatabase, MemberRecord } from './host-db';
 import type { DirectoryEntry } from './directory';
 import { safetyNumber, type Identity } from './identity';
@@ -19,11 +19,10 @@ import {
   downsampleConstellation, downsampleSpectrum, encodeConstellation, encodeEye, encodeSpectrum, spectrumBins, trimEye,
 } from './spectrum';
 
-export interface HostServiceOptions {
+interface ServiceOptions {
   identity: Identity;
   db: HostDatabase;
-  /** Runs a command on the decoder. Only commands the role filter allowed ever get here. */
-  command(name: string, params?: Record<string, unknown>, receiver?: string): Promise<unknown>;
+  controls?(receiver: string): ReceiverControls | undefined;
   /** The latest frame of each topic of a receiver, sent to a client when it joins or switches. Filtered per role like every other frame. */
   snapshot?(receiver: string): [Topic, unknown][];
   peer?: PeerOptions;
@@ -45,6 +44,13 @@ export interface HostServiceOptions {
   /** The control lock expires after this many ms without a control command (default 60 s). */
   lockIdleMs?: number;
 }
+
+export type HostServiceOptions = ServiceOptions & (
+  /** Runs decoder commands after host validation. */
+  { command(name: string, params?: Record<string, unknown>, receiver?: string): Promise<unknown>; control?: never }
+  /** Runs browser controls that may need to recheck authorization across async boundaries. */
+  | { control(name: string, params: Record<string, unknown> | undefined, receiver: string, stillAllowed: () => boolean): Promise<unknown>; command?: never }
+);
 
 /** A pairing request that the host has checked and not yet answered. */
 export interface PairReview {
@@ -190,9 +196,11 @@ export class HostService {
     if (state.input) info.input = state.input;
     if (state.resetDecode) delete info.lastDecodeAt;
     for (const { connection } of this.#connections) connection.sendReceivers();
-    this.#sendHealth(id);
+    this.refreshReceiverControls(id);
     this.#changed();
   }
+
+  refreshReceiverControls(id: string) { this.#sendHealth(id); }
 
   /** Records that a receiver's decoder produced a call or event just now. Cheap: nothing is sent until the next health line. */
   noteDecode(id: string) {
@@ -228,7 +236,7 @@ export class HostService {
       if (only && connection.receiver !== only) continue;
       const info = this.#receivers.get(connection.receiver);
       if (!info) continue;
-      connection.publishHealth({ name: info.name, up: info.up, input: info.input,
+      connection.publishHealth({ name: info.name, up: info.up, input: info.input, controls: this.#options.controls?.(info.id),
         ...(info.lastDecodeAt === undefined ? {} : { lastDecodeAgoMs: Math.min(31 * 86_400_000, Math.max(0, Math.round(now - info.lastDecodeAt))) }),
         ...(this.#throttled ? { throttled: true } : {}) });
     }
@@ -367,8 +375,9 @@ export class HostService {
         connection.setLabel(member.name);
         return role;
       },
-      execute: (command, params, { receiver }) => receiver === defaultReceiverId
-        ? this.#options.command(command, params) : this.#options.command(command, params, receiver),
+      execute: (command, params, { receiver, stillAllowed }) => this.#options.control
+        ? this.#options.control(command, params, receiver, stillAllowed)
+        : receiver === defaultReceiverId ? this.#options.command(command, params) : this.#options.command(command, params, receiver),
       ...(this.#options.history ? { history: this.#options.history } : {}),
       recording: this.#options.recording,
       audit: (event) => this.#record(event, entry.info),
@@ -430,6 +439,7 @@ export class HostService {
     entry.connection.updateRole(role);
     entry.info.role = role;
     this.#dropUnusedLocks(entry.info.clientKey);
+    this.#sendHealth(entry.connection.receiver);
     this.#pushLock();
   }
 
