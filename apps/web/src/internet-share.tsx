@@ -51,7 +51,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
   const [problem, setProblem] = useState('');
   const [lookupProblem, setLookupProblem] = useState('');
   const [realtimeProblem, setRealtimeProblem] = useState('');
-  const [listening, setListening] = useState(false);
+  const [readyServer, setReadyServer] = useState<string>();
   const setup = useRunner();
   const making = useRunner();
   const managing = useRunner();
@@ -99,9 +99,10 @@ export function InternetShare({ service, revision }: { service: HostService; rev
   }, [serverId, service, service.enabled, reload]);
 
   const hostName = server?.name;
+  const ready = service.enabled && serverId !== undefined && readyServer === serverId;
   useEffect(() => {
     setOnline([]);
-    setListening(false);
+    setReadyServer(undefined);
     setRealtimeProblem('');
     signaling.current = undefined;
     if (!backend || !serverId || !service.enabled) return;
@@ -111,10 +112,10 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       takeOffers: async () => {
         try {
           const offers = await backend.takeInviteOffers();
-          if (current) { setListening(true); setProblem(''); }
+          if (current) { setReadyServer(serverId); setProblem(''); }
           return offers;
         } catch (failure) {
-          if (current) setListening(false);
+          if (current) setReadyServer(undefined);
           throw failure;
         }
       },
@@ -160,7 +161,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       <div className="btns single"><button className="btn" type="submit" disabled={setup.busy || !name.trim()}>Register this receiver</button></div>
       <Outcome message={setup.message} error={setup.error || lookupProblem} />
     </form> : <>
-      <p className="note" aria-label="Internet status">{server.name} · {service.enabled ? listening ? 'Ready for invites' : 'Connecting to signaling…' : 'Turn sharing on so invited devices can connect.'}</p>
+      <p className="note" aria-live="polite" aria-label="Internet status">{server.name} · {ready ? 'Ready for invites' : service.enabled ? 'Connecting to signaling…' : 'Turn on Share this receiver to create an invite.'}</p>
       {hasBoth && <Row label="Hosted receiver"><select value={useLegacy ? 'account' : 'browser'} aria-label="Hosted receiver" onChange={(event) => setUseLegacy(event.target.value === 'account')}>
         <option value="browser">Browser receiver</option>
         <option value="account">Legacy account receiver</option>
@@ -175,6 +176,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       <Head title="Invite key or link" />
       <form onSubmit={(event) => {
         event.preventDefault();
+        if (!ready) return;
         void making.run(async () => {
           const token = await backend.createInvite({ role, hours, uses, ...(guest ? { guestMinutes } : {}) });
           setNewInvite({ server: server.id, key: `${token}.${service.hostKey}`, link: inviteLink(token, service.hostKey) });
@@ -187,7 +189,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         <Row label="Uses"><input type="number" aria-label="Invite uses" min={1} max={100} value={uses} onChange={(event) => setUses(Math.max(1, Math.min(100, Number(event.target.value) || 1)))} /></Row>
         <Row label="Guest"><span><input type="checkbox" aria-label="Guest invite" checked={guest} onChange={(event) => setGuest(event.target.checked)} /> Membership ends by itself</span></Row>
         {guest && <Row label="Guest minutes"><input type="number" aria-label="Guest minutes" min={1} max={43200} value={guestMinutes} onChange={(event) => setGuestMinutes(Math.max(1, Math.min(43200, Number(event.target.value) || 1)))} /></Row>}
-        <div className="btns single"><button className="btn" type="submit" disabled={making.busy}>Create invite link</button></div>
+        <div className="btns single"><button className="btn" type="submit" disabled={making.busy || !ready}>Create invite link</button></div>
       </form>
       <Outcome message={making.message} error={making.error} />
       {newInvite?.server === server.id && <div className="invite">
@@ -197,7 +199,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
           <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(newInvite.link)}>Copy link</button>
         </div>
         <QrCode text={newInvite.link} label="Invite link QR code" />
-        <p className="note">The recipient can open the link, scan the QR code or paste the invite key. No account or approval is needed.</p>
+        <p className="note">Keep this browser tab open with sharing on. The recipient can open the link, scan the QR code or paste the invite key. No account or approval is needed.</p>
       </div>}
 
       <Head title="Issued invites" id="internet-invites-title">{invites.length}</Head>
