@@ -253,32 +253,17 @@ export class HostService {
     if (!this.#enabled) return reject('Sharing is off.');
     let offer: PairOffer;
     try { offer = await decodePairOffer(code, this.hostKey); } catch (error) { return reject(error instanceof Error ? error.message : 'Invalid pairing code.'); }
-    if (await this.members.isBanned(offer.clientKey)) return reject('This device is banned by the host.', offer.clientKey);
-    const member = await this.members.get(offer.clientKey);
-    let role: string;
-    if (offer.inviteId) {
-      const invite = await this.invites.check(offer.inviteId, offer.clientKey);
-      if (!invite || (invite.usedBy?.includes(offer.clientKey) && (!member || this.members.expired(member)))) {
-        return reject('The invite is unknown, already used or expired.', offer.clientKey);
-      }
-      role = invite.usedBy?.includes(offer.clientKey) && member ? member.role : invite.role;
-    } else if (member && !member.source && !this.members.expired(member)) role = member.role;
-    else return reject('This device has no invite and is not a member.', offer.clientKey);
-    const resolved = await this.roles.resolve(role);
-    if (!resolved || member?.source) return reject('This device does not have a LAN role.', offer.clientKey);
-    const invite = offer.inviteId ? await this.invites.consume(offer.inviteId, offer.clientKey) : undefined;
-    if (offer.inviteId && !invite) return reject('The invite is unknown, already used or expired.', offer.clientKey);
     if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
-    if (invite && (!member || member.role !== role || this.members.expired(member))) {
-      const priorExpiry = member && !this.members.expired(member) ? member.expiresAt : undefined;
-      const expiresAt = invite?.guestSeconds && (!member || member.expiresAt !== undefined)
-        ? (priorExpiry ?? this.#now() + invite.guestSeconds * 1000) : priorExpiry;
-      const admitted = await this.members.put({ clientKey: offer.clientKey, name: offer.name, role, ...(expiresAt === undefined ? {} : { expiresAt }) });
-      this.#log({ type: member ? 'member_updated' : 'member_added', clientKey: admitted.clientKey, name: admitted.name,
-        detail: [resolved.name, expiresAt ? 'guest' : ''].filter(Boolean).join(' · ') });
-      for (const entry of this.#connections) if (entry.info.clientKey === admitted.clientKey) this.#applyRole(entry, resolved);
+    const { member, changed } = await this.members.admitLan(offer.clientKey, offer.name, offer.inviteId)
+      .catch((error: unknown) => reject(error instanceof Error ? error.message : 'The device could not join.', offer.clientKey));
+    if (changed) {
+      const role = await this.roles.resolve(member.role);
+      this.#log({ type: 'member_added', clientKey: member.clientKey, name: member.name,
+        detail: [role?.name ?? member.role, member.expiresAt ? 'guest' : ''].filter(Boolean).join(' · ') });
+      if (role) for (const entry of this.#connections) if (entry.info.clientKey === member.clientKey) this.#applyRole(entry, role);
       this.#changed();
     }
+    if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
     const { answer, link } = await acceptOffer(offer.offer, this.#options.peer);
     void link.then((open) => this.attach(open, offer.clientKey), () => undefined);
     return encodeSignal(answer);
