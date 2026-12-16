@@ -41,7 +41,8 @@ output to MEMFS. Per-call file delivery is a later slice.
 
 Use `onTaggedPcm` and `onVoiceCall` to consume attributed voice before stereo
 mixing. Each PCM block holds 160 mono samples at 8 kHz and identifies its lane,
-assignment generation, call and slot. Its `samplePos` currently counts playout
-samples within that call. The corresponding call event carries the decoder's
-talkgroup, source and encryption classification; the start precedes the first
+assignment generation, call and slot. For a complex ring, `samplePos` is on
+the producer's capture clock, expressed in 8 kHz samples. For other inputs it
+counts playout samples within the call. The call event carries the decoder's
+talkgroup, source and encryption classification. The start precedes the first
 tagged frame and the end follows the last. `onPcm` remains the stdout tap.
