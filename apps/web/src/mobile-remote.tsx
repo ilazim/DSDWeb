@@ -4,6 +4,7 @@ import { defaultAdapter } from './account-sync';
 import { RemotePage } from './remote-page';
 import { useRemote } from './remote-client';
 import { ThemePicker, useTheme } from './theme';
+import './mobile-remote.css';
 
 export function MobileRemote() {
   const { theme, setTheme, applyRemote } = useTheme();
@@ -16,7 +17,7 @@ export function MobileRemote() {
       <ThemePicker theme={theme} onChange={setTheme} />
     </header>
     <main className="mobile-content" aria-label="Remote client">
-      <RemotePage />
+      <RemotePage mobile />
     </main>
     <footer className="statusbar">
       <span><i className={role ? 'lamp ok' : 'lamp'} aria-hidden="true" /><b>{role ?? 'Disconnected'}</b></span>

@@ -88,7 +88,9 @@ function Session({ health, disabled, send }: { health: Health; disabled: boolean
   </>;
 }
 
-export function RemoteControls({ permissions, health, target }: { permissions: readonly Permission[]; health: Health; target: ReceiverTarget }) {
+export function RemoteControls({ permissions, health, target, title = 'Controls' }: {
+  permissions: readonly Permission[]; health: Health; target: ReceiverTarget; title?: string;
+}) {
   const [frequency, setFrequency] = useState('');
   const [hold, setHold] = useState('');
   const lock = useRemote((state) => state.lock);
@@ -103,7 +105,7 @@ export function RemoteControls({ permissions, health, target }: { permissions: r
   const runningDisabled = disabled || !health.up;
   const send: Send = (command, params, success) => void run(async () => { await sendCommand(command, params, target); }, success);
   return <section aria-labelledby="remote-controls-title">
-    <Head title="Controls" id="remote-controls-title" />
+    <Head title={title} id="remote-controls-title" />
     <LockBar manage={permissions.includes('members.manage')} target={target} />
     {tune && <form onSubmit={(event) => { event.preventDefault(); send('rtl_set_freq', { value: Math.round(Number(frequency) * 1e6) }, 'Tune sent.'); }}>
       <Row label="Frequency"><input type="text" inputMode="decimal" aria-label="Frequency (MHz)" value={frequency} placeholder="MHz"
