@@ -22,6 +22,7 @@ interface Receiver {
   /** Voice channels a grant sent the receiver to this session (c_freq_hz); neighbour-site announcements are never here. */
   grantedHz: number[];
   spanLanes?: readonly LaneView[];
+  spanCenterHz?: number;
   outsideSpanHz?: number;
   laneError?: string;
 }
@@ -34,7 +35,7 @@ export const useReceiver = createReceiver();
 export function startReceiver(store = useReceiver, phase: 'Starting' | 'Recovering RTL-SDR' = 'Starting') {
   store.setState({ phase, error: '', calls: [], events: [], system: undefined, status: undefined,
     lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [],
-    spanLanes: undefined, outsideSpanHz: undefined, laneError: undefined });
+    spanLanes: undefined, spanCenterHz: undefined, outsideSpanHz: undefined, laneError: undefined });
 }
 
 /** Append decoder text lines, newest last, keeping the most recent LOG_LIMIT. Blank lines are dropped. */

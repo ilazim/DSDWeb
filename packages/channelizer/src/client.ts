@@ -9,11 +9,12 @@ export interface ChannelizerWorkerOptions {
   /** The worker uses its bundled kernel URL by default. */
   wasm?: string | WebAssembly.Module;
   signal?: AbortSignal;
+  onSpectrum?(bins: Float32Array, source: Source): void;
 }
 
 export type ChannelizerClient = Awaited<ReturnType<typeof createChannelizer>>;
 
-export async function createChannelizer({ input, wasm, signal }: ChannelizerWorkerOptions) {
+export async function createChannelizer({ input, wasm, signal, onSpectrum }: ChannelizerWorkerOptions) {
   signal?.throwIfAborted();
   const worker = new Worker(new URL('./channelizer.worker.ts', import.meta.url), { type: 'module' });
   const lanes = new Map<number, RingDescriptor<'cf32'>>();
@@ -46,7 +47,8 @@ export async function createChannelizer({ input, wasm, signal }: ChannelizerWork
       if (data.type === 'source') {
         source = data.source;
         for (const listener of sourceListeners) listener(source);
-      } else stop(data.error ? new Error(data.error) : undefined);
+      } else if (data.type === 'spectrum') onSpectrum?.(data.bins, data.source);
+      else stop(data.error ? new Error(data.error) : undefined);
       return;
     }
     const request = pending.get(data.id);
@@ -78,6 +80,7 @@ export async function createChannelizer({ input, wasm, signal }: ChannelizerWork
       return () => { sourceListeners.delete(listener); };
     },
     async setSource(source: Source) { await send({ type: 'setSource', source }); },
+    async setSpectrum(enabled: boolean) { await send({ type: 'setSpectrum', enabled }); },
     async addCarrier(freqHz: number, generation = 0) {
       const { ring } = await send({ type: 'addCarrier', freqHz, generation });
       if (!ring) throw new Error('Channelizer worker returned no carrier ring');

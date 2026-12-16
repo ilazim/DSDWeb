@@ -9,6 +9,9 @@ export interface PolicyEntry {
   priority: number;
   /** dsd-neo group-list mode: `A` or empty allows, `B`/`DE` blocks. `D` names a radio, not a talkgroup. */
   mode?: string;
+  audio?: boolean;
+  record?: boolean;
+  stream?: boolean;
 }
 
 export interface Policy {

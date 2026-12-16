@@ -47,7 +47,7 @@ export function wavHeader(rate: number, bytes: number) {
 
 type Capture = {
   call: CallSlot; start: string; rate?: number; bytes: number; chunks: Uint8Array<ArrayBuffer>[];
-  protectedAudio: boolean; ambiguous: boolean;
+  protectedAudio: boolean; ambiguous: boolean; nextSample?: number;
 };
 
 async function save(capture: Capture, receiver: string) {
@@ -154,13 +154,17 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
     },
     begin(hasKeys: boolean) { keysLoaded = hasKeys; },
     calls,
-    taggedPcm(id: string, call: CallSlot, samples: Int16Array) {
+    taggedPcm(id: string, call: CallSlot, samples: Int16Array, samplePos: number) {
       if (!enabled || call.enc !== false) { finish(id); return; }
-      const capture = captures.get(id) ?? { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [],
+      const capture: Capture = captures.get(id) ?? { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [],
         protectedAudio: false, ambiguous: false };
       captures.set(id, capture);
       capture.call = call;
+      // Decoder position has up to a frame of timing granularity. Preserve larger gaps inside a call.
+      const gap = capture.nextSample === undefined ? 0 : samplePos - capture.nextSample;
+      if (capture.bytes && gap >= 160) append(capture, new Uint8Array(Math.min(gap, 8_000) * 2), 8_000, 1, 0);
       append(capture, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), 8_000, 1, 0);
+      capture.nextSample = samplePos + samples.length;
     },
     endCall: (id: string) => finish(id),
     pcm(bytes: Uint8Array, { sampleRate, channels }: { sampleRate: number; channels: number }) {

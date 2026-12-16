@@ -34,7 +34,9 @@ test('worker publishes lead-in, independent carrier rings and capture epochs', {
   };
   const input = createRawTap();
   const writer = ringWriter(input);
-  const client = await createChannelizer({ input, wasm });
+  let takeSpectrum;
+  const spectrum = new Promise(resolve => { takeSpectrum = resolve; });
+  const client = await createChannelizer({ input, wasm, onSpectrum: (bins, source) => takeSpectrum({ bins, source }) });
   try {
     const centerHz = 850_000_000;
     const source = { rateHz: 1_024_000, centerHz, epoch: 4 };
@@ -52,6 +54,7 @@ test('worker publishes lead-in, independent carrier rings and capture epochs', {
       assert.ok(writer.write(data.subarray(0, 2 * (g.points - 16_384)), { ...metadata, samplePos: 16_384, gap: false }));
     }
     await client.setSource(source);
+    await client.setSpectrum(true);
     const a = ringReader(await client.addCarrier(centerHz, 19));
     writeBlock(source);
     const initial = await read(a);
@@ -59,6 +62,11 @@ test('worker publishes lead-in, independent carrier rings and capture epochs', {
     const b = ringReader(await client.addCarrier(centerHz + 12_500, 20));
     assert.deepEqual(await read(b), { ...initial, centerHz: centerHz + 12_500, generation: 20 });
     await client.removeCarrier(centerHz + 12_500);
+    const { bins, source: spectrumSource } = await spectrum;
+    assert.deepEqual(spectrumSource, source);
+    assert.equal(bins.length, 1024);
+    const peak = bins.indexOf(Math.max(...bins));
+    assert.ok(Math.abs(peak - 512) <= 1, `DC expected in the middle, was in bin ${peak}`);
     assert.equal(b.closed, true);
     writeBlock({ ...source, centerHz: centerHz - 60_000, epoch: 5 });
     assert.deepEqual(await read(a), { ...initial, epoch: 5 });

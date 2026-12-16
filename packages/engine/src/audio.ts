@@ -105,9 +105,9 @@ export function createAudio(isActive: () => boolean) {
 
   return {
     audio,
-    begin(channels: PcmChannels) {
+    begin(channels: PcmChannels, external = false) {
       ring = graph ? createPcmRing(channels) : undefined;
-      if (ring) graph?.player.port.postMessage({ ring, sourceRate: pcmRate, prebuffer: prebufferFrames });
+      if (ring) graph?.player.port.postMessage({ ring, sourceRate: pcmRate, prebuffer: external ? pcmRate * 0.12 : prebufferFrames });
       return ring;
     },
   };

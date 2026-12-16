@@ -8,7 +8,7 @@ export interface LaneSpan {
   rateHz: number;
 }
 
-export type BlockReason = 'lockout' | 'hold' | 'unlisted' | 'encrypted' | 'data';
+export type BlockReason = 'lockout' | 'hold' | 'unlisted' | 'encrypted' | 'data' | 'missing-seed';
 export type CallEndReason =
   | 'terminator'
   | 'timeout'
@@ -52,6 +52,8 @@ export interface CallView {
   state: 'assigned' | 'active' | 'ended';
   /** Admitted but not for local playback (mute-encrypted, unclassified encryption). */
   muted: boolean;
+  record?: boolean;
+  stream?: boolean;
   /** The selected list's priority for the talkgroup; 0 when unlisted. */
   priority: number;
   startedAtMs: number | null;
@@ -60,7 +62,7 @@ export interface CallView {
 }
 
 export type SchedulerEvent =
-  | { type: 'assign'; lane: string; freqHz: number; protocol: GrantProtocol; generation: number; slotHint: 0 | 1 | null }
+  | { type: 'assign'; lane: string; site: string; freqHz: number; protocol: GrantProtocol; generation: number; slotHint: 0 | 1 | null }
   | { type: 'release'; lane: string; generation: number }
   | { type: 'outOfSpan'; grant: TypedGrant }
   | { type: 'blocked'; grant: TypedGrant; reason: BlockReason }

@@ -13,7 +13,7 @@ const output = join(here, 'dist', 'channelizer.wasm');
 
 const exportedFunctions = [
   'ch_abi', 'ch_plan_create', 'ch_plan_destroy', 'ch_plan_input_cu8', 'ch_plan_mask',
-  'ch_plan_load_cu8', 'ch_plan_forward', 'ch_plan_output', 'ch_plan_extract',
+  'ch_plan_load_cu8', 'ch_plan_forward', 'ch_plan_output', 'ch_plan_spectrum', 'ch_plan_extract',
 ];
 
 export function kernelUpToDate() {

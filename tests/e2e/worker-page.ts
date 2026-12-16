@@ -189,26 +189,42 @@ async function playReceiverSpan() {
   const rateHz = 1_152_000;
   const raw = createRawTap();
   const writer = ringWriter(raw);
-  const channelizer = await createChannelizer({ input: raw });
+  let samplePos = 0;
+  let peakFrequencies: number[] = [];
+  const channelizer = await createChannelizer({ input: raw, onSpectrum(bins, capture) {
+    if (peakFrequencies.length || samplePos < rateHz * 0.9) return;
+    const dominant = [...bins.keys()].sort((a, b) => bins[b] - bins[a]);
+    for (const bin of dominant) {
+      const hz = capture.centerHz + (bin / bins.length - 0.5) * capture.rateHz;
+      if (peakFrequencies.every(peak => Math.abs(peak - hz) > 20_000)) peakFrequencies.push(hz);
+      if (peakFrequencies.length === 3) break;
+    }
+  } });
   const control = createEngine({ moduleUrl });
   const errors: string[] = [];
   const tunes: number[] = [];
   const logs: string[] = [];
+  const grants: { tg: number; slot: number | null; samplePos: number }[] = [];
   control.onLog(line => logs.push(line));
-  const audio = new Map<string, { lane: string; decoderCallId: string; freqHz: number; tg: number; src: number | null; slot: number | null; samplePos: number }>();
+  control.subscribe(['grant'], ({ grant }) => grants.push({ tg: grant.tg, slot: grant.slot, samplePos: Math.floor(samplePos / 144) }));
+  const audio = new Map<string, { lane: string; decoderCallId: string; freqHz: number; tg: number; src: number | null;
+    slot: number | null; samplePos: number; lastSamplePos: number }>();
   const lanes = runReceiverLanes({ control, channelizer, createVoice: () => createEngine({ moduleUrl }),
     onError(error, lane) { errors.push(`${lane ?? 'control'}: ${error.message}`); },
     onPcm(block, call) {
-      if (block.samples.some(value => value !== 0) && !audio.has(block.callId)) {
+      if (block.samples.some(value => value !== 0)) {
+        const prior = audio.get(block.callId);
+        if (prior) { prior.lastSamplePos = Math.max(prior.lastSamplePos, block.samplePos); return; }
         const { lane, freqHz, tg, src, slot } = call;
-        audio.set(block.callId, { lane, decoderCallId: block.callId, freqHz, tg, src, slot, samplePos: block.samplePos });
+        audio.set(block.callId, { lane, decoderCallId: block.callId, freqHz, tg, src, slot,
+          samplePos: block.samplePos, lastSamplePos: block.samplePos });
       }
     },
   });
   let pump: Promise<void> | undefined;
   let close: (() => void) | undefined;
   const source = {
-    kind: 'rtl-sdr', settings: { frequencyHz: 850_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: rateHz, autoPpm: false },
+    kind: 'rtl-sdr', settings: { frequencyHz: 600_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: rateHz, autoPpm: false },
     async attach(ring) {
       const transport = rtlTransport(ring);
       transport.write(Uint8Array.of(82, 84, 76, 48, 0, 0, 0, 5, 0, 0, 0, 29));
@@ -225,6 +241,7 @@ async function playReceiverSpan() {
             if (!transport.write(block) || !writer.write(block, { samplePos: offset / 2, epoch: tunes.length,
               gap: offset === 0, rateHz, centerHz: tunes.at(-1)! })) throw new Error('Fixture buffer overflow');
             offset += block.length;
+            samplePos = offset / 2;
           }
           await new Promise(resolve => setTimeout(resolve, 10));
         }
@@ -234,12 +251,13 @@ async function playReceiverSpan() {
     async close() { close?.(); await pump; },
   } satisfies RtlSdrSource & { close(): Promise<void> };
   try {
-    await control.start({ input: source, mode: 'dmr', channelMapCsv: 'channel,frequency_hz\n3,850150000\n' });
-    const until = Date.now() + 5_000;
+    await channelizer.setSpectrum(true);
+    await control.start({ input: source, mode: 'dmr', channelMapCsv: 'channel,frequency_hz\n3,600150000\n5,600400000\n' });
+    const until = Date.now() + 4_500;
     while (Date.now() < until && !errors.length) {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    return { audio: [...audio.values()], errors, tunes, logs };
+    return { audio: [...audio.values()], errors, grants, tunes, logs, peakFrequencies };
   } finally {
     await Promise.all([lanes.stop(), control.stop()]);
     await source.close();

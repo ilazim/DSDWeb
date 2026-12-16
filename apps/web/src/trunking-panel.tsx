@@ -77,8 +77,9 @@ export function InbandRow() {
 }
 
 /** The Monitor's trunking block: follow state, tuner channels, the active lists and the main actions. */
-export function TrunkingPanel({ command, radioRunning, rigctl = false, lanes, controlHz, outsideHz, laneError }: TrunkProps & {
+export function TrunkingPanel({ command, radioRunning, rigctl = false, lanes, controlHz, outsideHz, laneError, spanControls }: TrunkProps & {
   lanes?: readonly LaneView[]; controlHz?: number; outsideHz?: number; laneError?: string;
+  spanControls?: { hold(tg: number | null): void; skip(callId: string): void; lockout(tg: number): void };
 }) {
   const { maps, groups, mapId, groupId } = useLists();
   const { enabled, canTune, cc, vc, state, path } = useTrunk({ radioRunning, rigctl });
@@ -96,12 +97,19 @@ export function TrunkingPanel({ command, radioRunning, rigctl = false, lanes, co
       ...(outsideHz ? [['Latest outside span', `${mhz(outsideHz)} MHz`] as [string, string]] : []),
       ...(!lanes && path ? [['Voice channel path', path] as [string, string]] : []),
     ]} />
-    {activeLanes.length > 0 && <ul aria-label="Voice decoders" className="note">
-      {activeLanes.map(lane => <li key={lane.id}>
-        <b>{mhz(lane.carrierHz)} MHz</b> · {lane.state === 'hangtime' ? 'Hangtime' : !lane.ready ? 'Starting' : lane.state === 'assigned' ? 'Acquiring voice' : 'Receiving'}
+    {Boolean(lanes?.length) && <ul aria-label="Voice decoders" className="note">
+      {lanes?.map(lane => <li key={lane.id}>
+        <b>{lane.carrierHz === null ? 'Idle decoder' : `${mhz(lane.carrierHz)} MHz`}</b>
+        {lane.state !== 'idle' && ` · ${lane.state === 'hangtime' ? 'Hangtime' : !lane.ready ? 'Starting' : lane.state === 'assigned' ? 'Acquiring voice' : 'Receiving'}`}
         {lane.calls.length > 0 && <ul>{lane.calls.map(call => <li key={call.callId}>
           {call.slot === null ? 'FDMA' : `Slot ${call.slot + 1}`} · {call.kind === 'private' ? 'ID' : 'TG'} {call.tg}
           {call.src !== null && ` · Source ${call.src}`}{call.enc && ' · ENC'}{call.muted && ' · Muted'}
+          {call.priority > 0 && ` · Priority ${call.priority}`}
+          {spanControls && call.state === 'active' && call.kind === 'group' && <span className="row-actions">
+            <button type="button" className="btn small" onClick={() => spanControls.hold(call.tg)}>Hold</button>
+            <button type="button" className="btn small" onClick={() => spanControls.skip(call.callId)}>Skip</button>
+            <button type="button" className="btn small" onClick={() => spanControls.lockout(call.tg)}>Lock out</button>
+          </span>}
         </li>)}</ul>}
       </li>)}
     </ul>}
@@ -123,6 +131,9 @@ export function TrunkingPanel({ command, radioRunning, rigctl = false, lanes, co
       </span>
     </Row>
     <PolicyRows hasGroup={Boolean(group)} live={Boolean(lanes)} />
+    {spanControls && lanes && <div className="btns single">
+      <button type="button" className="btn" disabled={!radioRunning} onClick={() => spanControls.hold(null)}>Release hold</button>
+    </div>}
     {!lanes && <InbandRow />}
     {!lanes && <div className="btns">
       <button type="button" className="btn" disabled={!canTune || busy} onClick={() => void run(async () => {

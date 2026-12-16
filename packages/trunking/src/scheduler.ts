@@ -36,6 +36,8 @@ interface Call {
   generation: number;
   state: 'assigned' | 'active';
   muted: boolean;
+  record?: boolean;
+  stream?: boolean;
   priority: number;
   assignedAtMs: number;
   startedAtMs: number | null;
@@ -59,7 +61,7 @@ interface Lane {
   retired: Map<VoiceCallEvent['slot'], string>;
 }
 
-type Verdict = { ok: true; priority: number; muted: boolean } | { ok: false; reason: BlockReason };
+type Verdict = { ok: true; priority: number; muted: boolean; record?: boolean; stream?: boolean } | { ok: false; reason: BlockReason };
 
 const slotKey = (site: string, freqHz: number, slot: 0 | 1 | null) => `${site}|${freqHz}|${slot ?? 'fdma'}`;
 /** A repeat or update names the same call; a different talker on the same slot supersedes it. */
@@ -172,6 +174,14 @@ export class Scheduler {
     this.emitLanes();
   }
 
+  /** Explicitly end the current identity on one slot, leaving another slot on the carrier untouched. */
+  skip(callId: string) {
+    const call = this.callsByToken.get(callId);
+    if (!call) return false;
+    this.endCall(call, 'policy', this.clock());
+    return true;
+  }
+
   grant(grant: TypedGrant) {
     const now = this.clock();
     if (this.site !== null && grant.site !== this.site) return;
@@ -233,6 +243,8 @@ export class Scheduler {
       generation: lane.generation,
       state: 'assigned',
       muted: verdict.muted,
+      record: verdict.record,
+      stream: verdict.stream,
       priority: verdict.priority,
       assignedAtMs: now,
       startedAtMs: null,
@@ -244,7 +256,7 @@ export class Scheduler {
     this.callsByToken.set(call.token, call);
     this.slots.set(key, call.token);
     lane.calls.add(call.token);
-    this.emit({ type: 'assign', lane: lane.id, freqHz: grant.freqHz, protocol: grant.protocol,
+    this.emit({ type: 'assign', lane: lane.id, site: grant.site, freqHz: grant.freqHz, protocol: grant.protocol,
       generation: lane.generation, slotHint: grant.slot });
     this.emitLanes();
   }
@@ -390,7 +402,8 @@ export class Scheduler {
       return { ok: false, reason: 'unlisted' };
     }
     if (this.policy.skipEncrypted && grant.enc === true) return { ok: false, reason: 'encrypted' };
-    return { ok: true, priority: entry?.priority ?? 0, muted: this.mutedFor(grant.enc) };
+    return { ok: true, priority: entry?.priority ?? 0, muted: entry?.audio === false || this.mutedFor(grant.enc),
+      record: entry?.record, stream: entry?.stream };
   }
 
   private mutedFor(enc: boolean | null) {
@@ -404,6 +417,8 @@ export class Scheduler {
     if (verdict.ok) {
       call.priority = verdict.priority;
       call.muted = verdict.muted;
+      call.record = verdict.record;
+      call.stream = verdict.stream;
       return true;
     }
     if (call.state === 'assigned') {
@@ -541,6 +556,8 @@ export class Scheduler {
       generation: call.generation,
       state: call.endedAtMs === null ? call.state : 'ended',
       muted: call.muted,
+      record: call.record,
+      stream: call.stream,
       priority: call.priority,
       startedAtMs: call.startedAtMs,
       assignedAtMs: call.assignedAtMs,

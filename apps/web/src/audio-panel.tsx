@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { EngineAudio } from '@dsdweb/engine';
+import type { PlaybackMode } from '@dsdweb/trunking';
 import * as Switch from '@radix-ui/react-switch';
 import { useEffect, useState } from 'react';
 import { Head, Readout, Row } from './ui';
 
-export function AudioPanel({ audio, error }: { audio: EngineAudio; error: string }) {
+export function AudioPanel({ audio, error, spanPlayback }: { audio: EngineAudio; error: string;
+  spanPlayback?: { mode: PlaybackMode; setMode(mode: PlaybackMode): void } }) {
   const [volume, setVolume] = useState(audio.volume);
   const [muted, setMuted] = useState(audio.muted);
   const [stats, setStats] = useState(() => audio.stats);
@@ -38,6 +40,12 @@ export function AudioPanel({ audio, error }: { audio: EngineAudio; error: string
           setMuted(next);
         }}>{muted ? 'On' : 'Off'}</Switch.Root></span>
       </div>
+      {spanPlayback && <Row label="Voice playback">
+        <select aria-label="Voice playback" value={spanPlayback.mode}
+          onChange={event => spanPlayback.setMode(event.target.value === 'mix' ? 'mix' : 'priority')}>
+          <option value="priority">Priority</option><option value="mix">Mix</option>
+        </select>
+      </Row>}
       <Readout items={[
         ['Output', stats.drained ? 'Drained' : stats.playedFrames ? 'Playing' : 'Waiting'],
         ['Underrun', stats.underrunFrames.toLocaleString()],

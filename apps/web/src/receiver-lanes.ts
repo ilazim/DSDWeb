@@ -2,8 +2,8 @@
 import { closeRing, createChannelizer, createRawTap, type ChannelizerClient, type Source } from '@dsdweb/channelizer';
 import { createEngine, type EngineClient, type StartOptions, type VoiceMode } from '@dsdweb/engine';
 import type { RtlSdrInput } from '@dsdweb/inputs';
-import type { GrantProtocol, SystemIdentity, TaggedPcmBlock, TypedGrant } from '@dsdweb/shared';
-import { Scheduler, staleGrantMs, type CallView, type Policy, type SchedulerEvent } from '@dsdweb/trunking';
+import { fitsSpan, type GrantProtocol, type SystemIdentity, type TaggedPcmBlock, type TypedGrant } from '@dsdweb/shared';
+import { resolveEntry, Scheduler, staleGrantMs, type CallView, type PlaybackMode, type Policy, type SchedulerEvent } from '@dsdweb/trunking';
 
 const modes: Partial<Record<GrantProtocol, VoiceMode>> = {
   p25p1: 'p25-phase1', p25p2: 'p25-phase2', dmr: 'dmr',
@@ -23,6 +23,7 @@ export interface ReceiverLaneOptions extends DecoderOptions {
   policy?: Partial<Policy>;
   onEvent?: (event: SchedulerEvent) => void;
   onPcm?: (block: TaggedPcmBlock, call: CallView) => void;
+  onCapture?: (source: Source) => void;
   onError?: (error: Error, lane?: string) => void;
 }
 
@@ -39,7 +40,7 @@ interface Lane {
   busy?: Promise<void>;
 }
 
-function seedFor(grant: TypedGrant, identity: SystemIdentity | undefined) {
+function seedFor(grant: Pick<TypedGrant, 'protocol' | 'site'>, identity: SystemIdentity | undefined) {
   if (grant.protocol !== 'p25p2' || !identity) return;
   const { wacn, sysid, nac } = identity;
   if (!wacn || wacn >= 0xfffff || !sysid || sysid >= 0xfff || !nac || nac >= 0xfff) return;
@@ -48,14 +49,19 @@ function seedFor(grant: TypedGrant, identity: SystemIdentity | undefined) {
 }
 
 /** Runs one scheduler for the selected control decoder. Independent lanes start and reset in parallel. */
-export function runReceiverLanes({ control, channelizer, createVoice, keys, modulation, policy, onEvent, onPcm, onError }: ReceiverLaneOptions) {
+export function runReceiverLanes({ control, channelizer, createVoice, keys, modulation, policy, onEvent, onPcm, onCapture, onError }: ReceiverLaneOptions) {
   let source: Source | undefined;
   let identity: SystemIdentity | undefined;
   let stopped: Promise<void> | undefined;
   let closed = false;
   const lanes = new Map<string, Lane>();
   const scheduler = new Scheduler({ span: { centerHz: 0, rateHz: 0 }, laneStartupMs: 30_000, policy });
-  const timer = setInterval(() => scheduler.tick(), 100);
+  const skipped = new Map<string, { tg: number; src: number | null; until: number }>();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    scheduler.tick(now);
+    for (const [key, skip] of skipped) if (skip.until <= now) skipped.delete(key);
+  }, 100);
 
   async function stopDecoder(lane: Lane) {
     const decoder = lane.decoder;
@@ -143,13 +149,13 @@ export function runReceiverLanes({ control, channelizer, createVoice, keys, modu
     void task.then(() => retiring.delete(task));
   }
 
-  let assigningSeed: number | undefined;
+  const grantSlot = (grant: Pick<TypedGrant, 'site' | 'freqHz' | 'slot'>) => `${grant.site}:${grant.freqHz}:${grant.slot}`;
   const unsubscribe = scheduler.subscribe(event => {
     if (event.type === 'assign' && source) {
       let lane = lanes.get(event.lane);
       if (!lane) { lane = {}; lanes.set(event.lane, lane); }
       if (lane.target?.generation !== event.generation) {
-        lane.target = { ...event, epoch: source.epoch, seed: assigningSeed };
+        lane.target = { ...event, epoch: source.epoch, seed: seedFor(event, identity) };
         reconcile(event.lane, lane);
       }
     } else if (event.type === 'release') {
@@ -169,11 +175,13 @@ export function runReceiverLanes({ control, channelizer, createVoice, keys, modu
     if (closed || source?.epoch === next.epoch) return;
     if (source) {
       identity = undefined;
+      skipped.clear();
       scheduler.reset();
       scheduler.setSite(null);
     }
     source = next;
     scheduler.setSpan(next);
+    onCapture?.(next);
   }
   const unSource = channelizer.onSource(setSource);
   if (channelizer.source) setSource(channelizer.source);
@@ -187,8 +195,22 @@ export function runReceiverLanes({ control, channelizer, createVoice, keys, modu
     const { grant } = message;
     if (!source || !modes[grant.protocol] || !Number.isFinite(grant.freqHz) || grant.freqHz <= 0
       || Date.now() - grant.atMs > staleGrantMs) return;
+    const key = grantSlot(grant);
+    const skip = skipped.get(key);
+    if (skip) {
+      if (skip.until > Date.now() && skip.tg === grant.tg && (skip.src === null || grant.src === null || skip.src === grant.src)) {
+        skip.until = Date.now() + staleGrantMs;
+        return;
+      }
+      skipped.delete(key);
+    }
+    // The voice decoder cannot reliably identify a Phase 2 slot without the active site's seed.
+    if (grant.protocol === 'p25p2' && grant.kind !== 'data' && seedFor(grant, identity) === undefined
+      && fitsSpan(grant.freqHz, source.centerHz, source.rateHz)) {
+      onEvent?.({ type: 'blocked', grant, reason: 'missing-seed' });
+      return;
+    }
     scheduler.setSite(grant.site);
-    assigningSeed = seedFor(grant, identity);
     scheduler.grant(grant);
   });
   const unExit = control.onExit(() => { void stop(); });
@@ -213,7 +235,28 @@ export function runReceiverLanes({ control, channelizer, createVoice, keys, modu
   return {
     stop,
     setPolicy: (change: Partial<Policy>) => scheduler.setPolicy(change),
-    audible: (mode: 'priority' | 'mix') => scheduler.pickAudible(undefined, mode),
+    skip(callId: string) {
+      const call = scheduler.calls().find(call => call.callId === callId);
+      if (!call || !scheduler.skip(callId)) return;
+      const until = Date.now() + staleGrantMs;
+      skipped.set(grantSlot(call), { tg: call.tg, src: call.src, until });
+    },
+    lockout(tg: number) { scheduler.setPolicy({ lockout: [...new Set([...scheduler.currentPolicy.lockout, tg])] }); },
+    audible(calls: readonly CallView[], mode: PlaybackMode) {
+      const active = new Map(scheduler.activeCalls().map(call => [call.callId, call]));
+      // A scheduled frame may trail its native terminator. Its captured identity is still valid, but use
+      // any newer live mute/priority decision for calls that are still active.
+      const candidates = calls.map(call => {
+        const latest = active.get(call.callId);
+        const row = latest ? undefined : resolveEntry(scheduler.currentPolicy.list, call.tg);
+        const muted = call.muted || latest?.muted || row?.audio === false
+          || (scheduler.currentPolicy.muteEncrypted && call.enc === true);
+        return { ...call, muted, priority: latest?.priority ?? row?.priority ?? 0,
+          stream: latest?.stream === false || row?.stream === false ? false : call.stream };
+      });
+      const picked = new Set(scheduler.pickAudible(candidates, mode));
+      return candidates.filter(call => picked.has(call.callId));
+    },
   };
 }
 
@@ -222,13 +265,15 @@ export async function prepareReceiverLanes({ radio, moduleUrl, signal, ...option
   radio: Pick<RtlSdrInput, 'setRawTap'>;
   moduleUrl: string;
   signal: AbortSignal;
+  onSpectrum?: (bins: Float32Array, source: Source) => void;
 }) {
   const tap = createRawTap();
-  const channelizer = await createChannelizer({ input: tap, signal });
+  const channelizer = await createChannelizer({ input: tap, signal, onSpectrum: options.onSpectrum });
   try {
     signal.throwIfAborted();
     radio.setRawTap(tap);
-    return runReceiverLanes({ ...options, channelizer, createVoice: () => createEngine({ moduleUrl }) });
+    const session = runReceiverLanes({ ...options, channelizer, createVoice: () => createEngine({ moduleUrl }) });
+    return { ...session, setSpectrum: channelizer.setSpectrum };
   } catch (error) {
     channelizer.close();
     closeRing(tap);

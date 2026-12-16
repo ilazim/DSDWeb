@@ -166,7 +166,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
           : new URL('dsd-neo-voice.mjs', moduleUrl).href;
       }
       worker = options.workerFactory?.() ?? new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
-      try { audioRing = beginAudio(externalAudio ? 1 : channelsFor(startOptions.mode)); } catch (error) { worker.terminate(); throw error; }
+      try { audioRing = beginAudio(externalAudio ? 1 : channelsFor(startOptions.mode), externalAudio); } catch (error) { worker.terminate(); throw error; }
     } catch (error) {
       return Promise.reject(error);
     }

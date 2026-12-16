@@ -27,6 +27,7 @@ export interface Kernel {
   load(data: Uint8Array): void;
   forward(): void;
   extract(carrier: CarrierPlan, blockPos: number): Float32Array;
+  spectrum?(bins: Float32Array): void;
   close(): void;
 }
 
@@ -92,6 +93,12 @@ export class Channelizer {
   }
 
   removeCarrier(key: number | string) { this.#carriers.delete(key); }
+
+  readSpectrum(bins: Float32Array) {
+    if (!this.#spectrum || !this.#kernel?.spectrum) return false;
+    this.#kernel.spectrum(bins);
+    return true;
+  }
 
   push({ data, samplePos, gap }: InputBlock) {
     if (!this.#kernel || !this.#geometry) throw new Error('Set the channelizer source before pushing data');

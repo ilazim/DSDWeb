@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createEngine, createVisualReader, createVisualTap, voiceModes, type EngineInput, type VisualReader, type VoiceMode } from '@dsdweb/engine';
+import { createEngine, createVisualReader, createVisualTap, voiceModes, type EngineInput, type VisualFrame, type VisualReader, type VoiceMode } from '@dsdweb/engine';
 import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
-import type { ApiCommand, ApiParams } from '@dsdweb/shared';
+import { importGroupListCsv, type ApiCommand, type ApiParams, type TaggedPcmBlock } from '@dsdweb/shared';
+import type { CallView, PlaybackMode } from '@dsdweb/trunking';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { lanePolicy, sessionPolicy, usePolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
@@ -12,13 +13,32 @@ import { createCallRecorder } from './recordings';
 import { prepareReceiverLanes, supportsReceiverLanes, type SpanDecodeOptions } from './receiver-lanes';
 import { selectedMap, useLists } from './lists-store';
 import { channelCsv, inlineListCsv } from './trunking-lists';
+import { createSpanAudio } from './span-audio';
 
 const carriesIq = (input: EngineInput) => input.kind === 'iq' || input.kind === 'rtl-sdr'
   || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
 const moduleUrl = `${import.meta.env.BASE_URL}engine/dsd-neo.mjs`;
+const emptyPlot = new Float32Array(0);
 
 const usbRetryDelays = [500, 1500, 3000];
+const spanIncompatibleCommands = new Set(['trunk_set', 'tg_hold_set', 'skip_slot', 'lockout_slot', 'rtl_set_freq',
+  'all_mutes_toggle', 'rtl_set_ppm', 'rtl_set_auto_ppm']);
 interface UsbSession { source: RtlSdrInput; mode: VoiceMode; attempts: number; span?: SpanDecodeOptions }
+
+// The remote host adds these callbacks with tagged audio support. Older hosts still accept whole mixed blocks.
+interface TaggedReceiverFeed {
+  setTaggedSource(source: Pick<TaggedPcmBlock, 'callId' | 'generation' | 'lane' | 'slot'>
+    & Pick<CallView, 'tg' | 'src' | 'enc' | 'kind' | 'priority'> & { streamAllowed: boolean; protocolLabel: string }): void;
+  onTaggedPcm(block: TaggedPcmBlock): void;
+  endTaggedSource(callId: string): void;
+  revokeTaggedSource(callId: string): void;
+}
+
+function hasTaggedAudio(feed: ReturnType<typeof hostAudio.forReceiver>): feed is typeof feed & TaggedReceiverFeed {
+  const tagged = feed as Partial<TaggedReceiverFeed>;
+  return typeof tagged.setTaggedSource === 'function' && typeof tagged.onTaggedPcm === 'function'
+    && typeof tagged.endTaggedSource === 'function' && typeof tagged.revokeTaggedSource === 'function';
+}
 
 export interface RemoteSource {
   kind: 'wav' | 'iq' | 'rtl-sdr';
@@ -28,14 +48,13 @@ export interface RemoteSource {
 
 export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main receiver', store = useReceiver) {
   const [engine] = useState(() => createEngine({ moduleUrl }));
-  const spanSession = useRef<{ abort: AbortController; lanes?: Awaited<ReturnType<typeof prepareReceiverLanes>>; failure?: string }>(undefined);
+  const spanSession = useRef<{ abort: AbortController; lanes?: Awaited<ReturnType<typeof prepareReceiverLanes>>;
+    failure?: string; playout?: ReturnType<typeof setInterval>; spectrum?: { bins: Float32Array; rate: number } }>(undefined);
+  const playbackMode = useRef<PlaybackMode>('priority');
+  const [selectedPlayback, setSelectedPlayback] = useState<PlaybackMode>('priority');
   const receiverCommand = useMemo(() => ((name: string, params?: ApiParams) => {
-    const span = spanSession.current;
-    if (span) {
-      if (name === 'trunk_set' || name === 'tg_hold_set' || name === 'skip_slot' || name === 'lockout_slot'
-        || name === 'rtl_set_freq' || name === 'all_mutes_toggle') {
-        return Promise.reject(new Error('This command is unavailable during simultaneous span decoding.'));
-      }
+    if (spanSession.current && spanIncompatibleCommands.has(name)) {
+      return Promise.reject(new Error('This command is unavailable during simultaneous span decoding.'));
     }
     return (engine.command as (name: string, params?: ApiParams) => ReturnType<ApiCommand>)(name, params);
   }) as ApiCommand, [engine]);
@@ -44,6 +63,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     const span = spanSession.current;
     spanSession.current = undefined;
     if (!span) return;
+    clearInterval(span.playout);
     // Stop the lane coordinator before aborting startup, so intentional shutdown is not reported as a capture failure.
     const done = span.lanes?.stop();
     span.abort.abort();
@@ -53,6 +73,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   useEffect(() => {
     plotsNow.current = plots;
     engine.setVisuals(plots);
+    void spanSession.current?.lanes?.setSpectrum(plots).catch(() => {});
   }, [engine, plots]);
   const context = useRef<AudioContext>(null);
   const revision = useRef(0);
@@ -68,6 +89,13 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   const decodeMode = useRef<VoiceMode>('auto');
   const changing = useRef(false);
   const listOverrides = useRef(new Map<'import_group_list' | 'import_channel_map', string | null>());
+  function currentLanePolicy() {
+    const policy = lanePolicy();
+    const csv = listOverrides.current.get('import_group_list');
+    if (csv === undefined) return policy;
+    const list = csv ? importGroupListCsv(csv) : [];
+    return { ...policy, list, followListed: usePolicy.getState().followListed && list.length > 0 };
+  }
   const [recording, setRecording] = useState(false);
   const [recordingsRevision, setRecordingsRevision] = useState(0);
   const [captureError, setCaptureError] = useState('');
@@ -87,7 +115,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       forwardTelemetry(id, telemetry, message.type === 'event' || message.type === 'position'
         || ((message.type === 'system' || message.type === 'status') && message.synctype >= 0));
     });
-    const refreshPolicy = () => { spanSession.current?.lanes?.setPolicy(lanePolicy()); };
+    const refreshPolicy = () => { spanSession.current?.lanes?.setPolicy(currentLanePolicy()); };
     const unPolicy = usePolicy.subscribe(refreshPolicy);
     const unLists = useLists.subscribe(refreshPolicy);
     let pending: string[] = [];
@@ -176,15 +204,19 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   useEffect(() => {
     if (!visuals) return;
     const tap = createVisualTap(visuals.buffer);
+    let lastSpectrum: Float32Array | undefined;
     // The host service limits this to 10 frames a second and sends it only to roles with `live.spectrum` in full mode;
     // the client scrolls the spectrum rows into its waterfall.
     const timer = setInterval(() => {
       const service = liveHostService();
       if (!service?.enabled) return;
       if (!service.clients().length) return;
-      const frame = tap.read();
+      const span = spanSession.current;
+      const frame = span ? spanVisualFrame(tap.read(), span.spectrum, lastSpectrum) : tap.read();
+      if (span?.spectrum) lastSpectrum = span.spectrum.bins;
       if (frame && (frame.spectrum.length > 1 || frame.constellation.length > 1 || frame.eye.length > 1)) {
-        service.publishPlots(frame, store.getState().system?.center_freq_hz, id);
+        const receiver = store.getState();
+        service.publishPlots(frame, receiver.spanCenterHz ?? receiver.system?.center_freq_hz, id);
       }
     }, 50);
     return () => clearInterval(timer);
@@ -198,7 +230,6 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
 
   async function decode(input: EngineInput, mode: VoiceMode, current: number, check = () => {}, spanOptions?: SpanDecodeOptions) {
     const reader = carriesIq(input) ? createVisualReader() : undefined;
-    setVisuals(reader);
     const keys = await selectedSessionKeys().catch(() => undefined);
     if (current !== revision.current) return;
     check();
@@ -214,23 +245,107 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       const { modulation } = spanOptions;
       const span: NonNullable<typeof spanSession.current> = { abort: new AbortController() };
       spanSession.current = span;
+      if (reader) {
+        let lastSpectrum: Float32Array | undefined;
+        setVisuals({ buffer: reader.buffer, read() {
+          const frame = spanVisualFrame(reader.read(), span.spectrum, lastSpectrum);
+          if (span.spectrum) lastSpectrum = span.spectrum.bins;
+          return frame;
+        } });
+      }
+      const tagged = hasTaggedAudio(feed) ? feed : undefined;
+      const taggedCallIds = new Map<string, string>();
+      function streamAllowed(call: CallView) {
+        if (call.stream === false) return false;
+        if (!tagged) return call.kind === 'group' && call.enc === false;
+        return (call.kind === 'group' || call.kind === 'private')
+          && (call.enc === false || (call.enc === true && !usePolicy.getState().muteEncrypted));
+      }
+      function clearTagged() {
+        if (!tagged) return;
+        for (const callId of taggedCallIds.values()) tagged.revokeTaggedSource(callId);
+        taggedCallIds.clear();
+      }
+      span.abort.signal.addEventListener('abort', clearTagged, { once: true });
+      let legacyContributors: string | undefined;
+      const audio = createSpanAudio({ pick: (calls, playback) => span.lanes?.audible(calls, playback) ?? [], output(samples, calls) {
+        engine.playExternalPcm(samples);
+        // The legacy transport gates an indivisible mixed block. Hand it only known clear group audio
+        // with its exact contributors, until listeners can filter tagged sources individually.
+        if (tagged) return;
+        if (!hostAudio.clients || !calls.length || calls.length > 8 || calls.some(call => !streamAllowed(call))) {
+          if (legacyContributors !== undefined) hostAudio.resetInput(id);
+          legacyContributors = undefined;
+          return;
+        }
+        const contributors = calls.map(call => `${call.callId}:${call.tg}`).sort().join(',');
+        // Do not interpolate across a change in attribution in the legacy resampler.
+        if (contributors !== legacyContributors) hostAudio.resetInput(id);
+        legacyContributors = contributors;
+        feed.onCall({ type: 'call', slots: Array.from({ length: 8 }, (_, slot) => {
+          const call = calls[slot];
+          return call ? { slot, state: 2, tg_id: call.tg, enc: false, protocol_label: call.protocol } : { slot, state: 3 };
+        }) });
+        feed.onPcm(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), { sampleRate: 8_000, channels: 1 });
+      } });
       store.setState({ spanLanes: [] });
       const map = selectedMap();
       const lanes = await prepareReceiverLanes({ radio: source, moduleUrl, signal: span.abort.signal, control: engine,
-        keys, modulation, policy: lanePolicy(),
+        keys, modulation, policy: currentLanePolicy(),
+        onCapture: capture => {
+          audio.reset();
+          span.spectrum = undefined;
+          clearTagged();
+          legacyContributors = undefined;
+          hostAudio.resetInput(id);
+          if (current === revision.current) store.setState({ spanCenterHz: capture.centerHz, outsideSpanHz: undefined, laneError: undefined });
+        },
+        onSpectrum: (bins, source) => {
+          if (current === revision.current) span.spectrum = { bins, rate: source.rateHz };
+        },
         onEvent: event => {
-          if (event.type === 'callEnd') recorder.endCall(event.call.callId);
+          if (event.type === 'callEnd') {
+            recorder.endCall(event.call.callId);
+            const callId = taggedCallIds.get(event.call.callId);
+            if (callId) {
+              // Explicit policy changes, a capture reset and reassignment revoke already-buffered audio.
+              if (event.reason === 'terminator' || event.reason === 'timeout') tagged?.endTaggedSource(callId);
+              else tagged?.revokeTaggedSource(callId);
+              taggedCallIds.delete(event.call.callId);
+            }
+          }
           if (current !== revision.current) return;
-          if (event.type === 'lanes') store.setState({ spanLanes: event.lanes });
+          if (event.type === 'callEnd' && event.reason !== 'terminator' && event.reason !== 'timeout') audio.remove(event.call.callId);
+          if (event.type === 'lanes') {
+            store.setState({ spanLanes: event.lanes });
+            for (const { calls } of event.lanes) for (const call of calls) {
+              const callId = taggedCallIds.get(call.callId);
+              if (!callId || streamAllowed(call)) continue;
+              tagged?.revokeTaggedSource(callId);
+              taggedCallIds.delete(call.callId);
+            }
+          }
           if (event.type === 'outOfSpan') store.setState(({ grantedHz }) => ({ outsideSpanHz: event.grant.freqHz,
             grantedHz: grantedFrequencies(grantedHz, event.grant.freqHz) }));
-          if (event.type === 'assign') store.setState(({ grantedHz }) => ({ grantedHz: grantedFrequencies(grantedHz, event.freqHz) }));
+          if (event.type === 'blocked' && event.reason === 'missing-seed') store.setState({ laneError: 'Waiting for the control channel’s P25 Phase 2 identity.' });
+          if (event.type === 'assign') store.setState(({ grantedHz }) => ({ grantedHz: grantedFrequencies(grantedHz, event.freqHz),
+            ...(event.protocol === 'p25p2' && { laneError: undefined }) }));
         },
         onPcm: (block, call) => {
           if (current !== revision.current) return;
-          recorder.taggedPcm(call.callId, { slot: call.slot ?? 0, state: 2, protocol_label: call.protocol,
-            tg_id: call.tg, src_id: call.src ?? 0, kind: call.kind === 'private' ? 3 : 2, enc: call.enc ?? undefined }, block.samples);
-          if (span.lanes?.audible('priority').includes(call.callId)) engine.playExternalPcm(block.samples);
+          if (call.record === false) recorder.endCall(call.callId);
+          else recorder.taggedPcm(call.callId, { slot: call.slot ?? 0, state: 2, protocol_label: call.protocol,
+            tg_id: call.tg, src_id: call.src ?? 0, kind: call.kind === 'private' ? 3 : call.kind === 'group' ? 2 : undefined,
+            enc: call.enc ?? undefined }, block.samples, block.samplePos);
+          if (tagged && hostAudio.clients && streamAllowed(call)) {
+            taggedCallIds.set(call.callId, block.callId);
+            tagged.setTaggedSource({ callId: block.callId, generation: block.generation, lane: block.lane, slot: block.slot,
+              tg: call.tg, src: call.src, enc: call.enc, kind: call.kind, priority: call.priority,
+              // Native tagged playout has already rejected protected frames without a usable key.
+              protocolLabel: call.protocol, streamAllowed: true });
+            tagged.onTaggedPcm(block);
+          }
+          audio.offer(block, call);
         },
         onError: (error, lane) => {
           if (current !== revision.current) return;
@@ -240,9 +355,13 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       });
       if (current !== revision.current) { await lanes.stop(); return; }
       span.lanes = lanes;
-      lanes.setPolicy(lanePolicy());
+      lanes.setPolicy(currentLanePolicy());
+      await lanes.setSpectrum(plotsNow.current);
+      if (current !== revision.current) return;
       await engine.start({ ...options, externalAudio: true, modulation, channelMapCsv: map ? channelCsv(map) : undefined });
+      if (spanSession.current === span) span.playout = setInterval(() => audio.tick(playbackMode.current), 20);
     } else {
+      setVisuals(reader);
       await engine.start({ ...options, onPcm: (bytes, format) => { recorder.pcm(bytes, format); feed.onPcm(bytes, format); }, policy: sessionPolicy() });
     }
     return current === revision.current;
@@ -340,7 +459,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       check();
       const input = source ?? await read();
       if (current !== revision.current) return;
-      setHostReceiverState(id, { input: input.kind });
+      setHostReceiverState(id, { input: input.kind === 'complex-ring' ? 'none' : input.kind });
       if (input.kind === 'bridge' && input.options.mode === 'pcm' && 'requiresIq' in voiceModes[mode]) {
         throw new Error('This decode mode requires an I/Q bridge source.');
       }
@@ -445,9 +564,10 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       refreshHostReceiverControls(id);
       try {
         const current = revision.current;
-        if (running) await applyList(engine.command, name, csv);
+        if (running && !(group && spanSession.current)) await applyList(engine.command, name, csv);
         if (!stillAllowed() || revision.current !== current) throw new Error('The list update was interrupted.');
         listOverrides.current.set(name, csv);
+        if (group) spanSession.current?.lanes?.setPolicy(currentLanePolicy());
         return { status: running ? 'queued' : 'configured' };
       } finally {
         changing.current = false;
@@ -456,6 +576,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     }
 
     if (!running) throw new Error('The decoder is not running.');
+    if (spanSession.current && spanIncompatibleCommands.has(command)) throw new Error('This command is unavailable during simultaneous span decoding.');
     let engineParams = params;
     const { value, talkgroup } = params ?? {};
     if (command === 'skip_slot' || command === 'lockout_slot') {
@@ -486,10 +607,24 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   }
 
   return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource }, audio: engine.audio, audioError, visuals, live, command: receiverCommand,
+    spanPlayback: { mode: selectedPlayback, setMode(next: PlaybackMode) { playbackMode.current = next; setSelectedPlayback(next); } },
+    spanControls: {
+      hold(tg: number | null) { spanSession.current?.lanes?.setPolicy({ hold: tg }); },
+      skip(callId: string) { spanSession.current?.lanes?.skip(callId); },
+      lockout(tg: number) { spanSession.current?.lanes?.lockout(tg); },
+    },
     recording, recordingsRevision, captureError, setRecording(value: boolean) {
       setCaptureError('');
       recorder.setEnabled(value);
       setRecording(value);
     },
   };
+}
+
+function spanVisualFrame(frame: VisualFrame | undefined, spectrum: { bins: Float32Array; rate: number } | undefined,
+  lastSpectrum: Float32Array | undefined): VisualFrame | undefined {
+  if (!frame && (!spectrum || spectrum.bins === lastSpectrum)) return;
+  return { spectrum: spectrum && spectrum.bins !== lastSpectrum ? spectrum.bins : emptyPlot,
+    rate: spectrum?.rate ?? 0, constellation: frame?.constellation ?? emptyPlot, eye: frame?.eye ?? emptyPlot,
+    samplesPerSymbol: frame?.samplesPerSymbol ?? 0 };
 }

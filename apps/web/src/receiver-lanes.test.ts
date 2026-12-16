@@ -147,12 +147,34 @@ describe('receiver span lifecycle', () => {
   it('passes the selected control decoder’s matching P25 identity to its Phase 2 voice lane', async () => {
     const h = setup();
     h.tune();
+    const voice = grant({ site: 'p25:BEE00:C7B:1:14', protocol: 'p25p2' });
+    h.feed(voice);
+    expect(h.onEvent).toHaveBeenCalledWith({ type: 'blocked', grant: voice, reason: 'missing-seed' });
     h.system({ type: 'system', seq: 1, synctype: 0, identity: { family: 2, system_type: 'p25_trunked',
       wacn: 0xbee00, sysid: 0xc7b, nac: 0x293, rfss: 1, site: 14 } });
     h.feed(grant({ site: 'p25:BEE00:C7B:1:14', protocol: 'p25p2' }));
     await vi.waitFor(() => expect(h.connectDecoder).toHaveBeenCalledOnce());
     expect(h.voices[0].options).toMatchObject({ mode: 'p25-phase2', modulation: 'cqpsk' });
     expect(h.voices[0].resetVoice).toHaveBeenCalledExactlyOnceWith(1, 0xbee00c7b293);
+  });
+
+  it('keeps the sibling slot alive when a local skip suppresses repeated grants', async () => {
+    const h = setup();
+    h.tune();
+    h.feed();
+    h.feed(grant({ slot: 1, tg: 101 }));
+    await vi.waitFor(() => expect(h.connectDecoder).toHaveBeenCalledOnce());
+    const { options } = h.voices[0];
+    const pcm = send(options);
+    const sibling = send(options, { slot: 1, callId: 'voice-1', tg: 101 });
+    pcm();
+    const callId = h.onPcm.mock.calls[0][1].callId;
+    h.skip(callId);
+    h.feed(grant({ update: true }));
+    h.onPcm.mockClear();
+    pcm(); sibling();
+    expect(h.onPcm.mock.calls.map(([, call]) => call.slot)).toEqual([1]);
+    expect(h.onEvent.mock.calls.filter(([event]) => event.type === 'assign')).toHaveLength(2);
   });
 
   it('drops a failed voice lane and retries a fresh worker on a subsequent grant', async () => {

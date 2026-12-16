@@ -7,12 +7,14 @@ import type { Request, Response } from '#worker-messages';
 import { decoderSink } from '#decoder-sink';
 
 const worker = self as unknown as {
-  postMessage(message: Response): void;
+  postMessage(message: Response, transfer?: Transferable[]): void;
   onmessage(event: MessageEvent<Request>): void;
 };
 const lanes = new Map<number, ReturnType<typeof ringWriter<'cf32'>>>();
 let channelizer: Channelizer | undefined;
 let source: Source | undefined;
+let spectrumEnabled = false;
+let nextSpectrum = 0;
 
 function setSource(next: Source) {
   channelizer!.setSource(next);
@@ -39,6 +41,13 @@ async function pump(reader: ReturnType<typeof ringReader<'cu8'>>) {
         }
         channelizer!.push({ data, samplePos: info.samplePos, gap: info.gap });
       })) read++;
+      if (read && spectrumEnabled && source && performance.now() >= nextSpectrum) {
+        const bins = new Float32Array(1024);
+        if (channelizer!.readSpectrum(bins)) {
+          worker.postMessage({ type: 'spectrum', bins, source }, [bins.buffer]);
+          nextSpectrum = performance.now() + 50;
+        }
+      }
       if (read === 8) {
         // Yield to carrier updates even if the USB writer keeps the input queue full.
         await new Promise(resolve => setTimeout(resolve, 0));
@@ -71,6 +80,9 @@ worker.onmessage = async ({ data }) => {
     switch (data.type) {
       case 'setSource':
         setSource(data.source);
+        break;
+      case 'setSpectrum':
+        spectrumEnabled = data.enabled;
         break;
       case 'addCarrier': {
         const ring = createRing('cf32', 32, 1_024);
