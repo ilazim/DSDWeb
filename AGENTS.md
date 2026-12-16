@@ -72,6 +72,10 @@ Playwright uses installed Chrome/Edge on Windows, port 8791 (override with `DSDW
 - Work in your assigned worktree. Do not install or modify a shared `.tools` junction. Keep caches
   in your worktree or user profile. Use `Set-ExecutionPolicy -Scope Process Bypass -Force; . tools\env.ps1`
   in each PowerShell shell. Keep `core.autocrlf=false`; `.gitattributes` sets `.ps1` checkout to CRLF.
+- Run unattended commands, builds, tests, servers, and their child processes without opening visible
+  terminal or console windows unless the user explicitly asks for one. Run noninteractively and use
+  the existing shell's output or write to logs. Use `Start-Process -NoNewWindow` where applicable
+  and `windowsHide: true` for Node child processes. Keep browser runners headless by default.
 - Invoke scripts with `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`. Quote arguments
   such as `'-DVAR=3.5'` so PowerShell preserves the dot. For native stderr, set
   `$ErrorActionPreference='Continue'` and use `2>&1 | ForEach-Object { "$_" }`; check `$LASTEXITCODE`.
