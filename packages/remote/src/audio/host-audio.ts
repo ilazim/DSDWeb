@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { AudibleCall } from '../protocol';
+import type { AudibleCall, BandwidthMode } from '../protocol';
 import { defaultReceiverId, type Role } from '../permissions';
 import { CallTracker } from './gate';
 import { ClientMix, type Frame, type MixStats } from './mix';
 import { Resampler } from './resample';
 import { frameMs, frameSamples, type TrackSink } from './sink';
-import { negotiator, type Negotiator } from './rtc';
+import { negotiator, opusBitrate, type Negotiator } from './rtc';
 
 /** The part of `HostConnection` the audio code uses. */
 export interface AudioClient {
   readonly ready: boolean;
   readonly role: Role | undefined;
+  readonly mode?: BandwidthMode;
   readonly peer: RTCPeerConnection | undefined;
   onReady(listener: () => void): void;
   onClose(listener: () => void): void;
   onRoleChange(listener: (role: Role) => void): void;
+  onModeChange?(listener: (mode: BandwidthMode) => void): void;
   onRtc(listener: (message: { kind: 'answer'; sdp: string }) => void): void;
   sendRtc(sdp: string): boolean;
   publishAudible(delayMs: number, calls: readonly AudibleCall[]): boolean;
@@ -140,15 +142,22 @@ export class HostAudio {
     }
     this.#entries.add(entry);
     this.#start();
-    const start = () => {
-      if (!client.role) return;
+    const update = () => {
+      if (!this.#entries.has(entry)) return;
+      if (client.mode === 'text') {
+        entry.mix.setRole(undefined);
+        return;
+      }
+      void entry.negotiate?.setBitrate(client.mode === 'low' ? 16_000 : client.mode === 'audio' ? 24_000 : opusBitrate);
       entry.mix.setRole(client.role);
+    };
+    const start = () => {
+      update();
       if (entry.mix.hasTrack && entry.mix.delayMs > 0) client.publishAudible(entry.mix.delayMs, []);
     };
     if (client.ready) start(); else client.onReady(start);
-    client.onRoleChange((role) => {
-      if (this.#entries.has(entry)) entry.mix.setRole(role);
-    });
+    client.onRoleChange(update);
+    client.onModeChange?.(update);
     const detach = () => {
       if (!this.#entries.delete(entry)) return;
       entry.mix.close();

@@ -5,6 +5,7 @@ import { InternetConnect } from './internet-connect';
 import { QrCode } from './qr-code';
 import { internetAvailable } from './remote-internet';
 import { modeView, parseKeywords, parseRadioIds, parseTalkgroups } from './client-rules';
+import { RemoteRecordings } from './remote-recordings';
 import {
   checkInvite, chooseReceiver, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, resumeAudio,
   setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote, type SavedReceiver,
@@ -103,7 +104,7 @@ function SpectrumLine() {
   return <canvas ref={canvas} className="spectrum" role="img" aria-label="Spectrum" width={512} height={96} />;
 }
 
-const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only']] as const;
+const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only'], ['text', 'Text only']] as const;
 
 function AudioSection() {
   const { audio, stats, playing, names, recording, role } = useRemote();
@@ -238,6 +239,7 @@ function View() {
         {show.audio && <AudioSection />}
         <AlertSection />
         {show.history && <History />}
+        <RemoteRecordings />
         <Head title="Calls" id="remote-calls-title" />
         {live.calls.length ? <table className="grid" aria-label="Calls">
           <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>

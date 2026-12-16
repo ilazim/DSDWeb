@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { builtinRoles, createInvite, keyFingerprint, type AuditFilter, type AuditRecord, type InviteRecord, type MemberRecord, type PairReview } from '@dsdweb/remote';
+import { builtinRoles, createInvite, keyFingerprint, type AuditFilter, type AuditRecord, type InviteRecord, type MemberBan, type MemberRecord, type PairReview } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { AuditSection } from './audit-section';
 import { InternetShare } from './internet-share';
@@ -25,6 +25,7 @@ export function SharePanel() {
   const { service, error: loadError, revision } = useHostService();
   const [fingerprint, setFingerprint] = useState('');
   const [members, setMembers] = useState<MemberRecord[]>([]);
+  const [bans, setBans] = useState<MemberBan[]>([]);
   const [audit, setAudit] = useState<AuditRecord[]>([]);
   const [role, setRole] = useState('listener');
   const [custom, setCustom] = useState<RoleEntry[]>([]);
@@ -51,8 +52,8 @@ export function SharePanel() {
     if (!service) return;
     let current = true;
     const filter: AuditFilter = { ...(typeFilter ? { types: [typeFilter] } : {}), ...(memberFilter ? { clientKey: memberFilter } : {}) };
-    void Promise.all([service.members.list(), service.audit.query(filter, 200), service.roles.list(), service.invites.list()]).then(([list, log, roles, open]) => {
-      if (current) { setMembers(list); setAudit(log); setCustom(roles); setOpenInvites(open); }
+    void Promise.all([service.members.list(), service.audit.query(filter, 200), service.roles.list(), service.invites.list(), service.members.bans()]).then(([list, log, roles, open, blocked]) => {
+      if (current) { setMembers(list); setAudit(log); setCustom(roles); setOpenInvites(open); setBans(blocked); }
     }).catch(() => undefined);
     return () => { current = false; };
   }, [service, revision, typeFilter, memberFilter]);
@@ -164,10 +165,24 @@ export function SharePanel() {
             <td className="muted" title={member.clientKey}>{short(member.clientKey)}</td>
             <td><RoleSelect label={`Role of ${member.name}`} value={member.role} custom={custom} onChange={(next) => void actions.run(() => service.setRole(member.clientKey, next), 'Role changed.')} /></td>
             <td className="muted">{online.has(member.clientKey) ? 'now' : when(member.lastSeen)}{member.expiresAt ? ` · guest until ${new Date(member.expiresAt).toLocaleString()}` : ''}</td>
-            <td><button type="button" className="btn small" aria-label={`Remove ${member.name}`}
-              onClick={() => void actions.run(() => service.remove(member.clientKey), `Removed ${member.name}.`)}>Remove</button></td>
+            <td><div className="btns">
+              <button type="button" className="btn small" aria-label={`Remove ${member.name}`}
+                onClick={() => void actions.run(() => service.remove(member.clientKey), `Removed ${member.name}.`)}>Remove</button>
+              <button type="button" className="btn small" aria-label={`Ban ${member.name}`} disabled={actions.busy}
+                onClick={() => void actions.run(() => service.ban(member.clientKey), `Banned ${member.name}.`)}>Ban</button>
+            </div></td>
           </tr>)}</tbody>
         </table> : <p className="empty-row">No members yet.</p>}
+
+        <Head title="Banned members">{bans.length}</Head>
+        {bans.length > 0 && <table className="grid" aria-label="Banned members">
+          <thead><tr><th>Name</th><th>Scope</th><th>Since</th><th /></tr></thead>
+          <tbody>{bans.map((ban) => <tr key={ban.id}>
+            <td>{ban.name}</td><td>{ban.userId ? 'Internet account' : 'LAN device'}</td><td>{when(ban.at)}</td>
+            <td><button type="button" className="btn small" aria-label={`Unban ${ban.name}`} disabled={actions.busy}
+              onClick={() => void actions.run(() => service.unban(ban.id), `Unbanned ${ban.name}.`)}>Unban</button></td>
+          </tr>)}</tbody>
+        </table>}
 
         <Outcome message={actions.message} error={actions.error} />
 

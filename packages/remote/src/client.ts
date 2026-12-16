@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Link } from './channel';
-import { randomToken } from './encoding';
+import { fromBase64Url, randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
 import { defaultReceiverId } from './permissions';
 import {
   decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type ReceiverTarget, type RoleSummary, type Topic,
 } from './protocol';
+import { recordingAccess, recordingChunk, recordingChunkBytes, recordingOpened } from './recordings';
 
 export class RemoteError extends Error {
   constructor(readonly code: ErrorCode, message: string) {
@@ -53,6 +54,7 @@ export class ClientConnection {
   readonly #health: ((health: Health) => void)[] = [];
   readonly #roles: ((role: RoleSummary) => void)[] = [];
   readonly #receivers: ((receivers: Receivers) => void)[] = [];
+  readonly #recordingAccess = new Set<(allowed: boolean) => void>();
   readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
   readonly #pendingRtc: string[] = [];
   #handshake?: { resolve(message: HostMessage): void; reject(error: Error): void };
@@ -60,6 +62,8 @@ export class ClientConnection {
   #next = 0;
   #role?: RoleSummary;
   #receiverContext?: Receivers;
+  #receivingRecording = false;
+  #recordingRevision = 0;
 
   constructor(options: ClientOptions) {
     this.#options = options;
@@ -82,6 +86,57 @@ export class ClientConnection {
   onHealth(listener: (health: Health) => void) { this.#health.push(listener); }
   /** The receivers this client may choose, with the current one and its selection context. */
   onReceivers(listener: (receivers: Receivers) => void) { this.#receivers.push(listener); }
+
+  onRecordingAccess(listener: (allowed: boolean) => void) {
+    this.#recordingAccess.add(listener);
+    return () => { this.#recordingAccess.delete(listener); };
+  }
+
+  /** Subscribes to recording access changes without sending new messages to older clients. */
+  async watchRecordings(): Promise<boolean> {
+    const result = recordingAccess.safeParse(await this.request('history.recording', { action: 'watch' }));
+    if (!result.success) throw new RemoteError('bad_message', 'Invalid recording access response');
+    return result.data.allowed;
+  }
+
+  /** Fetches one WAV, asking for the next chunk only after the previous one has arrived and been validated. */
+  async fetchRecording(recording: string, signal?: AbortSignal): Promise<Blob> {
+    signal?.throwIfAborted();
+    if (this.#receivingRecording) throw new RemoteError('busy', 'A recording transfer is in progress');
+    const transfer = randomToken();
+    const revision = this.#recordingRevision;
+    const check = () => {
+      signal?.throwIfAborted();
+      if (revision !== this.#recordingRevision) throw new RemoteError('denied', 'Recording access changed');
+    };
+    const cancel = () => { void this.request('history.recording', { action: 'cancel', transfer }).catch(() => undefined); };
+    this.#receivingRecording = true;
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const opened = recordingOpened.safeParse(await this.request('history.recording', { action: 'open', recording, transfer }));
+      check();
+      if (!opened.success) throw new RemoteError('bad_message', 'Invalid recording size');
+      const { bytes } = opened.data;
+      const chunks: Uint8Array<ArrayBuffer>[] = [];
+      for (let offset = 0; offset < bytes; offset += recordingChunkBytes) {
+        const result = recordingChunk.safeParse(await this.request('history.recording', { action: 'read', transfer, offset }));
+        check();
+        if (!result.success || result.data.offset !== offset || result.data.data.length % 4 === 1) {
+          throw new RemoteError('bad_message', 'Invalid recording chunk');
+        }
+        const data = fromBase64Url(result.data.data);
+        if (data.length !== Math.min(recordingChunkBytes, bytes - offset)) throw new RemoteError('bad_message', 'Invalid recording chunk size');
+        chunks.push(data);
+      }
+      return new Blob(chunks, { type: 'audio/wav' });
+    } catch (error) {
+      if (!signal?.aborted) cancel();
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      this.#receivingRecording = false;
+    }
+  }
 
   /** Asks to be served by another receiver. Rejects with `denied` when the role does not allow it. */
   async chooseReceiver(receiver: string, timeoutMs = 15_000): Promise<void> {
@@ -193,7 +248,7 @@ export class ClientConnection {
     const reply = await this.#call({
       ...envelope('history'), id: this.#id(), kind, limit, ...(page.before === undefined ? {} : { before: page.before }),
     }, timeoutMs);
-    if (reply.type !== 'history_page') throw new RemoteError('bad_message', 'unexpected reply');
+    if (reply.type !== 'history_page' || reply.kind !== kind) throw new RemoteError('bad_message', 'unexpected reply');
     return { items: reply.items, next: reply.next };
   }
 
@@ -239,6 +294,10 @@ export class ClientConnection {
         return;
       }
       case 'names': this.#names.forEach((listener) => listener(message.talkgroups)); return;
+      case 'recording_access':
+        this.#recordingRevision++;
+        this.#recordingAccess.forEach((listener) => listener(message.allowed));
+        return;
       case 'lock_state': this.#lockListeners.forEach((listener) => listener(message.state)); return;
       case 'rtc':
         // The host offers right after `ready`, possibly before the app has attached its audio handler.
