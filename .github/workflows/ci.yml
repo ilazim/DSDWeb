@@ -99,6 +99,13 @@ jobs:
       - name: Build web app
         id: web
         run: pnpm build 2>&1 | tee build/test-results/web.log
+      - name: Check that the production bundle has no test hooks
+        id: hooks
+        run: |
+          if grep -rlE 'dsdwebRemote|dsdweb\.remote\.(debug|lockIdleMs)' apps/web/dist; then
+            echo "Test hooks are in the production bundle." >&2
+            exit 1
+          fi
       - name: Typecheck
         id: types
         run: pnpm typecheck 2>&1 | tee build/test-results/types.log

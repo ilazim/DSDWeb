@@ -75,6 +75,10 @@ Migration `20261217000100_remote_access.sql` adds `remote_servers`, `remote_role
 
 The live RLS test covers these cases with the same two users, including joining the signaling channel. The migration is applied to the hosted project by the maintainer, not by a pull request.
 
+A browser-level check of internet mode is `tests/e2e/remote-internet.live.spec.ts`. A registers a receiver and makes an invite link. B opens and redeems the link, connects using Realtime signaling, sees live P25 identity and calls over WebRTC, and is cut off within 60 s of revocation. The spec deletes the receiver it created in cleanup, even on failure.
+
+In a heavy-job slot, run `powershell -NoProfile -ExecutionPolicy Bypass -File build/remote-internet-live.ps1` with `SUPABASE_TEST_EMAIL_A`, `SUPABASE_TEST_PASSWORD_A`, `SUPABASE_TEST_EMAIL_B` and `SUPABASE_TEST_PASSWORD_B` set for two distinct confirmed test users. The script reads `SUPABASE_TEST_URL` and `SUPABASE_TEST_KEY` from the URL and publishable key in `apps/web/.env.production`. The spec skips without all six variables. Both users sign in with a password inside the page (no email is sent); tracing is disabled to keep those credentials out of artifacts. The hook exists only in the Playwright build, on loopback and with the test opt-in set. CI checks that the production bundle has no test hook.
+
 ### Membership and roles (migration `20261218000100_remote_members.sql`)
 
 A second migration (the first is not edited) changes three things. Apply it with `supabase db push` after the first one.
