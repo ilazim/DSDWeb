@@ -35,9 +35,9 @@ export function callPolicy(role: Role, selection?: ReceiveSelection, audio = fal
 
 /** Keep the request separately, so role expansion can restore eligible requested groups. */
 export function effectiveSelection(role: Role, request: ReceiveSelection): ReceiveSelection {
-  const receivesCalls = hasPermission(role, 'live.view') || hasPermission(role, 'audio.listen') || hasPermission(role, 'history.events');
-  if (!receivesCalls) return { kind: 'only', ids: [] };
-  const limit = talkgroupLimit(role);
-  if (request.kind === 'allAllowed' || !limit) return request;
-  return { kind: 'only', ids: request.ids.filter((id) => limit.has(id)) };
+  const metadata = hasPermission(role, 'live.view') || hasPermission(role, 'history.events');
+  if (!metadata && !hasPermission(role, 'audio.listen')) return { kind: 'only', ids: [] };
+  if (request.kind === 'allAllowed') return request;
+  const permitted = callPolicy(role, undefined, !metadata);
+  return { kind: 'only', ids: request.ids.filter((tg_id) => permitted({ tg_id, kind: 'group', enc: false })) };
 }

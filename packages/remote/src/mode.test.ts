@@ -107,6 +107,11 @@ describe('shared names', () => {
     await tick();
     expect(feed.names).toEqual([[{ id: 200, name: 'Police' }]]);
 
+    const mutedFeed = await connect({ ...builtinRoles.feed, talkgroups: [200], mutedTalkgroups: [200] });
+    mutedFeed.host.publishNames(list);
+    await tick();
+    expect(mutedFeed.names).toEqual([[]]);
+
     const listener = await connect(builtinRoles.listener);
     listener.host.publishNames(list);
     await tick();

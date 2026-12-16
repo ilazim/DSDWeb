@@ -258,7 +258,8 @@ export class HostConnection {
     const role = this.#role;
     if (this.#state !== 'ready' || !role || !(hasPermission(role, 'live.view') || hasPermission(role, 'audio.listen')) || this.#mode === 'audio') return false;
     const limit = talkgroupLimit(role);
-    const talkgroups = names.filter((entry) => (!limit || limit.has(entry.id)) && entry.name).slice(0, maxSharedNames)
+    const muted = hasPermission(role, 'live.view') ? undefined : new Set(role.mutedTalkgroups);
+    const talkgroups = names.filter((entry) => (!limit || limit.has(entry.id)) && !muted?.has(entry.id) && entry.name).slice(0, maxSharedNames)
       .map((entry) => ({ id: entry.id, name: entry.name.slice(0, 49) }));
     return this.#send({ ...envelope('names'), talkgroups });
   }
