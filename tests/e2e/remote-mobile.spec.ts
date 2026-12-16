@@ -77,6 +77,13 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
     expect(callBox!.y + callBox!.height).toBeLessThan(controlsBox!.y);
     await fitsPhone(client, 390);
     await screenshot(client, '390-active');
+    const zoom = await client.context().newCDPSession(client);
+    await zoom.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
+    await expect.poll(() => client.evaluate(() => visualViewport?.scale)).toBe(2);
+    await expect(talkgroup).toHaveText('1');
+    await expect(radio).toHaveText('1');
+    await zoom.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 });
+    await zoom.detach();
     await client.setViewportSize({ width: 360, height: 844 });
     await fitsPhone(client, 360);
     expect(await name.evaluate((label) => label.scrollWidth)).toBeLessThanOrEqual(await name.evaluate((label) => label.clientWidth));
@@ -95,6 +102,23 @@ test('a mobile browser opens the remote client and an Operator retains receiver 
     await controls.getByRole('button', { name: 'Disable trunking' }).click();
     await expect(controls.getByText('Trunking off.')).toBeVisible();
     await screenshot(client, '360-receiver-controls');
+    const label = picker.getByLabel('Receive talkgroups');
+    const normalFont = await fontSize(label);
+    await client.setViewportSize({ width: 820, height: 900 });
+    expect(await fontSize(label)).toBeGreaterThan(normalFont);
+    await fitsPhone(client, 820);
+    await client.setViewportSize({ width: 320, height: 720 });
+    // Model 200% of the browser's normal default text size without applying CSS zoom to the app.
+    const largerText = await client.addStyleTag({ content: 'html { font-size: 150% !important; }' });
+    expect(await fontSize(label)).toBeGreaterThanOrEqual(normalFont * 1.9);
+    await fitsPhone(client, 320);
+    expect(await label.evaluate((field) => field.getBoundingClientRect().width)).toBeGreaterThan(200);
+    await label.focus();
+    await expect(label).toBeFocused();
+    await expect(label).toBeInViewport();
+    await screenshot(client, '320-large-text');
+    await largerText.evaluate((style) => style.parentNode?.removeChild(style));
+    await client.setViewportSize({ width: 360, height: 844 });
     await picker.getByLabel('Receive talkgroups').scrollIntoViewIfNeeded();
     await screenshot(client, '360-talkgroup-controls');
     await client.getByLabel('Color theme').selectOption('light');
