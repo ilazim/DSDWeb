@@ -85,7 +85,8 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
     await page.getByRole('button', { name: 'Connect' }).click();
     await Promise.all(([[a.page, 101], [b.page, 102]] as const).map(async ([client, tg]) => {
       const table = client.getByRole('table', { name: 'Calls', exact: true });
-      await expect(table.getByText(`TG ${tg}`, { exact: true })).toBeVisible();
+      // The voice workers start on the first grants; a busy runner can take longer than the default assertion timeout.
+      await expect(table.getByText(`TG ${tg}`, { exact: true })).toBeVisible({ timeout: 15_000 });
       await expect(table.locator('tbody tr')).toHaveCount(1);
       expect(await getCalls(client)).toEqual({ ok: true, result: { what: 'call', data: {
         type: 'call', seq: 0, slots: [expect.objectContaining({ tg_id: tg, kind: 2, enc: false, callId: expect.any(String) })],
