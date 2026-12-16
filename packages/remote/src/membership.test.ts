@@ -366,9 +366,9 @@ test('new LAN invites cut off live access and reconnect, attribute by invite ID,
     ]);
     expect(service.clientDetails()[0]).not.toHaveProperty('hostComment');
 
-    // The host checks the clock on traffic, before its regular membership recheck.
+    // The host checks the clock on traffic, before its regular membership recheck. The client is told the stop is final.
     clock.now = 3000;
-    await expect(finite.request('get', { what: 'status' })).rejects.toMatchObject({ code: 'closed' });
+    await expect(finite.request('get', { what: 'status' })).rejects.toMatchObject({ code: 'denied' });
     await expect(service.members.admitLan(phone.publicKey, 'Phone')).rejects.toThrow(/not a member/);
     await expect(service.members.admitLan(phone.publicKey, 'Phone', 'Finite invite')).rejects.toThrow(/expired/);
     await expect(service.members.admitLan(tablet.publicKey, 'Renamed tablet')).resolves.toMatchObject({

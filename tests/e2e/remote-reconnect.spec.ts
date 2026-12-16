@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
-import { expectConnected, openApp, pair } from './remote-helpers';
+import { expectConnected, openApp, openShare, pair } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
@@ -44,7 +44,7 @@ test('LAN reconnects after a dropped peer and reload; Forget, sharing off, and a
     await expectConnected(client.page, host.page);
     expect(offers).toBe(3);
     await expect(issued).toContainText('1/2');
-    await expect(host.page.getByRole('table', { name: 'Connected clients' }).getByRole('row')).toHaveCount(2);
+    await expect(host.page.getByRole('table', { name: 'Active clients' }).getByRole('row')).toHaveCount(2);
 
     await client.page.reload();
     await expectConnected(client.page, host.page);
@@ -138,6 +138,44 @@ test('a prolonged LAN outage slows retries across reload and resumes on a wake e
   }
 });
 
+test('a No expiry LAN invite stays parked for a very long wait and reconnects with no local expiry stop', async ({ browser }, info) => {
+  const url = String(info.config.metadata.previewURL);
+  const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`)]);
+  let offers = 0;
+  let down = true;
+  client.context.on('request', (request) => { if (request.url().endsWith('/lan-pair/offer')) offers++; });
+  try {
+    await openShare(host.page);
+    await host.page.getByLabel('Invite expiry').selectOption({ label: 'No expiry' });
+    await pair(host.page, client.page, 'Listener', 'No expiry LAN phone');
+    await expect.poll(() => offers).toBe(1);
+    await client.page.clock.install();
+    await client.page.route('**/lan-pair/offer', async (route) => {
+      if (down) await route.fulfill({ status: 503 });
+      else await route.fallback();
+    });
+    await forceTransportFailure(client.page);
+    for (const [delay, attempt] of [[1000, 2], [4000, 3], [12_000, 4], [24_000, 5]] as const) {
+      await client.page.clock.fastForward(delay);
+      await expect.poll(() => offers).toBe(attempt);
+    }
+    const status = client.page.getByRole('status');
+    await expect(status).toContainText('Waiting to retry automatically.');
+    await client.page.clock.fastForward(400 * 86_400_000);
+    await expect.poll(() => offers).toBe(6);
+    await expect(status).toContainText('Waiting to retry automatically.');
+    await expect(client.page.getByRole('alert')).toHaveCount(0);
+    expect(await client.page.evaluate(() => localStorage.getItem('dsdweb.remote.reconnect'))).toMatch(/^lan:/);
+
+    down = false;
+    await client.page.clock.fastForward(60_000);
+    await expectConnected(client.page, host.page);
+    await expect(client.page.getByLabel('Connection').getByText('Listener')).toBeVisible();
+    await expect(client.page.getByRole('alert')).toHaveCount(0);
+    expect(offers).toBe(7);
+  } finally { await Promise.all([host.context.close(), client.context.close()]); }
+});
+
 test('internet reconnect uses the same grant and stops after explicit Disconnect or revocation', async ({ browser }, info) => {
   test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses local migrated PostgreSQL and controlled signaling faults.');
   test.setTimeout(90_000);
@@ -226,6 +264,62 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     await expect(client.page.getByLabel('Invite key or link')).toBeVisible();
     await expect(reconnect).toHaveCount(0);
     expect(offers).toBe(revokeCount + 1);
+  } finally {
+    await Promise.all([host.context.close(), client.context.close()]);
+    await backend.close();
+  }
+});
+
+test('a No expiry internet invite stays parked offline, never stops locally, and reconnects when online', async ({ browser }, info) => {
+  test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses local migrated PostgreSQL and an advanced client clock.');
+  test.setTimeout(90_000);
+  const backend = await hostedTestBackend();
+  const url = String(info.config.metadata.previewURL);
+  const [host, client] = await Promise.all([
+    openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept),
+  ]);
+  const name = 'No expiry receiver';
+  let claims = 0;
+  let offers = 0;
+  client.context.on('request', (request) => {
+    if (request.url().endsWith('/rpc/remote_claim_invite')) claims++;
+    if (request.url().endsWith('/rpc/remote_send_invite_offer')) offers++;
+  });
+  try {
+    await host.page.getByRole('tab', { name: 'Share' }).click();
+    await host.page.getByLabel('Internet receiver name').fill(name);
+    await host.page.getByRole('button', { name: 'Register this receiver' }).click();
+    await host.page.getByLabel('Share this receiver').check();
+    const create = host.page.getByRole('button', { name: 'Create invite link' });
+    await expect(create).toBeEnabled({ timeout: 15_000 });
+    await host.page.getByLabel('Invite expiry').selectOption({ label: 'No expiry' });
+    await create.click();
+    const link = await host.page.getByLabel('Invite link', { exact: true }).inputValue();
+    const claimed = client.page.waitForResponse((response) => response.url().endsWith('/rpc/remote_claim_invite'));
+    await client.page.evaluate((hash) => { location.hash = hash; }, new URL(link).hash);
+    expect(await (await claimed).json()).toMatchObject({ expires_at: null });
+    await expectConnected(client.page, host.page);
+
+    await client.page.clock.install();
+    await signalNetwork(client.page, false);
+    await forceTransportFailure(client.page);
+    const offline = client.page.getByText(`This device is offline. Waiting to reconnect to ${name}.`);
+    await expect(offline).toBeVisible();
+    await client.page.clock.fastForward(400 * 86_400_000);
+    await expect(offline).toBeVisible();
+    await expect(client.page.getByRole('alert')).toHaveCount(0);
+    expect(offers).toBe(1);
+
+    await signalNetwork(client.page, true);
+    await expectConnected(client.page, host.page);
+    expect(offers).toBe(2);
+    expect(claims).toBe(1);
+    await expect(host.page.getByRole('table', { name: 'Internet invites' })).toContainText('No expiry');
+
+    await client.page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await expect(client.page.getByRole('button', { name: `Reconnect to ${name}` })).toBeEnabled();
+    expect(offers).toBe(2);
   } finally {
     await Promise.all([host.context.close(), client.context.close()]);
     await backend.close();
