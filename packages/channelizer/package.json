@@ -1,0 +1,17 @@
+{
+  "name": "@dsdweb/channelizer",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ring": "./src/ring.ts"
+  },
+  "imports": {
+    "#*": "./src/*.ts"
+  },
+  "scripts": {
+    "build:kernel": "node build.mjs",
+    "test:node": "node --test test/channelizer.node.mjs"
+  }
+}
