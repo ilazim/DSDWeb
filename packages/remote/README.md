@@ -35,7 +35,7 @@ spectrum frames at most 16 KiB. A malformed or oversized frame closes the connec
 | `health` | host | Selected receiver, whether its decoder is running, input kind, age of last decode, and hidden-tab throttling flag |
 | `receiver` / `receivers` | client / host | Receiver selection request (answered by `reply`), and the permitted choices with the current selection |
 | `report` | client | Client-measured audio delay and percent of concealed samples for the host dashboard |
-| `spectrum` | host | Spectrum, waterfall or constellation row, on the unreliable channel |
+| `spectrum` | host | Spectrum (`spectrum`/`waterfall`), constellation or eye frame, on the unreliable channel |
 | `request` / `reply` | client / host | Control command with an id, and its result or error |
 | `history` / `history_page` | client / host | A page of `events` or `recordings`, at most 200 items |
 | `error` | host | Protocol or permission error, optionally for a request id |
@@ -167,7 +167,7 @@ receiver can still use the original spectrum envelope.
 | `pairing.ts` | `dsdweb-pair1.` offer code: WebRTC offer plus device key, name and invite id, signed by the device key and bound to one host key |
 | `host-db.ts`, `members.ts`, `audit.ts` | IndexedDB stores for members, invites (one use, expiry) and the audit log (capped at 2000 rows) |
 | `host-service.ts` | `HostService`: review and approve pairings, attach links, publish telemetry and spectrum, remove or disconnect members |
-| `spectrum.ts` | 256-bin peak downsampling and one-byte-per-bin encoding |
+| `spectrum.ts` | 256-bin peak downsampling and one-byte-per-bin encoding; bounded, peak-scaled constellation (128 points) and eye (512 newest samples) frames |
 
 What is checked where: the host reads a device's role from the member store when the device proves its key (`authorize`), and only the
 key that was approved for that link is let in. Removing a member closes its connections first and then deletes the record. Sharing off

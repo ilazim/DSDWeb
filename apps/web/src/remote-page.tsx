@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { keyFingerprint } from '@dsdweb/remote';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { InternetConnect } from './internet-connect';
 import { QrCode } from './qr-code';
 import { internetAvailable } from './remote-internet';
+import { RemotePlots } from './signal-plots';
 import { modeView, parseKeywords, parseRadioIds, parseTalkgroups } from './client-rules';
 import { RemoteRecordings } from './remote-recordings';
 import {
@@ -82,27 +83,6 @@ function Connect() {
 }
 
 const hex = (value: number, width = 1) => `0x${value.toString(16).toUpperCase().padStart(width, '0')}`;
-
-function SpectrumLine() {
-  const spectrum = useRemote((state) => state.live.spectrum);
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const context = canvas.current?.getContext('2d');
-    if (!context || !spectrum) return;
-    const { width, height } = context.canvas;
-    const style = getComputedStyle(context.canvas);
-    context.clearRect(0, 0, width, height);
-    context.strokeStyle = style.getPropertyValue('--accent') || '#4ee6a6';
-    context.beginPath();
-    spectrum.forEach((db, index) => {
-      const x = (index / (spectrum.length - 1)) * width;
-      const y = height - Math.max(0, Math.min(1, (db + 100) / 130)) * height;
-      if (index) context.lineTo(x, y); else context.moveTo(x, y);
-    });
-    context.stroke();
-  }, [spectrum]);
-  return <canvas ref={canvas} className="spectrum" role="img" aria-label="Spectrum" width={512} height={96} />;
-}
 
 const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only'], ['text', 'Text only']] as const;
 
@@ -232,7 +212,12 @@ function View() {
           <Readout label="System" items={ids.length ? ids : [['System', 'Waiting for data']]} />
           {show.metrics && snr !== undefined && <Readout label="Signal" items={[['SNR', `${Number(snr).toFixed(1)} dB`]]} />}
         </> : <p className="empty-row">{mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no live view.'}</p>}
-        {show.spectrum && <SpectrumLine />}
+        {show.spectrum && <RemotePlots spectrum={live.spectrum} waterfall={live.waterfall} constellation={live.constellation}
+          eye={live.eye} samplesPerSymbol={live.eyeSamplesPerSymbol} spanHz={live.spectrumSpanHz} centerHz={live.spectrumCenterHz}
+          markers={[
+            ...(system?.cc_freq_hz ? [{ hz: system.cc_freq_hz as number, kind: 'cc' as const, label: `CC ${mhz(system.cc_freq_hz as number, 4)}` }] : []),
+            ...(system?.vc_freq_hz ? [{ hz: system.vc_freq_hz as number, kind: 'vc' as const, label: `VC ${mhz(system.vc_freq_hz as number, 4)}` }] : []),
+          ]} />}
         {health && targetReceiver && <RemoteControls key={receiverKey} permissions={permissions} health={health} target={targetReceiver} />}
       </section>
       <section aria-labelledby="remote-calls-title">

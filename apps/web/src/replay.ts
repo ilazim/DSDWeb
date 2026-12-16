@@ -116,13 +116,16 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   useEffect(() => {
     if (!visuals) return;
     const tap = createVisualTap(visuals.buffer);
-    // The host service limits this to 10 frames a second and sends it only to roles with `live.spectrum`.
+    // The host service limits this to 10 frames a second and sends it only to roles with `live.spectrum`
+    // in full mode; the client scrolls the spectrum rows into its waterfall.
     const timer = setInterval(() => {
       const service = liveHostService();
       if (!service?.enabled) return;
       if (!service.clients().length) return;
       const frame = tap.read();
-      if (frame && frame.spectrum.length > 1) service.publishSpectrum(frame.spectrum, frame.rate, store.getState().system?.center_freq_hz, id);
+      if (frame && (frame.spectrum.length > 1 || frame.constellation.length > 1 || frame.eye.length > 1)) {
+        service.publishPlots(frame, store.getState().system?.center_freq_hz, id);
+      }
     }, 50);
     return () => clearInterval(timer);
   }, [visuals, id, store]);

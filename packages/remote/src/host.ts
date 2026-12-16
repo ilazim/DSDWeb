@@ -243,7 +243,7 @@ export class HostConnection {
     return this.#send({ ...envelope('live'), topic, data: filtered });
   }
 
-  /** Offers a spectrum, waterfall or constellation frame; dropped for roles without `live.spectrum` and when the channel is congested. */
+  /** Offers a spectrum, waterfall, constellation or eye frame; dropped for roles without `live.spectrum`, in low/audio mode, and when the channel is congested. */
   publishSpectrum(frame: Omit<Extract<HostMessage, { type: 'spectrum' }>, 'v' | 'type' | 'receiver' | 'selection'>): boolean {
     const channel = this.#options.link.spectrum;
     if (this.#state !== 'ready' || !this.#role || !mayReceiveSpectrum(this.#role) || !modeAllowsSpectrum(this.#mode) || !channel?.open) return false;
