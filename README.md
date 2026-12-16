@@ -35,8 +35,8 @@ Test coverage and remaining validation are listed separately.
 | Five new dark themes ([#64](https://github.com/ilazim/DSDWeb/pull/64)) | ✓ | — | Graphite is the default for System dark on production; preview has the earlier themes |
 | Hosted email sign-in and sync | — | ✓ | The code is on both branches. On preview, email delivery has limits; channel maps, talkgroup lists and theme preference can sync. |
 | Shared receiver with LAN pairing and no account | — | ✓ | **Share** and **Remote** tabs; Chrome/Edge replay tests passed. Two-machine live radio test pending. |
-| Internet sharing with per-member signaling | — | ◐ | Preview signaling and backend permissions are in place; hosted browser and public-IP tests pending |
-| Remote roles, revocation, audit and control lock | — | ✓ | Host-enforced access; browser replay and hosted access-control checks passed |
+| Internet sharing with per-member signaling | — | ◐ | Hosted preview Chrome fixture flow verified: a registered receiver and invite let a Listener join with no tuning or event-history access and receive a replayed system/call, and the owner then revoked the Listener and cut its connection. Real RF on two machines (LAN/public IP), Firefox/Safari, multi-radio and the full permission matrix are still pending |
+| Remote roles, revocation, audit and control lock | — | ✓ | Host-enforced access; browser replay and hosted access-control checks passed, including revoking the hosted fixture Listener above |
 | Remote live data/audio, event history, client recording, alerts and bandwidth modes | — | ✓ | Tested with browser replays; availability depends on the role |
 | Listener delay | — | ✓ | Configurable per role; exercised in browser tests |
 | Multiple shared receivers, host dashboard, receiver health and Wake Lock ([#65](https://github.com/ilazim/DSDWeb/pull/65)) | — | ✓ | Deployed to preview. Two replay sources tested; two-radio validation pending. |
