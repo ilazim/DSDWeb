@@ -1,26 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { ApiCommand } from '@dsdweb/shared';
 import type { EngineAudio } from '@dsdweb/engine';
-import { defaultReceiverId, HostAudio, HostService, openHostDb, openIdentity, type ReceiverInfo, type ReceiverState, type Topic } from '@dsdweb/remote';
+import { defaultReceiverId, HostAudio, HostService, openHostDb, openIdentity, type Health, type ReceiverInfo, type ReceiverState, type Topic } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { monitorHostHealth } from './host-health';
 import { useLists } from './lists-store';
 import { useReceiver } from './receiver-store';
 
-const sessions = new Map<string, ReceiverInfo & { store: typeof useReceiver; command: ApiCommand; audio: EngineAudio; stop(): Promise<void> }>();
+interface ReceiverSession extends ReceiverInfo {
+  store: typeof useReceiver;
+  audio: EngineAudio;
+  control(name: string, params: Record<string, unknown> | undefined, stillAllowed: () => boolean): Promise<unknown>;
+  controls(): Health['controls'];
+}
+const sessions = new Map<string, ReceiverSession>();
 let current: HostService | undefined;
 let pending: Promise<HostService> | undefined;
 
-export function registerHostReceiver(id: string, name: string, store: typeof useReceiver, command: ApiCommand, audio: EngineAudio, stop: () => Promise<void>) {
-  sessions.set(id, { id, name, store, command, audio, stop, input: 'none', up: false });
+export function registerHostReceiver(id: string, config: Omit<ReceiverSession, 'id' | 'input' | 'up' | 'lastDecodeAt' | 'recovery'>) {
+  const session: ReceiverSession = { ...config, id, input: 'none', up: false };
+  sessions.set(id, session);
+  const { name } = session;
   current?.setReceiver({ id, name, input: 'none', up: false });
   return () => {
+    if (sessions.get(id) !== session) return;
     sessions.delete(id);
     hostAudio.resetInput(id);
     if (id === defaultReceiverId) current?.receiverState(id, { up: false, input: 'none', recovery: null });
     else current?.removeReceiver(id);
   };
 }
+
+export function refreshHostReceiverControls(id: string) { current?.refreshReceiverControls(id); }
 
 export function setHostReceiverState(id: string, state: ReceiverState) {
   const session = sessions.get(id);
@@ -45,17 +55,10 @@ function snapshot(id: string): [Topic, unknown][] {
   ];
 }
 
-async function run(name: string, params?: Record<string, unknown>, receiver = defaultReceiverId) {
+async function run(name: string, params: Record<string, unknown> | undefined, receiver: string, stillAllowed: () => boolean) {
   const session = sessions.get(receiver);
-  if (name === 'quit' && (session?.up || session?.recovery === 'retrying')) {
-    await session.stop();
-    return { cmd: 'quit', status: 'queued' };
-  }
-  if (!session?.up) throw new Error('The decoder is not running.');
-  const { command } = session;
-  const reply = await (command as (name: string, params?: Record<string, unknown>) => ReturnType<ApiCommand>)(name, params);
-  if (!reply.ok) throw new Error(reply.error.message);
-  return reply;
+  if (!session) throw new Error('The receiver is unavailable.');
+  return session.control(name, params, () => sessions.get(receiver) === session && stillAllowed());
 }
 
 /** One mixer for every client. The app feeds it through `bindEngineAudio` and `onPcm` in `replay.ts`; it costs nothing with no client attached. */
@@ -95,7 +98,8 @@ function testLockIdle(): number | undefined {
 export function hostService(): Promise<HostService> {
   pending ??= (async () => {
     const [identity, db] = await Promise.all([openIdentity('host'), openHostDb()]);
-    current = new HostService({ identity, db, command: run, snapshot, audio: hostAudio, names, history, ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
+    current = new HostService({ identity, db, control: run, controls: (id) => sessions.get(id)?.controls(), snapshot, audio: hostAudio, names, history,
+      ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
     for (const { id, name, input, up, lastDecodeAt, recovery } of sessions.values()) current.setReceiver({ id, name, input, up, lastDecodeAt, recovery });
     monitorHostHealth(current);
     useLists.subscribe((state, before) => { if (state.groups !== before.groups || state.groupId !== before.groupId) current?.publishNames(); });

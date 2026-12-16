@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
   ClientAudio, ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
-  type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type Receivers, type RoleSummary, type SignalDescription, type SignalingAdapter,
+  type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type Receivers, type ReceiverTarget, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 import { startClientRecording, type ClientRecording } from './client-recording';
@@ -44,6 +44,7 @@ interface RemoteView {
   lock?: LockStateMessage;
   health?: Health;
   receivers?: Receivers;
+  switchingReceiver?: boolean;
   lastDecodeAt?: number;
 }
 
@@ -114,12 +115,19 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode() });
   connection = next;
   offer = undefined;
-  useRemote.setState({ lock: undefined, health: undefined, receivers: undefined, lastDecodeAt: undefined,
+  useRemote.setState({ lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined,
     live: { calls: [], events: [] }, mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
   alerted.clear();
   alertedEvents.clear();
-  next.onHealth((health) => useRemote.setState({ health, lastDecodeAt: health.lastDecodeAgoMs === undefined ? undefined : Date.now() - health.lastDecodeAgoMs }));
+  next.onRole((role) => {
+    if (connection === next) useRemote.setState({ role, lock: undefined });
+  });
+  next.onHealth((health) => {
+    if (connection !== next) return;
+    useRemote.setState({ health, lastDecodeAt: health.lastDecodeAgoMs === undefined ? undefined : Date.now() - health.lastDecodeAgoMs });
+  });
   next.onReceivers((receivers) => {
+    if (connection !== next) return;
     const previous = useRemote.getState();
     const last = previous.receivers?.current ?? previous.health?.receiver.id;
     if (last && last !== receivers.current) {
@@ -140,11 +148,13 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
     if (connection !== next) return;
     endAudio();
     connection = undefined;
-    useRemote.setState({ phase: 'closed', error: reason === 'closed' ? '' : 'The receiver closed the connection.' });
+    useRemote.setState({ phase: 'closed', lock: undefined, health: undefined, receivers: undefined,
+      error: reason === 'closed' ? '' : 'The receiver closed the connection.' });
   });
   const session = await next.connect();
+  if (connection !== next) return;
   if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '' });
+  useRemote.setState({ phase: 'connected', role: next.role ?? session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '' });
   if (session.role.permissions.includes('audio.listen')) startAudio(next);
 }
 
@@ -354,25 +364,31 @@ export async function resetConnection() {
   old?.close();
 }
 
-export async function requestLock(action: 'request' | 'release' | 'takeover') {
+export async function requestLock(action: 'request' | 'release' | 'takeover', target?: ReceiverTarget) {
   if (!connection) throw new Error('Not connected.');
-  return connection.lock(action);
+  return connection.lock(action, undefined, target);
 }
 
 export async function chooseReceiver(id: string) {
-  if (!connection) throw new Error('Not connected.');
-  await connection.chooseReceiver(id);
+  const current = connection;
+  if (!current) throw new Error('Not connected.');
+  useRemote.setState({ switchingReceiver: true });
+  try { await current.chooseReceiver(id); }
+  finally { if (connection === current) useRemote.setState({ switchingReceiver: false }); }
 }
 
 export async function disconnect() {
   await resetConnection();
-  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, history: emptyHistory() });
+  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, history: emptyHistory(),
+    lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined });
 }
 
 /** Sends a control request. The host decides; a refusal arrives as an error. */
-export async function sendCommand(command: string, params?: Record<string, unknown>) {
+export async function sendCommand(command: string, params?: Record<string, unknown>, target?: ReceiverTarget) {
   if (!connection) throw new Error('Not connected.');
-  return connection.request(command, params);
+  const { health, receivers } = useRemote.getState();
+  const receiver = health && { receiver: health.receiver.id, selection: receivers?.selection ?? 0 };
+  return connection.request(command, params, 45_000, target ?? receiver);
 }
 
 /** Read-only probes for the e2e hook module (`e2e-hooks.ts`), which exists only in the Playwright build. */

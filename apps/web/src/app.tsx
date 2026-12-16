@@ -49,7 +49,7 @@ export const ppmLabel = (ppm?: number, auto?: boolean) => {
 export function App() {
   const { theme, setTheme, applyRemote, resolved } = useTheme();
   const [plots, setPlots] = usePlotsSetting();
-  const { start, stop, audio, audioError, visuals, live, command, recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
+  const { start, stop, decode, audio, audioError, visuals, live, command, recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
   const system = useReceiver((state) => state.system);
@@ -114,7 +114,7 @@ export function App() {
       <div className="monitor" role="tabpanel" id="panel-monitor" aria-labelledby="tab-monitor" hidden={tab !== 'monitor'}>
         <aside className="rail left">
           <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} recovering={recovering}
-            live={live} onStart={start} onStop={stop} onInfo={setInfo} />
+            live={live} onStart={start} onStop={stop} onInfo={setInfo} decode={decode} />
           <AudioPanel audio={audio} error={audioError} />
           {radio && <RadioLink input={radio} />}
         </aside>

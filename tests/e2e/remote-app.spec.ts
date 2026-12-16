@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { expectConnected, openApp, pair, replay } from './remote-helpers';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const shots = process.env.DSDWEB_SHOT_DIR;
+
+const request = (page: Page, command: string, params?: Record<string, unknown>) =>
+  page.evaluate(({ command, params }) => (window as unknown as {
+    dsdwebRemote: { request(c: string, p?: Record<string, unknown>): Promise<{ ok: boolean; code?: string }> };
+  }).dsdwebRemote.request(command, params), { command, params });
 
 test('a Listener pairs through the UI, sees live identity and calls, is refused control and is cut off when removed', async ({ browser }, info) => {
   const previewURL = String(info.config.metadata.previewURL);
@@ -91,4 +96,70 @@ test('a Monitor receives the spectrum and has no controls', async ({ browser }, 
     }), { timeout: 30_000 }).toBe(true);
     await expect(client.getByRole('region', { name: 'Controls' })).toHaveCount(0);
   } finally { await Promise.all([hostContext.close(), clientContext.close()]); }
+});
+
+test('remote controls honor the selected receiver, host opt-in, role and lock', async ({ browser }, info) => {
+  const url = String(info.config.metadata.previewURL);
+  const [host, desk, operator] = await Promise.all([openApp(browser, url), openApp(browser, url, true), openApp(browser, url, true)]);
+  try {
+    const h = host.page;
+    const c = desk.page;
+    const o = operator.page;
+    await h.getByRole('tab', { name: 'Share' }).click();
+    await h.getByRole('button', { name: 'Add receiver' }).click();
+    const second = h.getByRole('region', { name: 'Receiver 2', exact: true });
+    const iq = resolve('third_party/dsd-neo/tests/fixtures/iq');
+    await second.getByLabel('Input source').selectOption('iq');
+    await second.getByLabel('I/Q sidecar').setInputFiles(join(iq, 'dmr_voice_synth.iq.json'));
+    await second.getByLabel('I/Q data').setInputFiles(join(iq, 'dmr_voice_synth.iq'));
+    await pair(h, c, 'Owner', 'Desk');
+    await pair(h, o, 'Operator', 'Operator phone');
+
+    await expect(o.getByRole('button', { name: 'Tune', exact: true })).toBeVisible();
+    await expect(o.getByRole('button', { name: 'Start decoder' })).toHaveCount(0);
+    await expect(o.getByRole('button', { name: 'Replace receiver list' })).toHaveCount(0);
+    for (const [command, params] of [['session.start', undefined], ['session.set_mode', { mode: 'dmr' }], ['import_group_list', { csv: 'id,mode,name\n100,A,Dispatch' }]] as const) {
+      expect(await request(o, command, params)).toMatchObject({ ok: false, code: 'denied' });
+    }
+    await c.getByLabel('Select receiver').selectOption({ label: 'Receiver 2' });
+    const start = c.getByRole('button', { name: 'Start decoder' });
+    await expect(start).toBeDisabled();
+    expect(await request(c, 'session.start')).toMatchObject({ ok: false, code: 'failed' });
+    await second.getByLabel('Allow remote start and mode changes').check();
+
+    const hostLock = second.getByRole('button', { name: 'Take over' });
+    await hostLock.click();
+    for (const [command, params] of [['session.set_mode', { mode: 'dmr' }], ['session.start', undefined], ['quit', undefined],
+      ['rtl_set_gain', { value: 20 }], ['rtl_set_ppm', { value: -4 }], ['tg_hold_set', { value: 100 }],
+      ['skip_slot', { value: 0, talkgroup: 100 }], ['lockout_slot', { value: 0, talkgroup: 100 }], ['import_channel_map_clear', undefined]] as const) {
+      expect(await request(c, command, params)).toMatchObject({ ok: false, code: 'locked' });
+    }
+    await expect(start).toBeDisabled();
+    await second.getByRole('button', { name: 'Release', exact: true }).click();
+
+    expect(await request(c, 'session.set_mode', { mode: 'dmr', input: 'microphone' })).toMatchObject({ ok: false, code: 'invalid_params' });
+    expect(await request(c, 'import_group_list', { value: '/work/groups.csv' })).toMatchObject({ ok: false, code: 'invalid_params' });
+    expect(await request(c, 'import_group_list', { csv: 'id,mode,name\ninvalid' })).toMatchObject({ ok: false, code: 'failed' });
+    await c.getByLabel('List CSV', { exact: true }).fill('id,mode,name\n100,A,Dispatch\n');
+    await c.getByRole('button', { name: 'Replace receiver list' }).click();
+    await expect(c.getByText('List update sent.')).toBeVisible();
+    await c.getByLabel('Remote decode mode').selectOption('dmr');
+    await c.getByRole('button', { name: 'Apply decode mode' }).click();
+    await expect(second.getByLabel('Decode mode')).toHaveValue('dmr');
+
+    await start.click();
+    await expect(c.getByLabel('Receiver health')).toContainText('Receiver 2 · Up');
+    await expect(o.getByLabel('Receiver health')).toContainText('Main receiver · Down');
+    await c.getByLabel('Remote decode mode').selectOption('auto');
+    await c.getByRole('button', { name: 'Apply decode mode' }).click();
+    await expect(c.getByText('Decode mode changed.')).toBeVisible();
+    await expect(second.getByLabel('Decode mode')).toHaveValue('auto');
+    await expect(c.getByLabel('Receiver health')).toContainText('Receiver 2 · Up');
+    await c.getByRole('button', { name: 'Stop decoder' }).click();
+    await expect(c.getByLabel('Receiver health')).toContainText('Receiver 2 · Down');
+    await expect(c.getByText('Decoder stopped.')).toBeVisible();
+    expect(await request(c, 'rtl_set_gain', { value: 25 })).toMatchObject({ ok: false, code: 'failed' });
+    await second.getByLabel('Allow remote start and mode changes').uncheck();
+    await expect(start).toBeDisabled();
+  } finally { await Promise.all([host.context.close(), desk.context.close(), operator.context.close()]); }
 });
