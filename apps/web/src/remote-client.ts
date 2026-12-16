@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
-  ClientAudio, ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
-  type AudibleCall, type BandwidthMode, type ClientOffer, type Identity, type Invite, type LockStateMessage, type RoleSummary, type SignalDescription, type SignalingAdapter,
+  ClientAudio, ClientConnection, constellationPoints, createClientOffer, decodeConstellation, decodeEye, decodeInvite, decodeSignal,
+  decodeSpectrum, encodePairOffer, eyeSamples, internetRtcConfig, openIdentity, spectrumBins,
+  type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type Receivers, type ReceiverTarget, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 import { startClientRecording, type ClientRecording } from './client-recording';
-import { evaluateAlerts, parseTalkgroups, type AlertRules } from './client-rules';
+import {
+  defaultRules, evaluateAlerts, evaluateEventAlerts, normalizeRules,
+  type Alert, type AlertRules,
+} from './client-rules';
 
 export type RemotePhase = 'idle' | 'offered' | 'connecting' | 'connected' | 'closed';
 
@@ -18,6 +22,12 @@ export interface RemoteLive {
   quality?: Record<string, any>;
   spectrum?: Float32Array;
   spectrumSpanHz?: number;
+  spectrumCenterHz?: number;
+  /** Latest explicit waterfall row, when a host sends rows as `waterfall` frames instead of spectrum frames. */
+  waterfall?: Float32Array;
+  constellation?: Float32Array;
+  eye?: Float32Array;
+  eyeSamplesPerSymbol?: number;
 }
 
 interface RemoteView {
@@ -39,18 +49,25 @@ interface RemoteView {
   alerts: { id: number; text: string }[];
   /** The control lock, for roles with control permissions. */
   lock?: LockStateMessage;
+  health?: Health;
+  receivers?: Receivers;
+  switchingReceiver?: boolean;
+  lastDecodeAt?: number;
 }
 
 const savedKey = 'dsdweb.remote.receiver';
 const eventLimit = 200;
 
+/** Drops every plot field, so switching mode or receiver can never resurrect the previous receiver's traces. */
+const withoutPlots = (live: RemoteLive): RemoteLive => ({ ...live, spectrum: undefined, spectrumSpanHz: undefined,
+  spectrumCenterHz: undefined, waterfall: undefined, constellation: undefined, eye: undefined, eyeSamplesPerSymbol: undefined });
+
 const rulesKey = 'dsdweb.remote.alerts';
 function emptyHistory(): RemoteView['history'] { return { items: [], loading: false, error: '', loaded: false }; }
 function loadRules(): AlertRules {
-  try {
-    const value = JSON.parse(localStorage.getItem(rulesKey) ?? 'null') as Partial<AlertRules> | null;
-    return { talkgroups: parseTalkgroups((value?.talkgroups ?? []).join(',')), emergency: value?.emergency !== false };
-  } catch { return { talkgroups: [], emergency: true }; }
+  // Rules saved by older builds have no radios or keywords; normalizeRules defaults those and keeps the rest.
+  try { return normalizeRules(JSON.parse(localStorage.getItem(rulesKey) ?? 'null')); }
+  catch { return defaultRules(); }
 }
 
 export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', offerCode: '', safetyNumber: '', live: { calls: [], events: [] },
@@ -70,13 +87,15 @@ export function forgetSavedReceiver() { try { localStorage.removeItem(savedKey);
 let offer: ClientOffer | undefined;
 let target: { host: string; label: string; inviteId?: string } | undefined;
 let connection: ClientConnection | undefined;
+export const remoteConnection = () => connection;
 let name = 'Browser';
 let audio: ClientAudio | undefined;
 let recording: ClientRecording | undefined;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
 let alertId = 0;
 const alerted = new Set<string>();
-const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('dsdweb.remote.mode'); return v === 'low' || v === 'audio' ? v : 'full'; } catch { return 'full'; } };
+const alertedEvents = new Set<string>();
+const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('dsdweb.remote.mode'); return v === 'low' || v === 'audio' || v === 'text' ? v : 'full'; } catch { return 'full'; } };
 
 const fail = (error: unknown) => useRemote.setState({ phase: 'idle', error: error instanceof Error ? error.message : String(error) });
 
@@ -102,30 +121,74 @@ export async function createOffer(source: { invite: Invite } | { saved: SavedRec
 }
 
 /** Opens the link with the host's answer and runs the signed handshake against the pinned host key. */
-async function establish(pending: ClientOffer, answer: SignalDescription, pinned: { host: string; label: string }, remember: boolean) {
-  const identity = await openIdentity('device');
+async function establish(pending: ClientOffer, answer: SignalDescription, pinned: { host: string; label: string }, remember: boolean, identity: Identity) {
   const link = await pending.complete(answer);
   const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode() });
   connection = next;
   offer = undefined;
+  useRemote.setState({ lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined,
+    live: { calls: [], events: [] }, mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
+  alerted.clear();
+  alertedEvents.clear();
+  next.onRole((role) => {
+    if (connection === next) useRemote.setState({ role, lock: undefined });
+  });
+  next.onHealth((health) => {
+    if (connection !== next) return;
+    useRemote.setState({ health, lastDecodeAt: health.lastDecodeAgoMs === undefined ? undefined : Date.now() - health.lastDecodeAgoMs });
+  });
+  next.onReceivers((receivers) => {
+    if (connection !== next) return;
+    const previous = useRemote.getState();
+    const last = previous.receivers?.current ?? previous.health?.receiver.id;
+    if (last && last !== receivers.current) {
+      alerted.clear();
+      alertedEvents.clear();
+      audio?.clearPlaying();
+      useRemote.setState({ receivers, live: withoutPlots({ calls: [], events: [] }), history: emptyHistory(), playing: [], lock: undefined, health: undefined, lastDecodeAt: undefined });
+    } else useRemote.setState({ receivers });
+  });
   next.onLive(({ topic, data }) => receiveLive(topic, data));
   next.onLock((state) => useRemote.setState({ lock: state }));
   next.onSpectrum((frame) => {
     counts.spectrum++;
-    if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
+    // The host already limits plot frames to `live.spectrum` in full mode, and the transport drops
+    // frames for a stale receiver selection; this keeps the store clean if either ever lets one through.
+    const view = useRemote.getState();
+    if (view.mode !== 'full' || !view.role?.permissions.includes('live.spectrum')) return;
+    try {
+      switch (frame.kind) {
+        case 'spectrum':
+          useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins).slice(0, spectrumBins),
+            spectrumSpanHz: frame.spanHz, spectrumCenterHz: frame.centerHz } }));
+          return;
+        case 'waterfall':
+          useRemote.setState(({ live }) => ({ live: { ...live, waterfall: decodeSpectrum(frame.bins).slice(0, spectrumBins),
+            spectrumSpanHz: frame.spanHz ?? live.spectrumSpanHz, spectrumCenterHz: frame.centerHz ?? live.spectrumCenterHz } }));
+          return;
+        case 'constellation':
+          useRemote.setState(({ live }) => ({ live: { ...live, constellation: decodeConstellation(frame.bins).slice(0, constellationPoints * 2) } }));
+          return;
+        case 'eye':
+          useRemote.setState(({ live }) => ({ live: { ...live, eye: decodeEye(frame.bins).slice(0, eyeSamples),
+            eyeSamplesPerSymbol: frame.samplesPerSymbol } }));
+          return;
+        default: return;
+      }
+    } catch { /* A malformed plot frame is dropped, never fatal to the connection. */ }
   });
   next.onNames((list) => useRemote.setState({ names: Object.fromEntries(list.map((entry) => [entry.id, entry.name])) }));
   next.onClose((reason) => {
     if (connection !== next) return;
     endAudio();
     connection = undefined;
-    useRemote.setState({ phase: 'closed', error: reason === 'closed' ? '' : 'The receiver closed the connection.' });
+    useRemote.setState({ phase: 'closed', lock: undefined, health: undefined, receivers: undefined,
+      error: reason === 'closed' ? '' : 'The receiver closed the connection.' });
   });
   const session = await next.connect();
+  if (connection !== next) return;
   if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', lock: undefined, role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] },
-    mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
-  alerted.clear();
+  useRemote.setState({ phase: 'connected', role: next.role ?? session.role, safetyNumber: remember ? session.safetyNumber : '', offerCode: '', error: '' });
   if (session.role.permissions.includes('audio.listen')) startAudio(next);
 }
 
@@ -135,9 +198,15 @@ function startAudio(session: ClientConnection) {
   useRemote.setState({ audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: false } });
   player.onPlaying(({ calls }) => useRemote.setState({ playing: calls }));
   void player.resume().catch(() => undefined);
+  let reportedAt = 0;
   const refresh = async () => {
     if (audio !== player) return;
     const stats = await player.stats().catch(() => undefined);
+    if (audio !== player) return;
+    if (stats?.active && Date.now() - reportedAt >= 2000) {
+      reportedAt = Date.now();
+      session.sendReport({ delayMs: stats.totalDelayMs, concealedPct: stats.totalSamples ? stats.concealedSamples / stats.totalSamples * 100 : 0 });
+    }
     useRemote.setState((view) => ({ stats, audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: player.hasTrack },
       recording: recording ? { ...view.recording, bytes: recording.bytes() } : view.recording }));
   };
@@ -162,11 +231,15 @@ export async function resumeAudio() { await audio?.resume(); useRemote.setState(
 export function setMode(mode: BandwidthMode) {
   if (!connection) return;
   connection.setMode(mode);
+  if (mode === 'text' && recording) void stopRecording();
+  if (mode === 'audio') { alerted.clear(); alertedEvents.clear(); }
   try { localStorage.setItem('dsdweb.remote.mode', mode); } catch { /* Storage may be disabled. */ }
-  useRemote.setState((view) => ({ mode, live: { ...view.live, spectrum: mode === 'full' ? view.live.spectrum : undefined } }));
+  useRemote.setState((view) => mode === 'audio' ? { mode, live: { calls: [], events: [] }, alerts: [] }
+    : { mode, live: mode === 'full' ? view.live : withoutPlots(view.live) });
 }
 
-export function setRules(rules: AlertRules) {
+export function setRules(incoming: AlertRules) {
+  const rules = normalizeRules(incoming);
   try { localStorage.setItem(rulesKey, JSON.stringify(rules)); } catch { /* Storage may be disabled. */ }
   useRemote.setState({ rules });
 }
@@ -175,6 +248,15 @@ export function setRules(rules: AlertRules) {
 export async function enableNotifications() {
   if (typeof Notification === 'undefined') return 'unsupported';
   return Notification.permission === 'default' ? Notification.requestPermission() : Notification.permission;
+}
+
+function formatAlert(alert: Alert): string {
+  switch (alert.reason) {
+    case 'emergency': return `Emergency: ${alert.label}`;
+    case 'talkgroup': return `Talkgroup call: ${alert.label}`;
+    case 'radio': return `Radio ${alert.radioId ?? alert.label}${alert.keyword ? ` keyword "${alert.keyword}"` : ''}: ${alert.label}`;
+    case 'keyword': return `${alert.radioId ? `Radio ${alert.radioId} ` : ''}Keyword "${alert.keyword}": ${alert.label}`;
+  }
 }
 
 function raise(text: string) {
@@ -214,7 +296,7 @@ export async function stopRecording() {
   } catch (error) { useRemote.setState({ recording: { active: false, bytes: 0, saved: '', error: error instanceof Error ? error.message : String(error) } }); }
 }
 
-/** One page of past events. The host refuses a role without history.events, whatever the console shows. */
+/** One page of past events. The host refuses a role without history.events, whatever the console shows. History never raises alerts. */
 export async function loadHistory(more = false) {
   if (!connection) return;
   const { history } = useRemote.getState();
@@ -234,7 +316,7 @@ export async function completeWithAnswer(answerCode: string) {
   if (!pending || !pinned) return;
   useRemote.setState({ phase: 'connecting', error: '' });
   try {
-    await establish(pending, await decodeSignal(answerCode), pinned, true);
+    await establish(pending, await decodeSignal(answerCode), pinned, true, await openIdentity('device'));
   } catch (error) {
     await resetConnection();
     fail(error);
@@ -245,21 +327,23 @@ export async function completeWithAnswer(answerCode: string) {
  * Internet mode: the offer goes to the host through the signaling adapter and the answer comes back the same way. The host key
  * is the one pinned from the invite link, so a signaling server that answers for someone else fails the handshake.
  */
-export async function connectThrough(signaling: (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>, server: { host: string; label: string }, deviceName: string) {
+export async function connectThrough(signaling: (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>, server: { host: string; label: string }, deviceName: string, identityName = 'device') {
   await resetConnection();
   name = deviceName.trim() || 'Browser';
   target = { host: server.host, label: server.label };
   useRemote.setState({ phase: 'connecting', error: '', offerCode: '', invite: undefined, role: undefined, safetyNumber: '' });
   try {
-    const identity = await openIdentity('device');
-    const pending = await createClientOffer();
+    const identity = await openIdentity(identityName);
+    const pending = await createClientOffer({ rtcConfig: internetRtcConfig });
     offer = pending;
     const answer = await (await signaling(identity)).offer(pending.offer);
-    if (offer !== pending) { pending.cancel(); return; }
-    await establish(pending, answer, target, false);
+    if (offer !== pending) { pending.cancel(); return false; }
+    await establish(pending, answer, target, false, identity);
+    return true;
   } catch (error) {
     await resetConnection();
     fail(error);
+    return false;
   }
 }
 
@@ -267,6 +351,7 @@ const counts = { live: 0, spectrum: 0 };
 
 function receiveLive(topic: string, data: Record<string, any>) {
   counts.live++;
+  if (useRemote.getState().mode === 'audio') return;
   useRemote.setState(({ live }) => {
     switch (topic) {
       case 'status': return { live: { ...live, status: data } };
@@ -275,10 +360,14 @@ function receiveLive(topic: string, data: Record<string, any>) {
       case 'quality': return { live: { ...live, quality: data } };
       case 'call': {
         if (!Array.isArray(data.slots)) return {};
+        // Only frames the host filtered for this role arrive here, so a watched radio or keyword the role
+        // cannot see (an audio-only role gets no src_id) simply never matches. A seq of 0 is the snapshot
+        // replayed on connect or receiver switch: record those calls as seen, but do not alert for them.
+        const replay = data.seq === 0;
         queueMicrotask(() => {
           const { rules, names } = useRemote.getState();
-          for (const alert of evaluateAlerts(rules, data.slots, alerted, new Map(Object.entries(names).map(([id, text]) => [Number(id), text])))) {
-            raise(alert.reason === 'emergency' ? `Emergency: ${alert.label}` : `Talkgroup call: ${alert.label}`);
+          for (const alert of evaluateAlerts(rules, data.slots, alerted, new Map(Object.entries(names).map(([id, text]) => [Number(id), text])), { replay })) {
+            raise(formatAlert(alert));
           }
         });
         const slots = new Map<number, Record<string, any>>(live.calls.map((call) => [call.slot, { ...call, state: 3 }]));
@@ -287,6 +376,13 @@ function receiveLive(topic: string, data: Record<string, any>) {
       }
       case 'event': {
         if (!data.row) return {};
+        // Live events only: history pages take the loadHistory path and never reach evaluation, and a
+        // seq of 0 marks a replayed row, which is recorded for deduplication but must not alert.
+        const replay = data.seq === 0;
+        queueMicrotask(() => {
+          const { rules } = useRemote.getState();
+          for (const alert of evaluateEventAlerts(rules, [data.row], alertedEvents, { replay })) raise(formatAlert(alert));
+        });
         const key = (row: Record<string, any>) => `${row.ring}:${row.slot}:${row.push}`;
         const index = live.events.findIndex((row) => key(row) === key(data.row));
         const events = index === -1 ? [data.row, ...live.events].slice(0, eventLimit) : live.events.map((row, at) => at === index ? data.row : row);
@@ -306,20 +402,31 @@ export async function resetConnection() {
   old?.close();
 }
 
-export async function requestLock(action: 'request' | 'release' | 'takeover') {
+export async function requestLock(action: 'request' | 'release' | 'takeover', target?: ReceiverTarget) {
   if (!connection) throw new Error('Not connected.');
-  return connection.lock(action);
+  return connection.lock(action, undefined, target);
+}
+
+export async function chooseReceiver(id: string) {
+  const current = connection;
+  if (!current) throw new Error('Not connected.');
+  useRemote.setState({ switchingReceiver: true });
+  try { await current.chooseReceiver(id); }
+  finally { if (connection === current) useRemote.setState({ switchingReceiver: false }); }
 }
 
 export async function disconnect() {
   await resetConnection();
-  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, history: emptyHistory() });
+  useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, history: emptyHistory(),
+    lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined });
 }
 
 /** Sends a control request. The host decides; a refusal arrives as an error. */
-export async function sendCommand(command: string, params?: Record<string, unknown>) {
+export async function sendCommand(command: string, params?: Record<string, unknown>, target?: ReceiverTarget) {
   if (!connection) throw new Error('Not connected.');
-  return connection.request(command, params);
+  const { health, receivers } = useRemote.getState();
+  const receiver = health && { receiver: health.receiver.id, selection: receivers?.selection ?? 0 };
+  return connection.request(command, params, 45_000, target ?? receiver);
 }
 
 /** Read-only probes for the e2e hook module (`e2e-hooks.ts`), which exists only in the Playwright build. */

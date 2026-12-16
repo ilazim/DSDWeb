@@ -191,6 +191,7 @@ export function createEngine(options: EngineClientOptions): EngineClient {
           active = undefined;
           clearTimeout(startupTimer);
           worker.terminate();
+          offInputError?.();
           if (inputAttached) liveInput?.detach();
           if (audioRing) Atomics.store(audioRing.header, pcmHeader.ended, 1);
           const error = new Error(exit.error ?? (exit.stopped ? 'Engine stopped' : `Engine exited (${exit.code})`));
@@ -228,12 +229,14 @@ export function createEngine(options: EngineClientOptions): EngineClient {
       const fail = (error: unknown) => session.finish({ code: null, stopped: session.stopping, error: String(error) });
       const startupTimer = setTimeout(() => fail('Engine startup timed out'), startupTimeout);
       let inputAttached = false;
+      let offInputError: (() => void) | undefined;
       active = session;
 
       async function attachInput(ring: Extract<FromWorker, { type: 'input-ring' }>) {
         if (!liveInput || inputAttached) throw new Error('Unexpected live input ring');
         inputAttached = true;
         const { memory, pointer, rigctlPointer } = ring;
+        if (liveInput.kind === 'rtl-sdr') offInputError = liveInput.onError?.(fail);
         if (liveInput.kind === 'microphone') await liveInput.attach({ memory, pointer });
         else await liveInput.attach({ memory, pointer, rigctlPointer }, async (name, value) => {
           const response = await session.request(name, { value });

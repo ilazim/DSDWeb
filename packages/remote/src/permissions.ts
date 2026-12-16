@@ -12,6 +12,8 @@ export type Permission = (typeof permissions)[number];
 
 const talkgroup = z.number().int().min(0).max(0xffffff);
 export const maxDelaySeconds = 120;
+export const defaultReceiverId = 'main';
+export const receiverIdPattern = /^[a-z][a-z0-9_-]{0,31}$/;
 
 /** A role as the host stores it. Parsing is strict: an unknown permission name makes the whole role invalid. */
 export const roleSchema = z.strictObject({
@@ -23,8 +25,8 @@ export const roleSchema = z.strictObject({
   mutedTalkgroups: z.array(talkgroup).max(1024).optional(),
   /** Seconds of listener delay, applied by the audio mixer. */
   delaySeconds: z.number().min(0).max(maxDelaySeconds).optional(),
-  /** Receivers the role may select. Undefined means all. */
-  receivers: z.array(z.string().max(64)).max(16).optional(),
+  /** Optional allowlist for a role with `control.session`. Absent means all receivers. */
+  receivers: z.array(z.string().regex(receiverIdPattern)).max(16).optional(),
 });
 export type Role = z.infer<typeof roleSchema>;
 
@@ -61,6 +63,14 @@ export function talkgroupLimit(role: Role): ReadonlySet<number> | undefined {
 export function talkgroupAllowed(role: Role, talkgroup: number): boolean {
   const limit = talkgroupLimit(role);
   return !limit || limit.has(talkgroup);
+}
+
+/**
+ * Every role starts on the default receiver. Switching to another needs `control.session` and, if present, its id in the role's list.
+ */
+export function mayChooseReceiver(role: Role, id: string, defaultId: string): boolean {
+  if (id === defaultId) return true;
+  return hasPermission(role, 'control.session') && (role.receivers?.includes(id) ?? true);
 }
 
 /** Whether audio of a call may leave the host for this role. */

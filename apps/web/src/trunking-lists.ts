@@ -22,8 +22,20 @@ function checkCsv(csv: string) {
   return csv;
 }
 
-export const channelCsv = (list: ChannelMap) => checkCsv(exportChannelMapCsv(list.entries));
+export const channelCsv = (list: Pick<ChannelMap, 'entries'>) => checkCsv(exportChannelMapCsv(list.entries));
 export const groupCsv = (rows: readonly TalkgroupEntry[]) => checkCsv(exportGroupListCsv(rows));
+
+/** Use the same parser and serializer as local lists before handing text to the decoder. */
+export function inlineListCsv(kind: 'channels' | 'groups', csv: string) {
+  if (kind === 'channels') {
+    const entries = importChannelMapCsv(csv);
+    if (entries.length) return channelCsv({ entries });
+  } else {
+    const entries = importGroupListCsv(csv);
+    if (entries.length) return groupCsv(entries);
+  }
+  throw new Error('The list contains no rows. Use Clear to remove it.');
+}
 
 export async function importList(kind: 'channels' | 'groups', file: File) {
   if (file.size > csvLimit) throw new Error('Choose a CSV of 128 KiB or less.');

@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { expect, test } from 'vitest';
 import { builtinRoles } from '../../remote/src/permissions';
+import { generateIdentity } from '../../remote/src/identity';
 
 const ann = '70ff0c67-aa49-4df3-a257-7ecc878ed091';
 const bob = '70ff0c67-aa49-4df3-a257-7ecc878ed092';
@@ -52,20 +53,125 @@ async function setup() {
     return (await rows<{ r: Record<string, unknown> }>('select public.remote_redeem_invite($1, $2, $3) as r', [text, hostKey(device), devProof]))[0].r;
   };
   const topicAllowed = async (user: string | null, topic: string, kind = 'broadcast') => {
+    // Seed as the database owner so SELECT is tested even when INSERT is denied.
+    await root();
+    await db.query('insert into realtime.messages (topic, extension) values ($1, $2)', [topic, kind]);
     await as(user);
-    await db.exec(`select set_config('realtime.topic', '${topic}', false)`);
+    await db.query(`select set_config('realtime.topic', $1, false)`, [topic]);
+    let receive = false;
+    let send = false;
+    try {
+      receive = (await rows('select 1 from realtime.messages where topic = $1', [topic])).length > 0;
+    } catch (error) {
+      if ((error as { code?: string }).code !== '42501') throw error;
+    }
     try {
       await db.query('insert into realtime.messages (topic, extension) values ($1, $2)', [topic, kind]);
-    } catch { return { send: false, receive: false }; }
-    const seen = await rows('select 1 from realtime.messages where topic = $1', [topic]);
-    await root(); await db.exec('truncate realtime.messages'); await as(user);
-    return { send: true, receive: seen.length > 0 };
+      send = true;
+    } catch (error) {
+      if ((error as { code?: string }).code !== '42501') throw error;
+    } finally {
+      await root();
+      await db.exec('truncate realtime.messages');
+      await as(user);
+    }
+    return { send, receive };
   };
   const devices = (server: string) => rows<{ user_id: string; device_key: string; proof: string | null; claim: string | null }>('select user_id, device_key, proof, claim from public.remote_devices where server_id = $1 order by device_key', [server]);
   return { db, as, root, rows, server, invite, redeem, topicAllowed, devices };
 }
 
 const refused = /permission denied|row-level security|violates|Invalid invite|Not signed in|Not a member|already in use/i;
+
+test('an invite-only grant scopes signaling, locks the role, and cannot be replayed after use or revocation', async () => {
+  const { db, as, root, rows, invite, redeem } = await setup();
+  try {
+    const [host, phone, spare, otherHost] = await Promise.all(Array.from({ length: 4 }, () => generateIdentity()));
+    const addServer = async (owner: string, key: string) => {
+      await as(owner);
+      return (await rows<{ id: string }>('insert into public.remote_servers (name, host_key) values ($1, $2) returning id', ['Roof', key]))[0].id;
+    };
+    const receiver = await addServer(ann, host.publicKey);
+    const anotherReceiver = await addServer(bob, otherHost.publicKey);
+    const oneUse = token('a');
+    const spareToken = token('b');
+    const phoneCredential = 'a'.repeat(43);
+    const spareCredential = 'b'.repeat(43);
+    const request = token('c');
+    const secondRequest = token('d');
+    const addInvite = (text: string, uses: number, guest?: number, hours = 24) => rows<{ id: string }>(`insert into public.remote_invites
+      (server_id, role_id, token_hash, expires_at, max_uses, guest, guest_seconds, invite_only)
+      values ($1, 'listener', $2, now() + make_interval(hours => $3), $4, $5, $6, true) returning id`,
+    [receiver, hash(text), hours, uses, Boolean(guest), guest ?? null]);
+    await as(ann);
+    const [{ id: oneInvite }] = await addInvite(oneUse, 1);
+    await addInvite(spareToken, 2, 600);
+    await addInvite(token('e'), 1, undefined, -1);
+    await invite(bob, anotherReceiver, token('f'));
+    await expect(redeem(bob, oneUse)).rejects.toThrow('Invalid invite');
+
+    const claim = (text: string, key: string, credential: string, hostKey = host.publicKey) => rows(
+      'select public.remote_claim_invite($1, $2, $3, $4) as grant', [text, hostKey, key, credential]);
+    const push = (credential: string, id: string) => rows('select public.remote_send_invite_offer($1, $2, $3)', [credential, id, 'private offer']);
+    const take = (credential: string, id: string) => rows('select public.remote_take_invite_answer($1, $2) as answer', [credential, id]);
+    const offers = (id: string) => rows('select * from public.remote_take_invite_offers($1)', [id]);
+    const unavailable = /Invalid or unavailable invite/;
+    await as(null);
+    await expect(claim(oneUse, phone.publicKey, phoneCredential, otherHost.publicKey)).rejects.toThrow(unavailable);
+    await expect(claim(token('e'), phone.publicKey, phoneCredential)).rejects.toThrow(unavailable);
+    const expected = [{ grant: { server_id: receiver, host_key: host.publicKey, role_id: 'listener', name: 'Roof', expires_at: null } }];
+    expect(await claim(oneUse, phone.publicKey, phoneCredential)).toEqual(expected);
+    expect(await claim(oneUse, phone.publicKey, phoneCredential)).toEqual(expected);
+    await expect(claim(oneUse, phone.publicKey, spareCredential)).rejects.toThrow(unavailable);
+    await expect(claim(oneUse, spare.publicKey, spareCredential)).rejects.toThrow(unavailable);
+    await expect(claim(spareToken, phone.publicKey, phoneCredential)).rejects.toThrow(unavailable);
+    // A legacy account invite never works without a sign-in, even with a fresh credential and the right host key.
+    await expect(claim(token('f'), spare.publicKey, 'c'.repeat(43), otherHost.publicKey)).rejects.toThrow(unavailable);
+    await expect(claim('short', spare.publicKey, 'c'.repeat(43))).rejects.toThrow(unavailable);
+    await expect(claim(oneUse, spare.publicKey, 'not-a-credential')).rejects.toThrow(unavailable);
+    await expect(rows('select * from public.remote_invites')).rejects.toThrow(/permission denied/);
+    expect(await claim(spareToken, spare.publicKey, spareCredential)).toMatchObject([{ grant: { expires_at: expect.any(String) } }]);
+    await expect(rows('select * from public.remote_invite_grants')).rejects.toThrow(/permission denied/);
+    await expect(offers(receiver)).rejects.toThrow(/permission denied/);
+    await expect(push('z'.repeat(43), request)).rejects.toThrow(/revoked/);
+    await push(phoneCredential, request);
+    await expect(push(phoneCredential, secondRequest)).rejects.toThrow(/in progress/);
+
+    await as(bob);
+    await expect(offers(receiver)).rejects.toThrow(/Not the receiver owner/);
+    expect(await offers(anotherReceiver)).toEqual([]);
+    expect(await rows('select id from public.remote_invite_grants')).toEqual([]);
+    await expect(rows('select public.remote_send_invite_answer($1, $2, $3)', [receiver, request, 'foreign answer'])).rejects.toThrow(/Not the receiver owner/);
+    await as(ann);
+    const [offered] = await offers(receiver) as { grant_id: string }[];
+    expect(offered).toMatchObject({ request_id: request, device_key: phone.publicKey, description: 'private offer' });
+    expect(await offers(receiver)).toEqual([]);
+    await expect(rows("update public.remote_invite_grants set role_id = 'owner' where id = $1", [offered.grant_id])).rejects.toThrow(/permission denied/);
+    await expect(rows('select credential_hash from public.remote_invite_grants')).rejects.toThrow(/permission denied/);
+    await rows('select public.remote_send_invite_answer($1, $2, $3)', [receiver, request, 'private answer']);
+
+    await as(null);
+    expect(await take(spareCredential, request)).toEqual([{ answer: null }]);
+    expect(await take(phoneCredential, secondRequest)).toEqual([{ answer: null }]);
+    expect(await take(phoneCredential, request)).toEqual([{ answer: 'private answer' }]);
+    expect(await take(phoneCredential, request)).toEqual([{ answer: null }]);
+    await expect(push(phoneCredential, request)).rejects.toThrow(/in progress/);
+    await push(phoneCredential, secondRequest);
+    await as(ann);
+    await rows('select public.remote_revoke_invite_device($1, $2)', [receiver, offered.grant_id]);
+    expect(await offers(receiver)).toEqual([]);
+    await as(null);
+    await expect(claim(oneUse, phone.publicKey, phoneCredential)).rejects.toThrow(unavailable);
+    await expect(push(phoneCredential, token('g'))).rejects.toThrow(/revoked/);
+    await as(ann);
+    expect(await rows('select use_count from public.remote_invites where id = $1', [oneInvite])).toEqual([{ use_count: 1 }]);
+    await root();
+    await rows("update public.remote_invite_grants set expires_at = now() - interval '1 second' where device_key = $1", [spare.publicKey]);
+    await as(null);
+    await expect(push(spareCredential, request)).rejects.toThrow(/expired/);
+    await expect(claim(spareToken, spare.publicKey, spareCredential)).rejects.toThrow(unavailable);
+  } finally { await db.close(); }
+}, 20000);
 
 test('a new server gets the built-in roles, and they match the app', async () => {
   const { db, rows, server } = await setup();
@@ -291,7 +397,7 @@ test('revocation deletes the member row and cuts access at once; guests expire b
     await as(cy);
     expect(await rows('select * from public.remote_servers')).toEqual([]);
     expect(await rows('select * from public.remote_members')).toEqual([]);
-    expect((await topicAllowed(cy, cyTopic)).send).toBe(false);
+    expect(await topicAllowed(cy, cyTopic)).toEqual({ send: false, receive: false });
     await redeem(cy, token('m'), 'C');
     expect((await rows<{ role_id: string; expires_at: string | null }>('select role_id, expires_at from public.remote_members'))).toEqual([{ role_id: 'listener', expires_at: null }]);
     // Revoked members can come back only with a new invite; deleting an invite stops it for everyone.
@@ -316,6 +422,8 @@ test('signaling topics are per member: only that member and the owner can use on
     expect(await topicAllowed(cy, own)).toEqual({ send: true, receive: true });
     expect(await topicAllowed(cy, `remote:${anns}:${dee}`)).toEqual({ send: false, receive: false });
     expect(await topicAllowed(dee, own)).toEqual({ send: false, receive: false });
+    expect(await topicAllowed(cy, own, 'presence')).toEqual({ send: true, receive: true });
+    expect(await topicAllowed(dee, own, 'presence')).toEqual({ send: false, receive: false });
     // A member cannot name another account to get in, nor use another server's topic; strangers and anon get nothing.
     expect(await topicAllowed(bob, own)).toEqual({ send: false, receive: false });
     expect(await topicAllowed(bob, `remote:${anns}:${bob}`)).toEqual({ send: false, receive: false });

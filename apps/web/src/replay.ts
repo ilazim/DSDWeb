@@ -5,21 +5,31 @@ import type { ApiCommand, ApiParams } from '@dsdweb/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { lanePolicy, sessionPolicy, usePolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
-import { forwardTelemetry, hostAudio, liveHostService, setHostCommand } from './remote-host';
+import { defaultReceiverId } from '@dsdweb/remote';
+import { forwardTelemetry, hostAudio, liveHostService, refreshHostReceiverControls, registerHostReceiver, setHostReceiverState } from './remote-host';
 import { appendLog, grantedFrequencies, LOG_LIMIT, receive, startReceiver, useReceiver } from './receiver-store';
 import { createCallRecorder } from './recordings';
 import { prepareReceiverLanes, supportsReceiverLanes, type SpanDecodeOptions } from './receiver-lanes';
 import { selectedMap, useLists } from './lists-store';
-import { channelCsv } from './trunking-lists';
+import { channelCsv, inlineListCsv } from './trunking-lists';
 
 const carriesIq = (input: EngineInput) => input.kind === 'iq' || input.kind === 'rtl-sdr'
   || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
 const moduleUrl = `${import.meta.env.BASE_URL}engine/dsd-neo.mjs`;
 
-export function useReplay(plots: boolean) {
+const usbRetryDelays = [500, 1500, 3000];
+interface UsbSession { source: RtlSdrInput; mode: VoiceMode; attempts: number; span?: SpanDecodeOptions }
+
+export interface RemoteSource {
+  kind: 'wav' | 'iq' | 'rtl-sdr';
+  read(): Promise<EngineInput>;
+  connect?(): Promise<RtlSdrInput>;
+}
+
+export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main receiver', store = useReceiver) {
   const [engine] = useState(() => createEngine({ moduleUrl }));
   const spanSession = useRef<{ abort: AbortController; lanes?: Awaited<ReturnType<typeof prepareReceiverLanes>>; failure?: string }>(undefined);
-  const command = useMemo(() => ((name: string, params?: ApiParams) => {
+  const receiverCommand = useMemo(() => ((name: string, params?: ApiParams) => {
     const span = spanSession.current;
     if (span) {
       if (name === 'trunk_set' || name === 'tg_hold_set' || name === 'skip_slot' || name === 'lockout_slot'
@@ -51,22 +61,32 @@ export function useReplay(plots: boolean) {
   const [live, setLive] = useState<MicrophoneInput | RtlSdrInput | BridgeInput>();
   const liveInput = useRef<typeof live>(undefined);
   const closing = useRef(Promise.resolve());
+  const usbSession = useRef<UsbSession>(undefined);
+  const retryTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const armed = useRef<RemoteSource | undefined>(undefined);
+  const [mode, setMode] = useState<VoiceMode>('auto');
+  const decodeMode = useRef<VoiceMode>('auto');
+  const changing = useRef(false);
+  const listOverrides = useRef(new Map<'import_group_list' | 'import_channel_map', string | null>());
   const [recording, setRecording] = useState(false);
   const [recordingsRevision, setRecordingsRevision] = useState(0);
   const [captureError, setCaptureError] = useState('');
-  const [recorder] = useState(() => createCallRecorder(() => setRecordingsRevision((n) => n + 1), (error) => setCaptureError(String(error))));
+  const [recorder] = useState(() => createCallRecorder(() => setRecordingsRevision((n) => n + 1), (error) => setCaptureError(String(error)), id));
+  const [feed] = useState(() => hostAudio.forReceiver(id));
 
   useEffect(() => {
+    const unregister = registerHostReceiver(id, { name, store, audio: engine.audio, control, controls });
     const unsubscribe = engine.subscribe(['call', 'system', 'event', 'status', 'metrics', 'quality', 'positions'], (message) => {
       if (message.type === 'call') {
-        if (useReceiver.getState().spanLanes) return;
+        if (store.getState().spanLanes) return;
         recorder.calls(message.slots);
-        hostAudio.pushCall(message);
+        feed.onCall(message);
       }
-      receive(message);
-      forwardTelemetry(message);
+      receive(message, store);
+      const telemetry = message.type === 'call' ? { ...message, slots: store.getState().calls } : message;
+      forwardTelemetry(id, telemetry, message.type === 'event' || message.type === 'position'
+        || ((message.type === 'system' || message.type === 'status') && message.synctype >= 0));
     });
-    setHostCommand(command);
     const refreshPolicy = () => { spanSession.current?.lanes?.setPolicy(lanePolicy()); };
     const unPolicy = usePolicy.subscribe(refreshPolicy);
     const unLists = useLists.subscribe(refreshPolicy);
@@ -75,10 +95,13 @@ export function useReplay(plots: boolean) {
     const unlog = engine.onLog((line) => {
       pending.push(line);
       if (pending.length > LOG_LIMIT) pending = pending.slice(-LOG_LIMIT);
-      flush ??= setTimeout(() => { flush = undefined; const lines = pending; pending = []; appendLog(lines); }, 250);
+      flush ??= setTimeout(() => { flush = undefined; const lines = pending; pending = []; appendLog(lines, store); }, 250);
     });
     const unstatus = engine.onStatus((status) => {
-      if (status === 'running') useReceiver.setState({ phase: 'Decoding' });
+      if (status === 'running') {
+        store.setState({ phase: 'Decoding' });
+        setHostReceiverState(id, { up: true, recovery: null });
+      }
     });
     async function release() {
       const source = liveInput.current;
@@ -89,25 +112,52 @@ export function useReplay(plots: boolean) {
       recorder.end();
       const current = revision.current;
       const source = liveInput.current;
-      const inputError = source?.kind === 'rtl-sdr' || source?.kind === 'bridge' ? source.error : undefined;
       const spanError = spanSession.current?.failure;
-      if (source) useReceiver.setState({ phase: 'Stopping' });
+      const phase = store.getState().phase;
+      const session = usbSession.current;
+      const retry = (!stopped || spanError) && session?.source === source ? session : undefined;
+      if (retry && (phase === 'Recovering RTL-SDR' || retry.source.error)) {
+        store.setState({ phase: 'Recovering RTL-SDR' });
+        setHostReceiverState(id, { up: false, recovery: 'retrying', resetDecode: true });
+      } else {
+        if (source) store.setState({ phase: 'Stopping' });
+        setHostReceiverState(id, { up: false });
+      }
       closing.current = release().then(() => {
         if (current !== revision.current) return;
         setLive(undefined);
-        if (error || inputError || spanError || (!stopped && code !== 0)) {
-          useReceiver.setState({ phase: 'Failed', error: error ?? inputError ?? spanError ?? `Decoder exited with code ${code}.` });
-        } else useReceiver.setState({ phase: stopped || source ? 'Stopped' : 'Replay complete' });
+        // The decoder can see the closed sample ring before the USB worker's error arrives.
+        const inputError = source?.kind === 'rtl-sdr' || source?.kind === 'bridge' ? source.error : undefined;
+        if (retry && inputError) {
+          recoverUsb(retry, current, inputError);
+          return;
+        }
+        usbSession.current = undefined;
+        if (retry && phase === 'Recovering RTL-SDR') {
+          store.setState({ phase: 'Failed', error: `RTL-SDR recovery failed: ${error ?? `Decoder exited with code ${code}.`}` });
+          setHostReceiverState(id, { recovery: 'failed' });
+          return;
+        }
+        setHostReceiverState(id, { recovery: null });
+        if (spanError || (!stopped && (error || inputError || code !== 0))) {
+          store.setState({ phase: 'Failed', error: error ?? inputError ?? spanError ?? `Decoder exited with code ${code}.` });
+        } else store.setState({ phase: stopped || source ? 'Stopped' : 'Replay complete' });
+        refreshHostReceiverControls(id);
       }).catch((failure: unknown) => {
         if (current === revision.current) {
+          usbSession.current = undefined;
           setLive(undefined);
-          useReceiver.setState({ phase: 'Failed', error: String(failure) });
+          setHostReceiverState(id, { recovery: null });
+          store.setState({ phase: 'Failed', error: String(failure) });
+          refreshHostReceiverControls(id);
         }
       });
     });
     return () => {
       revision.current++;
-      setHostCommand(undefined);
+      cancelUsbRecovery();
+      armed.current = undefined;
+      unregister();
       unsubscribe();
       unPolicy();
       unLists();
@@ -121,33 +171,155 @@ export function useReplay(plots: boolean) {
       void context.current?.close();
       context.current = null;
     };
-  }, [command, engine, recorder]);
+  }, [receiverCommand, engine, feed, id, name, recorder, store]);
 
   useEffect(() => {
     if (!visuals) return;
     const tap = createVisualTap(visuals.buffer);
-    // The host service limits this to 10 frames a second and sends it only to roles with `live.spectrum`.
+    // The host service limits this to 10 frames a second and sends it only to roles with `live.spectrum` in full mode;
+    // the client scrolls the spectrum rows into its waterfall.
     const timer = setInterval(() => {
       const service = liveHostService();
       if (!service?.enabled) return;
       if (!service.clients().length) return;
       const frame = tap.read();
-      if (frame && frame.spectrum.length > 1) service.publishSpectrum(frame.spectrum, frame.rate, useReceiver.getState().system?.center_freq_hz);
+      if (frame && (frame.spectrum.length > 1 || frame.constellation.length > 1 || frame.eye.length > 1)) {
+        service.publishPlots(frame, store.getState().system?.center_freq_hz, id);
+      }
     }, 50);
     return () => clearInterval(timer);
-  }, [visuals]);
+  }, [visuals, id, store]);
 
-  async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>,
-    spanOptions?: SpanDecodeOptions) {
-    const current = ++revision.current;
-    startReceiver();
-    setAudioError('');
+  function cancelUsbRecovery() {
+    clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
+    usbSession.current = undefined;
+  }
+
+  async function decode(input: EngineInput, mode: VoiceMode, current: number, check = () => {}, spanOptions?: SpanDecodeOptions) {
+    const reader = carriesIq(input) ? createVisualReader() : undefined;
+    setVisuals(reader);
+    const keys = await selectedSessionKeys().catch(() => undefined);
+    if (current !== revision.current) return;
+    check();
+    recorder.begin(Boolean(keys?.length));
+    const options = { input, mode, replayRate: 'realtime' as const, visualBuffer: reader?.buffer, visuals: plotsNow.current, keys,
+      beforeDecode: async (command: ApiCommand) => {
+        check();
+        for (const [name, csv] of listOverrides.current) await applyList(command, name, csv);
+        check();
+      } };
+    const source = liveInput.current;
+    if (spanOptions && input === source && source.kind === 'rtl-sdr' && supportsReceiverLanes(mode)) {
+      const { modulation } = spanOptions;
+      const span: NonNullable<typeof spanSession.current> = { abort: new AbortController() };
+      spanSession.current = span;
+      store.setState({ spanLanes: [] });
+      const map = selectedMap();
+      const lanes = await prepareReceiverLanes({ radio: source, moduleUrl, signal: span.abort.signal, control: engine,
+        keys, modulation, policy: lanePolicy(),
+        onEvent: event => {
+          if (event.type === 'callEnd') recorder.endCall(event.call.callId);
+          if (current !== revision.current) return;
+          if (event.type === 'lanes') store.setState({ spanLanes: event.lanes });
+          if (event.type === 'outOfSpan') store.setState(({ grantedHz }) => ({ outsideSpanHz: event.grant.freqHz,
+            grantedHz: grantedFrequencies(grantedHz, event.grant.freqHz) }));
+          if (event.type === 'assign') store.setState(({ grantedHz }) => ({ grantedHz: grantedFrequencies(grantedHz, event.freqHz) }));
+        },
+        onPcm: (block, call) => {
+          if (current !== revision.current) return;
+          recorder.taggedPcm(call.callId, { slot: call.slot ?? 0, state: 2, protocol_label: call.protocol,
+            tg_id: call.tg, src_id: call.src ?? 0, kind: call.kind === 'private' ? 3 : 2, enc: call.enc ?? undefined }, block.samples);
+          if (span.lanes?.audible('priority').includes(call.callId)) engine.playExternalPcm(block.samples);
+        },
+        onError: (error, lane) => {
+          if (current !== revision.current) return;
+          if (lane) store.setState({ laneError: `${lane}: ${error.message}` });
+          else { span.failure = error.message; void engine.stop(); }
+        },
+      });
+      if (current !== revision.current) { await lanes.stop(); return; }
+      span.lanes = lanes;
+      lanes.setPolicy(lanePolicy());
+      await engine.start({ ...options, externalAudio: true, modulation, channelMapCsv: map ? channelCsv(map) : undefined });
+    } else {
+      await engine.start({ ...options, onPcm: (bytes, format) => { recorder.pcm(bytes, format); feed.onPcm(bytes, format); }, policy: sessionPolicy() });
+    }
+    return current === revision.current;
+  }
+
+  function recoverUsb(session: UsbSession, current: number, error: string) {
     setVisuals(undefined);
-    if (!globalThis.crossOriginIsolated) {
-      useReceiver.setState({ phase: 'Failed', error: 'The decoder needs cross-origin isolation (COOP and COEP headers).' });
+    hostAudio.resetInput(id);
+    if (session.attempts >= usbRetryDelays.length) {
+      usbSession.current = undefined;
+      store.setState({ phase: 'Failed', error: `RTL-SDR recovery failed after ${session.attempts} attempts: ${error}` });
+      setHostReceiverState(id, { recovery: 'failed' });
       return;
     }
+    store.setState({ phase: 'Recovering RTL-SDR', error: '' });
+    setHostReceiverState(id, { recovery: 'retrying', resetDecode: true });
+    retryTimer.current = setTimeout(() => {
+      retryTimer.current = undefined;
+      if (current !== revision.current) return;
+      void retryUsb(session, current);
+    }, usbRetryDelays[session.attempts++]);
+  }
+
+  async function retryUsb(session: UsbSession, current: number) {
+    startReceiver(store, 'Recovering RTL-SDR');
+    let source: RtlSdrInput | undefined;
     try {
+      // The previous USB worker has closed. Reopen the same grant with its latest settings.
+      source = session.source.reopen();
+      session.source = liveInput.current = source;
+      await decode(source, session.mode, current, undefined, session.span);
+      if (current === revision.current && liveInput.current === source) setLive(source);
+    } catch (error) {
+      // Engine exits already release the source and decide whether another retry is warranted.
+      if (current !== revision.current || liveInput.current !== source) return;
+      liveInput.current = undefined;
+      usbSession.current = undefined;
+      await Promise.allSettled([releaseSpan(), source?.close()]);
+      if (current !== revision.current) return;
+      setVisuals(undefined);
+      store.setState({ phase: 'Failed', error: `RTL-SDR recovery failed: ${error}` });
+      setHostReceiverState(id, { recovery: 'failed' });
+    }
+  }
+
+  function selectMode(value: VoiceMode) {
+    decodeMode.current = value;
+    setMode(value);
+    refreshHostReceiverControls(id);
+  }
+
+  function setRemoteSource(source: RemoteSource | undefined) {
+    armed.current = source;
+    refreshHostReceiverControls(id);
+  }
+
+  async function applyList(command: ApiCommand, name: 'import_group_list' | 'import_channel_map', csv: string | null) {
+    const reply = csv === null ? await command(`${name}_clear`) : await command(name, { csv });
+    if (!reply.ok) throw new Error(reply.error.message);
+  }
+
+  async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>,
+    span?: SpanDecodeOptions, stillAllowed?: () => boolean) {
+    const phase = store.getState().phase;
+    if (phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping' || phase === 'Recovering RTL-SDR' || (!stillAllowed && changing.current)) return;
+    const current = ++revision.current;
+    startReceiver(store);
+    selectMode(mode);
+    setHostReceiverState(id, { input: 'none', resetDecode: true, up: false, recovery: null });
+    hostAudio.resetInput(id);
+    setAudioError('');
+    setVisuals(undefined);
+    try {
+      if (!globalThis.crossOriginIsolated) throw new Error('The decoder needs cross-origin isolation (COOP and COEP headers).');
+      const check = () => {
+        if (stillAllowed && !stillAllowed()) throw new Error('Remote control is no longer authorized.');
+      };
       async function prepareAudio() {
         try {
           const audioContext = context.current ??= new AudioContext();
@@ -159,88 +331,161 @@ export function useReplay(plots: boolean) {
         }
       }
       // Start both gesture-gated operations before awaiting either (USB consumes activation).
-      const audioReady = prepareAudio();
+      // A remote start has no host gesture. The host mixer gets PCM directly and doesn't need local playback.
+      const audioReady = stillAllowed ? undefined : prepareAudio();
       const source = connect ? await connect() : undefined;
       if (current !== revision.current) { await source?.close(); return; }
       liveInput.current = source;
       setLive(source);
+      check();
       const input = source ?? await read();
+      if (current !== revision.current) return;
+      setHostReceiverState(id, { input: input.kind });
       if (input.kind === 'bridge' && input.options.mode === 'pcm' && 'requiresIq' in voiceModes[mode]) {
         throw new Error('This decode mode requires an I/Q bridge source.');
       }
       await audioReady;
       if (current !== revision.current) return;
-      const reader = carriesIq(input) ? createVisualReader() : undefined;
-      setVisuals(reader);
-      const keys = await selectedSessionKeys().catch(() => undefined);
-      if (current !== revision.current) return;
-      const options = { input, mode, replayRate: 'realtime' as const, visualBuffer: reader?.buffer, visuals: plotsNow.current, keys };
-      if (spanOptions && source?.kind === 'rtl-sdr' && supportsReceiverLanes(mode)) {
-        const { modulation } = spanOptions;
-        const span: NonNullable<typeof spanSession.current> = { abort: new AbortController() };
-        spanSession.current = span;
-        useReceiver.setState({ spanLanes: [] });
-        const map = selectedMap();
-        const lanes = await prepareReceiverLanes({ radio: source, moduleUrl, signal: span.abort.signal, control: engine,
-          keys, modulation, policy: lanePolicy(),
-          onEvent: event => {
-            if (event.type === 'callEnd') recorder.endCall(event.call.callId);
-            if (current !== revision.current) return;
-            if (event.type === 'lanes') useReceiver.setState({ spanLanes: event.lanes });
-            if (event.type === 'outOfSpan') useReceiver.setState(({ grantedHz }) => ({ outsideSpanHz: event.grant.freqHz,
-              grantedHz: grantedFrequencies(grantedHz, event.grant.freqHz) }));
-            if (event.type === 'assign') useReceiver.setState(({ grantedHz }) => ({ grantedHz: grantedFrequencies(grantedHz, event.freqHz) }));
-          },
-          onPcm: (block, call) => {
-            if (current !== revision.current) return;
-            recorder.taggedPcm(call.callId, { slot: call.slot ?? 0, state: 2, protocol_label: call.protocol,
-              tg_id: call.tg, src_id: call.src ?? 0, kind: call.kind === 'private' ? 3 : 2, enc: call.enc ?? undefined }, block.samples);
-            if (span.lanes?.audible('priority').includes(call.callId)) engine.playExternalPcm(block.samples);
-          },
-          onError: (error, lane) => {
-            if (current !== revision.current) return;
-            if (lane) useReceiver.setState({ laneError: `${lane}: ${error.message}` });
-            else { span.failure = error.message; void engine.stop(); }
-          },
-        });
-        if (current !== revision.current) { await lanes.stop(); return; }
-        span.lanes = lanes;
-        lanes.setPolicy(lanePolicy());
-        await engine.start({ ...options, externalAudio: true, modulation, channelMapCsv: map ? channelCsv(map) : undefined });
-      } else {
-        await engine.start({ ...options,
-          onPcm: (bytes, format) => { recorder.pcm(bytes, format); hostAudio.onPcm(bytes, format); }, policy: sessionPolicy() });
+      // An initial remote start must complete its permission checks before it can be recovered locally.
+      if (!stillAllowed && source?.kind === 'rtl-sdr' && source.device.serialNumber) usbSession.current = { source, mode, attempts: 0, span };
+      const started = await decode(input, mode, current, check, span);
+      if (stillAllowed && started && liveInput.current === source && source?.kind === 'rtl-sdr' && source.device.serialNumber) {
+        usbSession.current = { source, mode, attempts: 0 };
       }
+      return started;
     } catch (error) {
-      if (current === revision.current && useReceiver.getState().phase === 'Starting') {
+      if (current === revision.current && store.getState().phase === 'Starting') {
         const source = liveInput.current;
         liveInput.current = undefined;
+        usbSession.current = undefined;
         setLive(undefined);
         await Promise.allSettled([releaseSpan(), source?.close()]);
         if (current !== revision.current) return;
-        useReceiver.setState({ phase: 'Failed', error: error instanceof Error ? error.message : String(error) });
+        store.setState({ phase: 'Failed', error: error instanceof Error ? error.message : String(error) });
+        refreshHostReceiverControls(id);
       }
     }
   }
 
   async function stop() {
     const current = ++revision.current;
-    useReceiver.setState({ phase: 'Stopping' });
+    cancelUsbRecovery();
+    store.setState({ phase: 'Stopping', error: '' });
+    setHostReceiverState(id, { up: false, recovery: null });
     await Promise.all([engine.stop(), releaseSpan()]);
     await closing.current;
-    if (current !== revision.current || useReceiver.getState().phase === 'Failed') return;
+    if (current !== revision.current || store.getState().phase === 'Failed') return;
     const source = liveInput.current;
     liveInput.current = undefined;
     setLive(undefined);
     try {
-      await source?.close();
-      if (current === revision.current) useReceiver.setState({ phase: 'Stopped' });
+      if (source) {
+        closing.current = source.close();
+        await closing.current;
+      }
+      if (current === revision.current) store.setState({ phase: 'Stopped' });
     } catch (error) {
-      if (current === revision.current) useReceiver.setState({ phase: 'Failed', error: String(error) });
+      if (current === revision.current) store.setState({ phase: 'Failed', error: String(error) });
     }
+    refreshHostReceiverControls(id);
   }
 
-  return { start, stop, audio: engine.audio, audioError, visuals, live, command,
+  function controls() {
+    const phase = store.getState().phase;
+    const source = liveInput.current;
+    const config = armed.current;
+    return {
+      gainPpm: phase === 'Decoding' && (source?.kind === 'rtl-sdr' || (source?.kind === 'bridge' && source.options.mode === 'rtl-tcp')),
+      session: { armed: !!config, busy: changing.current || phase === 'Starting' || phase === 'Stopping',
+        iq: config?.kind === 'iq' || config?.kind === 'rtl-sdr', mode: decodeMode.current },
+    };
+  }
+
+  async function control(command: string, params: Record<string, unknown> | undefined, stillAllowed: () => boolean) {
+    const phase = store.getState().phase;
+    const running = phase === 'Decoding';
+    const recovering = phase === 'Recovering RTL-SDR';
+    if (!stillAllowed()) throw new Error('Remote control is no longer authorized.');
+    if (changing.current || phase === 'Starting' || phase === 'Stopping') throw new Error('The receiver is busy.');
+    if (command === 'session.start' || command === 'session.set_mode' || command === 'quit') {
+      const config = armed.current;
+      const preset = command === 'session.set_mode' ? params?.mode as VoiceMode : decodeMode.current;
+      if (command === 'quit' ? !running && !recovering : !config || !Object.hasOwn(voiceModes, preset)
+        || ('requiresIq' in voiceModes[preset] && config.kind === 'wav') || (command === 'session.start' && (running || recovering))) {
+        throw new Error('This session change is unavailable.');
+      }
+      const canStart = () => stillAllowed() && armed.current === config;
+      changing.current = true;
+      refreshHostReceiverControls(id);
+      try {
+        if (running && command === 'session.set_mode' && preset === decodeMode.current) return { status: 'unchanged' };
+        const stoppedRevision = revision.current + 1;
+        if (running || recovering) await stop();
+        if (command === 'quit') return { status: 'stopped' };
+        if (!config || !canStart() || ((running || recovering) && (revision.current !== stoppedRevision || store.getState().phase !== 'Stopped'))) {
+          throw new Error('The decoder restart was cancelled.');
+        }
+        if (command === 'session.set_mode' && !running) {
+          selectMode(preset);
+          return { status: 'configured' };
+        }
+        if (!await start(config.read, preset, config.connect, undefined, canStart)) throw new Error('Decoder did not start.');
+        return { status: 'started' };
+      } finally {
+        changing.current = false;
+        refreshHostReceiverControls(id);
+      }
+    }
+
+    if (command === 'import_group_list' || command === 'import_group_list_clear' || command === 'import_channel_map' || command === 'import_channel_map_clear') {
+      const group = command.startsWith('import_group_list');
+      const name = group ? 'import_group_list' : 'import_channel_map';
+      const csv = command.endsWith('_clear') ? null : inlineListCsv(group ? 'groups' : 'channels', params!.csv as string);
+      changing.current = true;
+      refreshHostReceiverControls(id);
+      try {
+        const current = revision.current;
+        if (running) await applyList(engine.command, name, csv);
+        if (!stillAllowed() || revision.current !== current) throw new Error('The list update was interrupted.');
+        listOverrides.current.set(name, csv);
+        return { status: running ? 'queued' : 'configured' };
+      } finally {
+        changing.current = false;
+        refreshHostReceiverControls(id);
+      }
+    }
+
+    if (!running) throw new Error('The decoder is not running.');
+    let engineParams = params;
+    const { value, talkgroup } = params ?? {};
+    if (command === 'skip_slot' || command === 'lockout_slot') {
+      const activeCall = store.getState().calls.find((call) => call.slot === value && call.state === 2 && call.kind === 2 && call.tg_id > 0);
+      if (!activeCall || (talkgroup !== undefined && activeCall.tg_id !== talkgroup)) throw new Error('That talkgroup is no longer active in the slot.');
+      engineParams = { value };
+    }
+    if (command === 'rtl_set_gain' || command === 'rtl_set_ppm' || command === 'rtl_set_auto_ppm') {
+      const source = liveInput.current;
+      if (source?.kind === 'rtl-sdr') {
+        if (command === 'rtl_set_gain') await source.setGain(value === 0 ? null : value as number);
+        else if (command === 'rtl_set_ppm') await source.setPpm(value as number);
+        else await source.setAutoPpm(value === 1);
+        return { status: 'applied' };
+      }
+      if (source?.kind !== 'bridge' || source.options.mode !== 'rtl-tcp') throw new Error('This source has no RTL tuner.');
+      if (command === 'rtl_set_gain') {
+        source.setGain(value === 0 ? null : value as number);
+        return { status: 'sent' };
+      }
+      if (command === 'rtl_set_ppm') await source.setPpm(value as number);
+      else await source.setAutoPpm(value === 1);
+      return { status: 'queued' };
+    }
+    const reply = await receiverCommand(command, engineParams);
+    if (!reply.ok) throw new Error(reply.error.message);
+    return reply;
+  }
+
+  return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource }, audio: engine.audio, audioError, visuals, live, command: receiverCommand,
     recording, recordingsRevision, captureError, setRecording(value: boolean) {
       setCaptureError('');
       recorder.setEnabled(value);

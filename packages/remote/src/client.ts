@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Link } from './channel';
-import { randomToken } from './encoding';
+import { fromBase64Url, randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
+import { defaultReceiverId } from './permissions';
 import {
-  decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type RoleSummary, type Topic,
+  decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type ReceiverTarget, type RoleSummary, type Topic,
 } from './protocol';
+import { recordingAccess, recordingChunk, recordingChunkBytes, recordingOpened } from './recordings';
 
 export class RemoteError extends Error {
   constructor(readonly code: ErrorCode, message: string) {
@@ -16,6 +18,8 @@ export class RemoteError extends Error {
 type Live = Extract<HostMessage, { type: 'live' }>;
 type Spectrum = Extract<HostMessage, { type: 'spectrum' }>;
 type Audible = Extract<HostMessage, { type: 'audible' }>;
+export type Health = Omit<Extract<HostMessage, { type: 'health' }>, 'v' | 'type'>;
+export type Receivers = Omit<Extract<HostMessage, { type: 'receivers' }>, 'v' | 'type'>;
 
 export interface ClientOptions {
   link: Link;
@@ -45,13 +49,21 @@ export class ClientConnection {
   readonly #spectrum: ((frame: Spectrum) => void)[] = [];
   readonly #closed: ((reason: string) => void)[] = [];
   readonly #audible: ((frame: Audible) => void)[] = [];
+  #lastAudible?: Audible;
   readonly #rtc: ((sdp: string) => void)[] = [];
+  readonly #health: ((health: Health) => void)[] = [];
+  readonly #roles: ((role: RoleSummary) => void)[] = [];
+  readonly #receivers: ((receivers: Receivers) => void)[] = [];
+  readonly #recordingAccess = new Set<(allowed: boolean) => void>();
   readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
   readonly #pendingRtc: string[] = [];
-  #handshake?: { resolve(message: HostMessage): void; reject(error: Error): void };
+  #handshake?: { type: HostMessage['type']; resolve(message: HostMessage): void; reject(error: Error): void };
   #open = true;
   #next = 0;
   #role?: RoleSummary;
+  #receiverContext?: Receivers;
+  #receivingRecording = false;
+  #recordingRevision = 0;
 
   constructor(options: ClientOptions) {
     this.#options = options;
@@ -61,17 +73,92 @@ export class ClientConnection {
   }
 
   get role(): RoleSummary | undefined { return this.#role; }
+  onRole(listener: (role: RoleSummary) => void) { this.#roles.push(listener); }
   onLive(listener: (frame: Live) => void) { this.#live.push(listener); }
   onSpectrum(listener: (frame: Spectrum) => void) { this.#spectrum.push(listener); }
   onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
   /** Calls audible now, with the delay the audio carries (see `HostAudio.publishAudible`). */
-  onAudible(listener: (frame: Audible) => void) { this.#audible.push(listener); }
+  onAudible(listener: (frame: Audible) => void) {
+    this.#audible.push(listener);
+    if (this.#lastAudible) listener(this.#lastAudible);
+  }
+  /** The state of the receiver that serves this client: up or down, last decode, input kind. */
+  onHealth(listener: (health: Health) => void) { this.#health.push(listener); }
+  /** The receivers this client may choose, with the current one and its selection context. */
+  onReceivers(listener: (receivers: Receivers) => void) { this.#receivers.push(listener); }
+
+  onRecordingAccess(listener: (allowed: boolean) => void) {
+    this.#recordingAccess.add(listener);
+    return () => { this.#recordingAccess.delete(listener); };
+  }
+
+  /** Subscribes to recording access changes without sending new messages to older clients. */
+  async watchRecordings(): Promise<boolean> {
+    const result = recordingAccess.safeParse(await this.request('history.recording', { action: 'watch' }));
+    if (!result.success) throw new RemoteError('bad_message', 'Invalid recording access response');
+    return result.data.allowed;
+  }
+
+  /** Fetches one WAV, asking for the next chunk only after the previous one has arrived and been validated. */
+  async fetchRecording(recording: string, signal?: AbortSignal): Promise<Blob> {
+    signal?.throwIfAborted();
+    if (this.#receivingRecording) throw new RemoteError('busy', 'A recording transfer is in progress');
+    const transfer = randomToken();
+    const revision = this.#recordingRevision;
+    const check = () => {
+      signal?.throwIfAborted();
+      if (revision !== this.#recordingRevision) throw new RemoteError('denied', 'Recording access changed');
+    };
+    const cancel = () => { void this.request('history.recording', { action: 'cancel', transfer }).catch(() => undefined); };
+    this.#receivingRecording = true;
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const opened = recordingOpened.safeParse(await this.request('history.recording', { action: 'open', recording, transfer }));
+      check();
+      if (!opened.success) throw new RemoteError('bad_message', 'Invalid recording size');
+      const { bytes } = opened.data;
+      const chunks: Uint8Array<ArrayBuffer>[] = [];
+      for (let offset = 0; offset < bytes; offset += recordingChunkBytes) {
+        const result = recordingChunk.safeParse(await this.request('history.recording', { action: 'read', transfer, offset }));
+        check();
+        if (!result.success || result.data.offset !== offset || result.data.data.length % 4 === 1) {
+          throw new RemoteError('bad_message', 'Invalid recording chunk');
+        }
+        const data = fromBase64Url(result.data.data);
+        if (data.length !== Math.min(recordingChunkBytes, bytes - offset)) throw new RemoteError('bad_message', 'Invalid recording chunk size');
+        chunks.push(data);
+      }
+      return new Blob(chunks, { type: 'audio/wav' });
+    } catch (error) {
+      if (!signal?.aborted) cancel();
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      this.#receivingRecording = false;
+    }
+  }
+
+  /** Asks to be served by another receiver. Rejects with `denied` when the role does not allow it. */
+  async chooseReceiver(receiver: string, timeoutMs = 15_000): Promise<void> {
+    const reply = await this.#call({ ...envelope('receiver'), id: this.#id(), receiver }, timeoutMs);
+    if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
+    if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
+  }
+
+  /** Tells the host how the audio sounds here, for its dashboard. */
+  sendReport(report: { concealedPct: number; delayMs: number }) {
+    if (!this.#open || !this.#role) return;
+    this.#options.link.reliable.send(encodeMessage({ ...envelope('report'),
+      concealedPct: Math.min(100, Math.max(0, Number.isFinite(report.concealedPct) ? report.concealedPct : 0)),
+      delayMs: Math.min(130_000, Math.max(0, Math.round(Number.isFinite(report.delayMs) ? report.delayMs : 0))) }));
+  }
+
   /** Called whenever the host reports the control lock (only roles with control permissions get it). */
   onLock(listener: (state: LockStateMessage) => void) { this.#lockListeners.push(listener); }
 
   /** Asks the host for the control lock, gives it up, or (members.manage) takes it over. */
-  async lock(action: 'request' | 'release' | 'takeover', timeoutMs = 15_000): Promise<string | undefined> {
-    const reply = await this.#call({ ...envelope('lock'), id: this.#id(), action }, timeoutMs);
+  async lock(action: 'request' | 'release' | 'takeover', timeoutMs = 15_000, target = this.#target()): Promise<string | undefined> {
+    const reply = await this.#call({ ...envelope('lock'), id: this.#id(), action, ...(target && { target }) }, timeoutMs);
     if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
     if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
     return (reply.result as { status?: string } | undefined)?.status;
@@ -102,6 +189,7 @@ export class ClientConnection {
     const expect = <T extends HostMessage['type']>(type: T) => new Promise<Extract<HostMessage, { type: T }>>((resolve, reject) => {
       const timer = setTimeout(() => reject(new RemoteError('timeout', 'handshake timed out')), timeoutMs);
       this.#handshake = {
+        type,
         resolve: (message) => {
           clearTimeout(timer);
           if (message.type === type) resolve(message as Extract<HostMessage, { type: T }>);
@@ -131,8 +219,6 @@ export class ClientConnection {
       const ready = expect('ready');
       link.reliable.send(encodeMessage({ ...envelope('auth'), signature }));
       const { role } = await ready;
-      this.#handshake = undefined;
-      this.#role = role;
       return { role, safetyNumber: await safetyNumber(pinnedHostKey, identity.publicKey) };
     } catch (error) {
       this.#handshake = undefined;
@@ -142,12 +228,18 @@ export class ClientConnection {
   }
 
   /** Sends a control request and resolves with the host's result, or rejects with its refusal. */
-  request(command: string, params?: Record<string, unknown>, timeoutMs = 15_000): Promise<unknown> {
-    return this.#call({ ...envelope('request'), id: this.#id(), command, ...(params ? { params } : {}) }, timeoutMs).then((reply) => {
+  request(command: string, params?: Record<string, unknown>, timeoutMs = 15_000, target = this.#target()): Promise<unknown> {
+    return this.#call({ ...envelope('request'), id: this.#id(), command, ...(params ? { params } : {}), ...(target && { target }) }, timeoutMs).then((reply) => {
       if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
       if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
       return reply.result;
     });
+  }
+
+  #target(): ReceiverTarget | undefined {
+    const context = this.#receiverContext;
+    if (context?.selection !== undefined) return { receiver: context.current, selection: context.selection };
+    return undefined;
   }
 
   async history(kind: 'events' | 'recordings', page: { before?: number; limit?: number } = {}, timeoutMs = 15_000) {
@@ -155,7 +247,7 @@ export class ClientConnection {
     const reply = await this.#call({
       ...envelope('history'), id: this.#id(), kind, limit, ...(page.before === undefined ? {} : { before: page.before }),
     }, timeoutMs);
-    if (reply.type !== 'history_page') throw new RemoteError('bad_message', 'unexpected reply');
+    if (reply.type !== 'history_page' || reply.kind !== kind) throw new RemoteError('bad_message', 'unexpected reply');
     return { items: reply.items, next: reply.next };
   }
 
@@ -180,15 +272,40 @@ export class ClientConnection {
     if (!decoded.ok) return channel === 'reliable' ? this.#end(`protocol error: ${decoded.error.message}`) : undefined;
     const message = decoded.message;
     if (channel === 'spectrum') {
-      if (message.type === 'spectrum' && this.#role) this.#spectrum.forEach((listener) => listener(message));
+      if (message.type === 'spectrum' && this.#open && this.#role && this.#matchesSelection(message)) this.#spectrum.forEach((listener) => listener(message));
       return;
     }
-    if (this.#handshake) return this.#handshake.resolve(message);
+    if (this.#handshake) {
+      // Reliable frames may already be queued behind ready. Let them reach the listeners even if connect() has
+      // not resumed yet, so the first snapshot and receiver context aren't discarded.
+      const handshake = this.#handshake;
+      if (message.type === 'ready' && handshake.type === 'ready') {
+        this.#role = message.role;
+        this.#handshake = undefined;
+      }
+      return handshake.resolve(message);
+    }
     if (!this.#role) return;
     switch (message.type) {
+      case 'ready': this.#role = message.role; this.#roles.forEach((listener) => listener(message.role)); return;
       case 'live': this.#live.forEach((listener) => listener(message)); return;
-      case 'audible': this.#audible.forEach((listener) => listener(message)); return;
+      case 'audible': this.#lastAudible = message; this.#audible.forEach((listener) => listener(message)); return;
+      case 'health': {
+        const { v: _v, type: _type, ...health } = message;
+        this.#health.forEach((listener) => listener(health));
+        return;
+      }
+      case 'receivers': {
+        const { v: _v, type: _type, ...receivers } = message;
+        this.#receiverContext = receivers;
+        this.#receivers.forEach((listener) => listener(receivers));
+        return;
+      }
       case 'names': this.#names.forEach((listener) => listener(message.talkgroups)); return;
+      case 'recording_access':
+        this.#recordingRevision++;
+        this.#recordingAccess.forEach((listener) => listener(message.allowed));
+        return;
       case 'lock_state': this.#lockListeners.forEach((listener) => listener(message.state)); return;
       case 'rtc':
         // The host offers right after `ready`, possibly before the app has attached its audio handler.
@@ -201,6 +318,13 @@ export class ClientConnection {
         return;
       default: return;
     }
+  }
+
+  #matchesSelection(frame: Spectrum): boolean {
+    const context = this.#receiverContext;
+    // Untagged (or previously main-tagged) frames are only safe until a host announces receiver choices.
+    if (!context) return frame.selection === undefined && (frame.receiver === undefined || frame.receiver === defaultReceiverId);
+    return context.selection !== undefined && frame.selection === context.selection && frame.receiver === context.current;
   }
 
   #settle(id: string, message: HostMessage) {

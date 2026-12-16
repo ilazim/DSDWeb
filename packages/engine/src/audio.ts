@@ -20,6 +20,8 @@ export interface EngineAudio {
   volume: number;
   muted: boolean;
   readonly stats: EngineAudioStats;
+  /** How full the playback ring is, 0 to 1 (0 with no session). Reading it costs two atomic loads. */
+  readonly ringFill: number;
 }
 
 const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
@@ -83,6 +85,12 @@ export function createAudio(isActive: () => boolean) {
     },
     get muted() { return muted; },
     set muted(value) { muted = value; updateGain(); },
+    get ringFill() {
+      const header = ring?.header;
+      if (!header || !ring) return 0;
+      const queued = (Atomics.load(header, pcmHeader.write) - Atomics.load(header, pcmHeader.read)) | 0;
+      return Math.min(1, Math.max(0, queued / ring.frames.length));
+    },
     get stats() {
       const header = ring?.header;
       if (!header) return { ...emptyStats };

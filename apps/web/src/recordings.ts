@@ -1,24 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { CallSlot } from '@dsdweb/shared';
+import { maxRecordingBytes } from '@dsdweb/remote';
 
-const cap = 64 * 1024 * 1024;
+const cap = maxRecordingBytes;
 const maxPendingBytes = cap - 44;
 type Recording = { name: string; size: number; modified: number };
 const directory = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('dsdweb-call-recordings', { create: true });
 type FileDirectory = FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> };
 
-async function entries(dir: FileSystemDirectoryHandle): Promise<Recording[]> {
-  const files: Recording[] = [];
+async function* wavHandles(dir: FileSystemDirectoryHandle) {
   for await (const handle of (dir as FileDirectory).values()) {
-    if (handle.kind !== 'file' || !handle.name.endsWith('.wav')) continue;
-    const file = await (handle as FileSystemFileHandle).getFile();
-    files.push({ name: file.name, size: file.size, modified: file.lastModified });
+    if (handle.kind === 'file' && handle.name.endsWith('.wav')) yield handle as FileSystemFileHandle;
+  }
+}
+
+async function entries(dir: FileSystemDirectoryHandle, include: (name: string) => boolean = () => true): Promise<Recording[]> {
+  const files: Recording[] = [];
+  for await (const handle of wavHandles(dir)) {
+    if (!include(handle.name)) continue;
+    try {
+      const file = await handle.getFile();
+      files.push({ name: file.name, size: file.size, modified: file.lastModified });
+    } catch (error) { if (!(error instanceof DOMException && error.name === 'NotFoundError')) throw error; }
   }
   return files.sort((a, b) => b.modified - a.modified || b.name.localeCompare(a.name));
 }
 
-export const listRecordings = async () => entries(await directory());
+export const listRecordings = async (include?: (name: string) => boolean) => entries(await directory(), include);
 export const getRecording = async (name: string) => (await (await directory()).getFileHandle(name)).getFile();
+export async function findRecording(match: (name: string) => boolean) {
+  for await (const handle of wavHandles(await directory())) if (match(handle.name)) return handle.getFile();
+}
 export const deleteRecording = (name: string) => navigator.locks.request('dsdweb-call-recordings', async () => (await directory()).removeEntry(name));
 
 export function wavHeader(rate: number, bytes: number) {
@@ -33,13 +45,20 @@ export function wavHeader(rate: number, bytes: number) {
   return header;
 }
 
-type Capture = { call: CallSlot; start: string; rate?: number; bytes: number; chunks: Uint8Array<ArrayBuffer>[] };
+type Capture = {
+  call: CallSlot; start: string; rate?: number; bytes: number; chunks: Uint8Array<ArrayBuffer>[];
+  protectedAudio: boolean; ambiguous: boolean;
+};
 
-async function save(capture: Capture) {
+async function save(capture: Capture, receiver: string) {
   const { call, rate, bytes, chunks, start } = capture;
   if (!rate || !bytes) return;
   const protocol = call.protocol_label.replace(/[^\w-]/g, '') || 'Voice';
-  const name = `${start}_${protocol}_slot${call.slot + 1}_${call.kind === 3 ? 'ID' : 'TG'}${call.tg_id}_src${call.src_id}_${crypto.randomUUID().slice(0, 8)}.wav`;
+  const id = crypto.randomUUID();
+  // Keep provenance with the WAV through eviction, deletion and reload. The suffix is for host captures only.
+  const share = capture.ambiguous ? '' : `__host_${receiver}_${capture.protectedAudio ? 1 : 0}_${call.kind === 2 ? 1 : 0}`;
+  const target = call.kind === 3 ? 'ID' : 'TG';
+  const name = `${start}_${protocol}_slot${call.slot + 1}_${target}${call.tg_id}_src${call.src_id}_${id}${share}.wav`;
   await writeWav(name, rate, bytes, chunks);
 }
 
@@ -65,40 +84,47 @@ export async function writeWav(name: string, rate: number, bytes: number, chunks
   });
 }
 
-export function createCallRecorder(changed: () => void, failed: (error: unknown) => void) {
+export function createCallRecorder(changed: () => void, failed: (error: unknown) => void, receiver: string) {
   const captures = new Map<number | string, Capture>();
   let queue = Promise.resolve();
   let queuedBytes = 0;
   let activeBytes = 0;
   let reportedFull = false;
   let enabled = false;
+  let keysLoaded = false;
+  let activeSlots = 0;
   function finish(id: number | string) {
     const capture = captures.get(id);
     captures.delete(id);
     if (!capture?.bytes) return;
     activeBytes -= capture.bytes;
     queuedBytes += capture.bytes;
-    queue = queue.then(() => save(capture)).then(changed, failed).finally(() => { queuedBytes -= capture.bytes; });
+    queue = queue.then(() => save(capture, receiver)).then(changed, failed).finally(() => { queuedBytes -= capture.bytes; });
   }
 
   function calls(slots: CallSlot[]) {
     if (!enabled) return;
-    const active = slots.filter((call) => call.state === 2 && !call.enc && (call.tg_id || call.src_id || call.tg_text || call.src_text));
+    const active = slots.filter((call) => call.state === 2);
+    activeSlots = active.length;
     for (const [slot, capture] of captures) {
       if (typeof slot !== 'number') continue;
-      const next = active.find((call) => call.slot === slot);
-      if (!next || next.tg_id !== capture.call.tg_id || next.protocol_label !== capture.call.protocol_label
-        || (next.src_id && capture.call.src_id && next.src_id !== capture.call.src_id)
-        || (!next.tg_id && next.tg_text !== capture.call.tg_text)) finish(slot);
+      const next = slots.find((call) => call.slot === slot);
+      const same = next && next.tg_id === capture.call.tg_id && next.kind === capture.call.kind && next.protocol_label === capture.call.protocol_label
+        && (!next.src_id || !capture.call.src_id || next.src_id === capture.call.src_id)
+        && (next.tg_id || next.tg_text === capture.call.tg_text);
+      if (next && (next.state === 2 || same)) capture.protectedAudio ||= next.enc !== false;
+      if (!same || next.state !== 2 || (next.enc && !keysLoaded)) finish(slot);
     }
     for (const call of active) {
+      if ((call.enc && !keysLoaded) || !(call.tg_id || call.src_id || call.tg_text || call.src_text)) continue;
       const capture = captures.get(call.slot);
       if (capture) capture.call = { ...call, src_id: call.src_id || capture.call.src_id };
-      else captures.set(call.slot, { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [] });
+      else captures.set(call.slot, { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [],
+        protectedAudio: keysLoaded || call.enc !== false, ambiguous: false });
     }
   }
 
-  function append(capture: Capture, bytes: Uint8Array, sampleRate: number, channels: number, slot: number) {
+  function append(capture: Capture, bytes: Uint8Array, sampleRate: number, channels: number, slot: number, ambiguous = false) {
     const frameBytes = channels * 2;
     const frames = Math.floor(bytes.length / frameBytes);
     const length = Math.min(frames, Math.floor((maxPendingBytes - queuedBytes - activeBytes) / 2)) * 2;
@@ -113,6 +139,7 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
       mono[i] = bytes[offset]; mono[i + 1] = bytes[offset + 1];
     }
     if (!capture.bytes && !mono.some(Boolean)) return;
+    capture.ambiguous ||= ambiguous;
     capture.rate = sampleRate;
     capture.bytes += length;
     activeBytes += length;
@@ -125,10 +152,12 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
       reportedFull = false;
       if (!value) for (const slot of captures.keys()) finish(slot);
     },
+    begin(hasKeys: boolean) { keysLoaded = hasKeys; },
     calls,
     taggedPcm(id: string, call: CallSlot, samples: Int16Array) {
       if (!enabled || call.enc !== false) { finish(id); return; }
-      const capture = captures.get(id) ?? { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [] };
+      const capture = captures.get(id) ?? { call, start: new Date().toISOString().replace(/:/g, '-'), bytes: 0, chunks: [],
+        protectedAudio: false, ambiguous: false };
       captures.set(id, capture);
       capture.call = call;
       append(capture, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), 8_000, 1, 0);
@@ -137,11 +166,14 @@ export function createCallRecorder(changed: () => void, failed: (error: unknown)
     pcm(bytes: Uint8Array, { sampleRate, channels }: { sampleRate: number; channels: number }) {
       for (const [slot, capture] of captures) {
         // The decoder outputs mono for FDMA and interleaved slots for TDMA. A sole FDMA call uses the left channel in Auto.
-        if (typeof slot === 'number' && slot < channels) append(capture, bytes, sampleRate, channels, slot);
+        // Decoder output can duplicate a slot. With multiple active slots, attribution is not safe for sharing.
+        if (typeof slot === 'number' && slot < channels) append(capture, bytes, sampleRate, channels, slot, activeSlots > 1);
       }
     },
     end() {
       for (const slot of captures.keys()) finish(slot);
+      activeSlots = 0;
+      keysLoaded = false;
       reportedFull = false;
     },
   };
