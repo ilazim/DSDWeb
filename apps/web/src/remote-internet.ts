@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { RealtimeClientLike } from '@dsdweb/remote';
+import { invitePrefix, maxInviteText, type RealtimeClientLike } from '@dsdweb/remote';
 import { createInviteAccess, createRemoteDirectory, createSyncClient, type AccountSession } from '@dsdweb/sync';
 import { useEffect, useState } from 'react';
 import { defaultAdapter, syncClient } from './account-sync';
@@ -18,20 +18,22 @@ const tokenPattern = /^[A-Za-z0-9_-]{22,64}$/;
 // 65-byte uncompressed NIST P-256 point, encoded by openIdentity as unpadded base64url.
 const hostKeyPattern = /^B[A-P][A-Za-z0-9_-]{84}[AEIMQUYcgkosw048]$/;
 
-export interface InternetInvite { token: string; hostKey?: string }
+export type InternetInvite = { token: string; hostKey?: string; lan?: never } | { lan: string; token?: never; hostKey?: never };
 
 /** New invites carry the host identity with the token. Old links and bare tokens still redeem. */
 export function parseJoinLink(text: string): InternetInvite | undefined {
   const trimmed = text.trim();
   const match = /[#&]join=([^&\s]+)/.exec(trimmed);
-  const [token, hostKey, extra] = (match?.[1] ?? trimmed).split('.');
+  const key = match?.[1] ?? trimmed;
+  if (key.startsWith(invitePrefix) && key.length <= maxInviteText && /^[A-Za-z0-9_-]+$/.test(key.slice(invitePrefix.length))) return { lan: key };
+  const [token, hostKey, extra] = key.split('.');
   if (!token || !tokenPattern.test(token) || extra !== undefined) return undefined;
   if (hostKey !== undefined && !hostKeyPattern.test(hostKey)) return undefined;
   return { token, ...(hostKey ? { hostKey } : {}) };
 }
 
-export function inviteLink(token: string, hostKey: string, base = `${location.origin}${location.pathname}`): string {
-  return `${base}#join=${token}.${hostKey}`;
+export function inviteLink(token: string, hostKey?: string, base = `${location.origin}${location.pathname}${location.search}`): string {
+  return `${base}#join=${token}${hostKey ? `.${hostKey}` : ''}`;
 }
 
 let pending: InternetInvite | undefined;
@@ -50,7 +52,7 @@ function takeFromLocation() {
     } else pending = parseJoinLink(sessionStorage.getItem(joinKey) ?? '');
   } catch { /* Storage may be disabled. */ }
 }
-if (typeof location !== 'undefined' && internetAvailable) takeFromLocation();
+if (typeof location !== 'undefined') takeFromLocation();
 
 export const pendingJoin = () => pending;
 const joinListeners = new Set<(invite: InternetInvite) => void>();
@@ -59,7 +61,7 @@ export function onJoinLink(listener: (invite: InternetInvite) => void): () => vo
   joinListeners.add(listener);
   return () => { joinListeners.delete(listener); };
 }
-if (typeof window !== 'undefined' && internetAvailable) {
+if (typeof window !== 'undefined') {
   window.addEventListener('hashchange', () => {
     if (!location.hash.includes('join=')) return;
     takeFromLocation();
@@ -72,7 +74,7 @@ export function clearPendingJoin() {
 }
 export function setPendingJoin(invite: InternetInvite) {
   pending = invite;
-  try { sessionStorage.setItem(joinKey, invite.hostKey ? `${invite.token}.${invite.hostKey}` : invite.token); } catch { /* Storage may be disabled. */ }
+  try { sessionStorage.setItem(joinKey, invite.lan ?? (invite.hostKey ? `${invite.token}.${invite.hostKey}` : invite.token)); } catch { /* Storage may be disabled. */ }
 }
 
 const connectedHostKeys = new Map<string, string>();

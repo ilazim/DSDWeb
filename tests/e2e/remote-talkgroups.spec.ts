@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
-import { expectConnected, openApp, openShare, pair, replay } from './remote-helpers';
+import { expectConnected, openApp, pair, replay } from './remote-helpers';
 
 const picker = (page: Page) => page.getByRole('region', { name: 'Talkgroups' });
 const level = (page: Page) => page.evaluate(() => (window as unknown as { dsdwebRemote: { level(): number } }).dsdwebRemote.level());
@@ -74,13 +74,7 @@ test('two clients receive different replay talkgroups, edit in place, and restor
     await expect(a.page.getByRole('table', { name: 'Calls', exact: true })).toHaveCount(0);
 
     await b.page.reload();
-    await b.page.getByRole('button', { name: 'Reconnect' }).click();
-    await openShare(host.page);
-    await host.page.getByLabel('Offer code').fill(await b.page.getByLabel('Offer code').inputValue());
-    await host.page.getByRole('button', { name: 'Review offer' }).click();
-    await host.page.getByRole('button', { name: 'Approve' }).click();
-    await b.page.getByLabel('Answer code').fill(await host.page.getByLabel('Answer code').inputValue());
-    await b.page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await b.page.getByRole('button', { name: 'Reconnect to Roof receiver' }).click();
     await expectConnected(b.page, host.page);
     await expect(picker(b.page).getByLabel('Receive talkgroups')).toHaveValue('only');
     await expect(picker(b.page).getByRole('button', { name: 'Remove TG 100' })).toBeVisible();

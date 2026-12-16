@@ -31,6 +31,16 @@ describe('invite', () => {
     await expect(decodeInvite(edit(text, (v) => { v.h = other.publicKey; }))).rejects.toThrow(/altered/);
   });
 
+  test('binds the HTTPS LAN bridge to the invite signature', async () => {
+    const host = await generateIdentity();
+    const endpoint = 'https://receiver.example:8766';
+    const { text } = await createInvite(host, { role: 'listener', label: 'LAN receiver', endpoint });
+    expect(await decodeInvite(text)).toMatchObject({ endpoint });
+    await expect(decodeInvite(edit(text, (v) => { v.a = 'https://other.example'; }))).rejects.toThrow(/altered/);
+    await expect(decodeInvite(edit(text, (v) => { delete v.a; }))).rejects.toThrow(/altered/);
+    await expect(createInvite(host, { role: 'listener', label: 'LAN receiver', endpoint: 'http://receiver.example' })).rejects.toThrow(/HTTPS/);
+  });
+
   test('rejects unknown fields, wrong prefix, garbage and expired invites', async () => {
     const host = await generateIdentity();
     const { text } = await createInvite(host, { role: 'listener', label: 'A', now: 1000, ttlMs: 500 });

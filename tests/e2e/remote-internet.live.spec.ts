@@ -43,7 +43,8 @@ test.describe('internet mode against the live project', () => {
       // A registers the receiver and makes an invite link.
       await host.getByRole('tab', { name: 'Share' }).click();
       await host.getByLabel('Share this receiver').check();
-      await host.getByRole('group', { name: 'Sharing mode' }).getByRole('button', { name: 'Internet' }).click();
+      await expect(host.getByRole('button', { name: 'Invite link or key' })).toHaveAttribute('aria-pressed', 'true');
+      await expect(host.getByLabel('Offer code')).toBeHidden();
       await host.getByLabel('Internet receiver name').fill(name);
       cleanupOwner = ownerId;
       await host.getByRole('button', { name: 'Register this receiver' }).click();

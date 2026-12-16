@@ -5,7 +5,7 @@ import { HostConnection, type AuditEntry, type HostOptions, type ReceiverControl
 import type { RadioNameLookup } from './filter';
 import type { HostDatabase, MemberRecord } from './host-db';
 import type { DirectoryEntry } from './directory';
-import { safetyNumber, type Identity } from './identity';
+import type { Identity } from './identity';
 import { ControlLock, hasControl, lockStateFor, type LockEvent } from './lock';
 import { InviteStore, MembersStore } from './members';
 import { builtinRoles, defaultReceiverId, hasPermission, receiverIdPattern, type Role } from './permissions';
@@ -53,20 +53,6 @@ export type HostServiceOptions = ServiceOptions & (
   /** Runs browser controls that may need to recheck authorization across async boundaries. */
   | { control(name: string, params: Record<string, unknown> | undefined, receiver: string, stillAllowed: () => boolean): Promise<unknown>; command?: never }
 );
-
-/** A pairing request that the host has checked and not yet answered. */
-export interface PairReview {
-  clientKey: string;
-  name: string;
-  inviteId?: string;
-  /** True for a device that is already a member. */
-  known: boolean;
-  suggestedRole: string;
-  /** Set when the invite is a guest invite: the membership lasts this many seconds from approval. */
-  guestSeconds?: number;
-  safetyNumber: string;
-  offer: PairOffer;
-}
 
 export interface ConnectedClient {
   clientKey: string;
@@ -258,11 +244,8 @@ export class HostService {
     this.#changed();
   }
 
-  /**
-   * Reads a pairing code from a device. The code is checked (signature, receiver, invite) and the device is shown
-   * to the host. Nothing is answered and nobody is added until `approve`.
-   */
-  async review(code: string): Promise<PairReview> {
+  /** Checks the signed request, admits the device under the invite's role, and returns an answer to the bridge. */
+  async answerLanInvite(code: string): Promise<string> {
     const reject = (reason: string, clientKey?: string): never => {
       this.#log({ type: 'pair_rejected', reason, ...(clientKey ? { clientKey } : {}) });
       throw new Error(reason);
@@ -270,48 +253,19 @@ export class HostService {
     if (!this.#enabled) return reject('Sharing is off.');
     let offer: PairOffer;
     try { offer = await decodePairOffer(code, this.hostKey); } catch (error) { return reject(error instanceof Error ? error.message : 'Invalid pairing code.'); }
-    if (await this.members.isBanned(offer.clientKey)) return reject('This device is banned by the host.', offer.clientKey);
-    const member = await this.members.get(offer.clientKey);
-    let suggestedRole: string;
-    let guestSeconds: number | undefined;
-    if (offer.inviteId) {
-      const invite = await this.invites.check(offer.inviteId, offer.clientKey);
-      if (!invite) return reject('The invite is unknown, already used or expired.', offer.clientKey);
-      if (!(await this.roles.resolve(invite.role))) return reject('The invite names a role that no longer exists.', offer.clientKey);
-      suggestedRole = invite.role;
-      guestSeconds = invite.guestSeconds;
-    } else if (member && !this.members.expired(member)) suggestedRole = member.role;
-    else return reject('This device has no invite and is not a member.', offer.clientKey);
-    return {
-      clientKey: offer.clientKey, name: offer.name, ...(offer.inviteId ? { inviteId: offer.inviteId } : {}),
-      known: Boolean(member), suggestedRole, ...(guestSeconds ? { guestSeconds } : {}), safetyNumber: await safetyNumber(this.hostKey, offer.clientKey), offer,
-    };
-  }
-
-  /** Adds the device as a member with `role` and returns the answer code to give back to it. */
-  async approve(review: PairReview, role: string): Promise<string> {
-    if (!this.#enabled) throw new Error('Sharing is off.');
-    if (await this.members.isBanned(review.clientKey)) throw new Error('This device is banned by the host.');
-    const resolved = await this.roles.resolve(role);
-    if (!resolved) throw new Error('Unknown role.');
-    const invite = review.inviteId ? await this.invites.consume(review.inviteId, review.clientKey) : undefined;
-    if (review.inviteId && !invite) {
-      this.#log({ type: 'pair_rejected', clientKey: review.clientKey, reason: 'invite already used or expired' });
-      throw new Error('The invite is unknown, already used or expired.');
+    if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
+    const { member, changed } = await this.members.admitLan(offer.clientKey, offer.name, offer.inviteId)
+      .catch((error: unknown) => reject(error instanceof Error ? error.message : 'The device could not join.', offer.clientKey));
+    if (changed) {
+      const role = await this.roles.resolve(member.role);
+      this.#log({ type: 'member_added', clientKey: member.clientKey, name: member.name,
+        detail: [role?.name ?? member.role, member.expiresAt ? 'guest' : ''].filter(Boolean).join(' · ') });
+      if (role) for (const entry of this.#connections) if (entry.info.clientKey === member.clientKey) this.#applyRole(entry, role);
+      this.#changed();
     }
-    const { answer, link } = await acceptOffer(review.offer.offer, this.#options.peer);
-    const before = await this.members.get(review.clientKey);
-    // A guest invite ends the membership by itself; it never shortens one that has no end, and a known guest keeps their original end.
-    const expiresAt = invite?.guestSeconds && (!before || before.expiresAt !== undefined)
-      ? (before?.expiresAt ?? this.#now() + invite.guestSeconds * 1000) : before?.expiresAt;
-    const member = await this.members.put({ clientKey: review.clientKey, name: review.name, role, ...(expiresAt === undefined ? {} : { expiresAt }) }).catch((error: unknown) => {
-      void link.then((open) => open.close(), () => undefined);
-      throw error;
-    });
-    this.#log({ type: before ? 'member_updated' : 'member_added', clientKey: member.clientKey, name: member.name, detail: [resolved.name, expiresAt ? 'guest' : ''].filter(Boolean).join(' · ') });
-    for (const entry of this.#connections) if (entry.info.clientKey === member.clientKey) this.#applyRole(entry, resolved);
-    this.#changed();
-    void link.then((open) => this.attach(open, review.clientKey), () => undefined);
+    if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
+    const { answer, link } = await acceptOffer(offer.offer, this.#options.peer);
+    void link.then((open) => this.attach(open, offer.clientKey), () => undefined);
     return encodeSignal(answer);
   }
 
@@ -355,10 +309,6 @@ export class HostService {
     });
     return () => { listening = false; stop(); };
   }
-  decline(review: PairReview) {
-    this.#log({ type: 'pair_declined', clientKey: review.clientKey, name: review.name });
-  }
-
   /**
    * Starts serving an open link. Only `expectedKey` is let in: the device that was approved. The role is read from the
    * member store at the moment the device proves its key, so a member removed in between is refused.

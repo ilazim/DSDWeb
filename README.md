@@ -25,26 +25,25 @@ Local Firefox Listener testing is covered; acceptance on real phones and in othe
 
 ### LAN pairing vs. internet sharing
 
-- **LAN (no account):** host and client are on the same local network. Pairing uses copy-paste or
-  QR text and does not need an account or online signaling once both apps are loaded.
-- **Internet (preview only):** sign-in is on in the preview build config, with per-member
-  signaling and authorization. The [account setup notes](supabase/README.md#sign-in-email-limits)
-  explain the current email-delivery limits.
+- **LAN without internet:** the receiver uses the [local HTTPS pairing bridge](bridge/README.md#one-step-lan-invites).
+  Neither browser needs an account. The bridge can serve the web app on the LAN.
+- **Internet (preview only):** the receiver owner signs in and generates an invite. The recipient
+  needs only the key, link or QR code. This option also works when both devices are on the same
+  Wi-Fi with internet access. See the [account setup notes](supabase/README.md#sign-in-email-limits).
 - **Both** use WebRTC directly between host and client, with a pinned host public key and
   host-enforced roles, revocation and control locks. Both LAN and internet invites now carry
   the host key ([#68](https://github.com/ilazim/DSDWeb/pull/68)), so first-time pairing can verify
   it independently of the server directory. Radio decryption keys are never sent
-  to clients. The plan's STUN-assisted routing and TURN fallback are not configured in this
-  prototype. Live qualification starts on a LAN, then uses a host with a public IP address.
+  to clients. Hosted sharing uses STUN; TURN is planned for public release.
 
 Plan and test milestones: [docs/remote-access.md](docs/remote-access.md) ·
 Core package: [packages/remote/README.md](packages/remote/README.md) ·
 User guide (on `main`): [docs/guide](https://github.com/ilazim/DSDWeb/blob/main/docs/guide/README.md) ·
 [Wiki](https://github.com/ilazim/DSDWeb/wiki)
 
-For a LAN check, start a decode on the host, open **Share**, and create an invite. On the
-client, open **Remote** and paste the invite. Exchange the offer and answer, and check the
-pairing safety number before approving the device.
+Start a decode on the host, open **Share**, and create an invite. The recipient opens the link,
+scans the QR code, or pastes the key in **Remote** to start the connection. The app exchanges
+connection details and checks both devices automatically.
 
 Configure the first source in **Monitor** and use **Share → Add receiver** for another source.
 A client can switch receivers only when its role allows it.

@@ -87,6 +87,40 @@ export class MembersStore {
     return record;
   }
 
+  /** Spends a LAN invite and registers the device together, so a failed write never spends the invite. */
+  async admitLan(clientKey: string, name: string, inviteId?: string): Promise<{ member: MemberRecord; changed: boolean }> {
+    publicKeySchema.parse(clientKey);
+    const tx = this.db.transaction(['members', 'bans', 'invites', 'roles'], 'readwrite');
+    const members = tx.objectStore('members');
+    const invites = tx.objectStore('invites');
+    const now = this.now();
+    const before = await members.get(clientKey);
+    const current = before && !this.expired(before) ? before : undefined;
+    const invite = inviteId === undefined ? undefined : await invites.get(inviteId);
+    const used = invite?.usedBy?.includes(clientKey) ?? false;
+    let reason: string | undefined;
+    if (await tx.objectStore('bans').get(deviceBanId(clientKey))) reason = 'This device is banned by the host.';
+    else if (before?.source) reason = 'This device does not have a LAN role.';
+    else if (inviteId && (!invite || invite.expires <= now || (used ? !current : usedUp(invite)))) {
+      reason = 'The invite is unknown, already used or expired.';
+    } else if (!invite && !current) reason = 'This device has no invite and is not a member.';
+    const role = invite && !used ? invite.role : current?.role;
+    if (!reason && (!role || (!isBuiltinRoleId(role) && !(await tx.objectStore('roles').get(role))))) {
+      reason = 'This device does not have a LAN role.';
+    }
+    if (reason || !role) { await tx.done; throw new Error(reason ?? 'This device does not have a LAN role.'); }
+    if (current && (!invite || used)) { await tx.done; return { member: current, changed: false }; }
+
+    const expiresAt = invite?.guestSeconds && (!current || current.expiresAt !== undefined)
+      ? (current?.expiresAt ?? now + invite.guestSeconds * 1000) : current?.expiresAt;
+    const member: MemberRecord = { clientKey, name: clean(name, 'Device'), role, addedAt: before?.addedAt ?? now,
+      ...(before?.lastSeen !== undefined && { lastSeen: before.lastSeen }), ...(expiresAt !== undefined && { expiresAt }) };
+    await members.put(member);
+    if (invite) await invites.put(useInvite(invite, clientKey, now));
+    await tx.done;
+    return { member, changed: true };
+  }
+
   async setRole(clientKey: string, role: string): Promise<MemberRecord | undefined> {
     await this.#check(role, undefined, undefined);
     const tx = this.db.transaction('members', 'readwrite');
@@ -120,6 +154,11 @@ export class MembersStore {
 
 export const maxInviteUses = 100;
 const usedUp = (invite: InviteRecord) => (invite.useCount ?? (invite.used ? 1 : 0)) >= (invite.maxUses ?? 1);
+const useInvite = (invite: InviteRecord, clientKey: string, now: number): InviteRecord => {
+  const useCount = (invite.useCount ?? (invite.used ? 1 : 0)) + 1;
+  return { ...invite, useCount, usedBy: [...(invite.usedBy ?? []), clientKey].slice(-maxInviteUses),
+    ...(useCount >= (invite.maxUses ?? 1) ? { used: now } : {}) };
+};
 
 /** Invites the host has issued: good until they expire or their use limit is reached. A device that already used one costs no further use. */
 export class InviteStore {
@@ -167,11 +206,7 @@ export class InviteStore {
     if (invite && invite.expires > this.now()) {
       if (invite.usedBy?.includes(clientKey)) result = invite;
       else if (!usedUp(invite)) {
-        const useCount = (invite.useCount ?? (invite.used ? 1 : 0)) + 1;
-        result = {
-          ...invite, useCount, usedBy: [...(invite.usedBy ?? []), clientKey].slice(-maxInviteUses),
-          ...(useCount >= (invite.maxUses ?? 1) ? { used: this.now() } : {}),
-        };
+        result = useInvite(invite, clientKey, this.now());
         await tx.store.put(result);
       }
     }
