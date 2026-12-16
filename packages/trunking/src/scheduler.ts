@@ -198,7 +198,10 @@ export class Scheduler {
     if (merged) {
       const call = this.callsByToken.get(merged);
       if (call) {
-        call.grant = { ...grant, src: grant.src ?? call.grant.src, enc: grant.enc ?? call.grant.enc };
+        // Once the voice decoder has classified the call, a control-channel repeat is not evidence
+        // that this slot's PCM has changed protection.
+        const enc = call.state === 'active' ? call.grant.enc : grant.enc ?? call.grant.enc;
+        call.grant = { ...grant, src: grant.src ?? call.grant.src, enc };
         call.lastGrantAtMs = now;
         // A repeat only refreshes pending intent; it must not restart an active call.
         if (call.state === 'assigned') call.assignedAtMs = now;

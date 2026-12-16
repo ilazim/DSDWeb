@@ -305,6 +305,15 @@ describe('policy', () => {
     expect(h.scheduler.pickAudible()).toEqual([h.of('callStart')[0].call.callId]);
   });
 
+  it('uses the voice decoder’s encryption classification after a contradictory grant repeat', () => {
+    const h = setup();
+    h.scheduler.grant(h.grant());
+    const { lane, generation } = h.of('assign')[0];
+    start(h, lane, generation, { enc: true });
+    h.scheduler.grant(h.grant({ enc: false, update: true }));
+    expect(h.scheduler.activeCalls()).toEqual([expect.objectContaining({ enc: true, muted: true })]);
+  });
+
   it('admits only listed talkgroups when follow-listed is on', () => {
     const h = setup({ followListed: true, list: [{ selector: '100', priority: 10 }] });
     h.scheduler.grant(h.grant({ tg: 200 }));
