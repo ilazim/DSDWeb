@@ -3,7 +3,7 @@ import { keyFingerprint } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { InternetConnect } from './internet-connect';
 import { QrCode } from './qr-code';
-import { internetAvailable } from './remote-internet';
+import { internetAvailable, type InternetInvite } from './remote-internet';
 import { RemotePlots } from './signal-plots';
 import { modeView, parseKeywords, parseRadioIds, parseTalkgroups } from './client-rules';
 import { RemoteRecordings } from './remote-recordings';
@@ -16,13 +16,14 @@ import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
 const deviceKey = 'dsdweb.remote.device-name';
 const defaultName = () => { try { return localStorage.getItem(deviceKey) ?? 'Browser'; } catch { return 'Browser'; } };
 
-function Connect() {
+function Connect({ opened }: { opened?: InternetInvite }) {
   const { phase, error, offerCode, invite } = useRemote();
   const [text, setText] = useState('');
   const [name, setName] = useState(defaultName);
   const [answer, setAnswer] = useState('');
   const [saved, setSaved] = useState<SavedReceiver | undefined>(loadSavedReceiver);
   const [fingerprint, setFingerprint] = useState('');
+  const [offline, setOffline] = useState(!internetAvailable);
   const check = useRunner();
   const hostKey = invite?.host ?? saved?.host;
   useEffect(() => { setFingerprint(''); if (hostKey) void keyFingerprint(hostKey).then(setFingerprint); }, [hostKey]);
@@ -33,9 +34,13 @@ function Connect() {
 
   return <div className="page">
     <div className="page-grid">
+      {internetAvailable && <InternetConnect opened={opened} />}
       <section aria-labelledby="connect-title">
-        <Head title="Connect to a shared receiver" id="connect-title" />
+        <Head title={internetAvailable ? 'Offline LAN pairing' : 'Connect to a shared receiver'} id="connect-title" />
         {phase === 'closed' && <p className="alert" role="alert">{error || 'The connection ended.'}</p>}
+        {phase === 'idle' && error && <p className="alert" role="alert">{error}</p>}
+        {internetAvailable && !offline && <button type="button" className="btn" disabled={phase === 'connecting'} onClick={() => setOffline(true)}>Pair without internet</button>}
+        {offline && <>
         {saved && phase !== 'offered' && <>
           <Readout label="Saved receiver" items={[['Receiver', saved.label || 'Unnamed'], ['Key', fingerprint || '…']]} />
           <div className="btns">
@@ -52,12 +57,11 @@ function Connect() {
           <Row label="Device name"><input type="text" aria-label="Device name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} /></Row>
           <div className="btns single"><button className="btn go" type="submit" disabled={check.busy || !text.trim() || !name.trim()}>Create offer</button></div>
         </form>}
-        <Outcome message="" error={check.error || (phase === 'idle' ? error : '')} />
+        <Outcome message="" error={check.error} />
+        </>}
       </section>
 
-      {internetAvailable && <InternetConnect />}
-
-      <section aria-labelledby="offer-title">
+      {offline && <section aria-labelledby="offer-title">
         <Head title="Offer and answer" id="offer-title" />
         {(phase === 'offered' || phase === 'connecting') && invite && <Readout label="Receiver" items={[
           ['Receiver', invite.label || 'Unnamed'], ['Key', fingerprint || '…'], ['Role', invite.role],
@@ -76,7 +80,7 @@ function Connect() {
           </div>
           <Outcome message="" error={phase === 'offered' ? error : ''} />
         </> : <p className="empty-row">No offer yet.</p>}
-      </section>
+      </section>}
     </div>
   </div>;
 }
@@ -243,7 +247,7 @@ function View() {
           <button type="button" className="btn small" onClick={() => void disconnect()}>Disconnect</button>
         </Head>
         <Readout label="Connection" items={[
-          ['Role', role?.name ?? '—'], ['Safety number', safetyNumber],
+          ['Role', role?.name ?? '—'], ...(safetyNumber ? [['Safety number', safetyNumber] as [string, string]] : []),
         ]} />
         <ReceiverHealth />
         <div className="btns" role="group" aria-label="Bandwidth">{modes.map(([id, label]) =>
@@ -289,7 +293,7 @@ function View() {
   </div>;
 }
 
-export function RemotePage() {
+export function RemotePage({ invite }: { invite?: InternetInvite }) {
   const phase = useRemote((state) => state.phase);
-  return phase === 'connected' ? <View /> : <Connect />;
+  return phase === 'connected' ? <View /> : <Connect opened={invite} />;
 }

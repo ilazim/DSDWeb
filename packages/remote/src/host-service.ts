@@ -10,7 +10,7 @@ import { InviteStore, MembersStore } from './members';
 import { builtinRoles, defaultReceiverId, hasPermission, receiverIdPattern, type Role } from './permissions';
 import { isBuiltinRoleId, resolveMemberRole, RolesStore } from './roles';
 import { decodePairOffer, type PairOffer } from './pairing';
-import { acceptOffer, type PeerOptions } from './peer';
+import { acceptOffer, internetRtcConfig, type PeerOptions } from './peer';
 import { maxReceivers, type BandwidthMode, type InputKind, type ReceiverEntry, type Topic } from './protocol';
 import { summarizePeerStats, type PeerStats } from './dashboard';
 import { encodeSignal, type SignalingAdapter } from './signaling';
@@ -303,14 +303,14 @@ export class HostService {
 
   /**
    * Answers offers that arrive through a signaling adapter (internet mode). The adapter checked that the offer was signed by the
-   * device key it names and says which account's channel it came on. `directory` is the account directory as the host sees it: only
-   * devices whose key proof verified for exactly one account with a membership in force. The offer is answered only if that
-   * list has this key for the account of the channel. The device is then in the local member store (with the directory's role
+   * device key it names and says which account channel or invite grant it came from. The offer is answered only if `directory`
+   * has that key for the signaling sender. The device is then in the local member store (with the directory's role
    * and expiry), and the connection still has to pass the signed handshake in `attach`. Returns a function that stops listening.
    */
   serveSignaling(adapter: SignalingAdapter, directory: DirectorySource): () => void {
     this.#directory = directory;
-    return adapter.listen(async (offer, from) => {
+    let listening = true;
+    const stop = adapter.listen(async (offer, from) => {
       const reject = (reason: string): never => {
         this.#log({ type: 'pair_rejected', ...(from ? { clientKey: from.clientKey } : {}), reason });
         throw new Error(reason);
@@ -332,10 +332,14 @@ export class HostService {
       }
       for (const live of this.#connections) if (live.info.clientKey === member.clientKey) this.#applyRole(live, role);
       this.#changed();
-      const { answer, link } = await acceptOffer(offer, this.#options.peer);
-      void link.then((open) => this.attach(open, from.clientKey), () => undefined);
+      const { answer, link } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, ...this.#options.peer });
+      void link.then((open) => {
+        if (listening) this.attach(open, from.clientKey, entry.userId);
+        else open.close();
+      }, () => undefined);
       return answer;
     });
+    return () => { listening = false; stop(); };
   }
   decline(review: PairReview) {
     this.#log({ type: 'pair_declined', clientKey: review.clientKey, name: review.name });
@@ -345,7 +349,7 @@ export class HostService {
    * Starts serving an open link. Only `expectedKey` is let in: the device that was approved. The role is read from the
    * member store at the moment the device proves its key, so a member removed in between is refused.
    */
-  attach(link: Link, expectedKey: string): HostConnection | undefined {
+  attach(link: Link, expectedKey: string, expectedUserId?: string): HostConnection | undefined {
     if (!this.#enabled || this.#connections.size >= (this.#options.maxClients ?? 10)) {
       this.#log({ type: 'rejected', clientKey: expectedKey, reason: this.#enabled ? 'too many clients' : 'sharing is off' });
       link.close();
@@ -358,7 +362,7 @@ export class HostService {
       authorize: async (clientKey) => {
         if (!this.#enabled || clientKey !== expectedKey) return undefined;
         const member = await this.members.get(clientKey);
-        if (!member || this.members.expired(member)) return undefined;
+        if (!member || this.members.expired(member) || (expectedUserId && member.userId !== expectedUserId)) return undefined;
         // An internet membership may have been revoked or changed since its offer was answered.
         const directory = member.source === 'internet' ? await this.#directory?.().catch(() => undefined) : undefined;
         const role = await this.#stillMember(member, directory);
@@ -437,6 +441,7 @@ export class HostService {
   async setRole(clientKey: string, role: string): Promise<void> {
     const resolved = await this.roles.resolve(role);
     if (!resolved) throw new Error('Unknown role.');
+    if ((await this.members.get(clientKey))?.source === 'internet') throw new Error('Internet roles are assigned in Internet sharing.');
     const updated = await this.members.setRole(clientKey, role);
     if (!updated) return;
     for (const entry of this.#connections) if (entry.info.clientKey === clientKey) this.#applyRole(entry, resolved);

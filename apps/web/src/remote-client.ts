@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
   ClientAudio, ClientConnection, constellationPoints, createClientOffer, decodeConstellation, decodeEye, decodeInvite, decodeSignal,
-  decodeSpectrum, encodePairOffer, eyeSamples, openIdentity, spectrumBins,
+  decodeSpectrum, encodePairOffer, eyeSamples, internetRtcConfig, openIdentity, spectrumBins,
   type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type Invite, type LockStateMessage, type Receivers, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
@@ -120,8 +120,7 @@ export async function createOffer(source: { invite: Invite } | { saved: SavedRec
 }
 
 /** Opens the link with the host's answer and runs the signed handshake against the pinned host key. */
-async function establish(pending: ClientOffer, answer: SignalDescription, pinned: { host: string; label: string }, remember: boolean) {
-  const identity = await openIdentity('device');
+async function establish(pending: ClientOffer, answer: SignalDescription, pinned: { host: string; label: string }, remember: boolean, identity: Identity) {
   const link = await pending.complete(answer);
   const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode() });
   connection = next;
@@ -179,7 +178,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   });
   const session = await next.connect();
   if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '' });
+  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: remember ? session.safetyNumber : '', offerCode: '', error: '' });
   if (session.role.permissions.includes('audio.listen')) startAudio(next);
 }
 
@@ -305,7 +304,7 @@ export async function completeWithAnswer(answerCode: string) {
   if (!pending || !pinned) return;
   useRemote.setState({ phase: 'connecting', error: '' });
   try {
-    await establish(pending, await decodeSignal(answerCode), pinned, true);
+    await establish(pending, await decodeSignal(answerCode), pinned, true, await openIdentity('device'));
   } catch (error) {
     await resetConnection();
     fail(error);
@@ -316,18 +315,18 @@ export async function completeWithAnswer(answerCode: string) {
  * Internet mode: the offer goes to the host through the signaling adapter and the answer comes back the same way. The host key
  * is the one pinned from the invite link, so a signaling server that answers for someone else fails the handshake.
  */
-export async function connectThrough(signaling: (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>, server: { host: string; label: string }, deviceName: string) {
+export async function connectThrough(signaling: (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>, server: { host: string; label: string }, deviceName: string, identityName = 'device') {
   await resetConnection();
   name = deviceName.trim() || 'Browser';
   target = { host: server.host, label: server.label };
   useRemote.setState({ phase: 'connecting', error: '', offerCode: '', invite: undefined, role: undefined, safetyNumber: '' });
   try {
-    const identity = await openIdentity('device');
-    const pending = await createClientOffer();
+    const identity = await openIdentity(identityName);
+    const pending = await createClientOffer({ rtcConfig: internetRtcConfig });
     offer = pending;
     const answer = await (await signaling(identity)).offer(pending.offer);
     if (offer !== pending) { pending.cancel(); return false; }
-    await establish(pending, answer, target, false);
+    await establish(pending, answer, target, false, identity);
     return true;
   } catch (error) {
     await resetConnection();

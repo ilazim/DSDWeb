@@ -79,6 +79,8 @@ export async function pair(host: Page, client: Page, role: string, name: string)
   await expect(host.getByRole('img', { name: 'Invite QR code' })).toBeVisible();
 
   await client.getByRole('tab', { name: 'Remote' }).click();
+  const offline = client.getByRole('button', { name: 'Pair without internet' });
+  if (await offline.isVisible()) await offline.click();
   await client.getByLabel('Invite', { exact: true }).fill(invite);
   await client.getByLabel('Device name').fill(name);
   await client.getByRole('button', { name: 'Create offer' }).click();

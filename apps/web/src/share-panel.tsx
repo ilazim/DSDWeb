@@ -42,7 +42,8 @@ export function SharePanel() {
   const [review, setReview] = useState<PairReview>();
   const [approveRole, setApproveRole] = useState('listener');
   const [answer, setAnswer] = useState('');
-  const [mode, setMode] = useState<'lan' | 'internet'>('lan');
+  const [mode, setMode] = useState<'lan' | 'internet'>(internetAvailable ? 'internet' : 'lan');
+  const [internetOpened, setInternetOpened] = useState(internetAvailable);
   const invites = useRunner();
   const pairing = useRunner();
   const actions = useRunner();
@@ -69,14 +70,14 @@ export function SharePanel() {
         <Row label="Sharing"><span><input type="checkbox" aria-label="Share this receiver" checked={service.enabled}
           onChange={(event) => service.setEnabled(event.target.checked)} /> {service.enabled ? 'On' : 'Off'}</span></Row>
         <Readout label="Host key" items={[['Key', <span title={service.hostKey}>{fingerprint || '…'}</span>], ['Clients', String(clients.length)]]} />
-        <p className="note">Pairing works with no network service: codes are copied or shown as QR codes. The receiver's key fingerprint is
-          pinned from the invite, so check that it matches.</p>
+        <p className="note">{mode === 'internet' ? 'An invite connects the recipient automatically, including on the same LAN when both browsers have internet access.'
+          : 'Offline LAN pairing exchanges offer and answer codes by copy-paste or QR code.'}</p>
 
         {internetAvailable && <div className="btns" role="group" aria-label="Sharing mode">
           <button type="button" className="btn" aria-pressed={mode === 'lan'} onClick={() => setMode('lan')}>LAN</button>
-          <button type="button" className="btn" aria-pressed={mode === 'internet'} onClick={() => setMode('internet')}>Internet</button>
+          <button type="button" className="btn" aria-pressed={mode === 'internet'} onClick={() => { setInternetOpened(true); setMode('internet'); }}>Internet</button>
         </div>}
-        {internetAvailable && mode === 'internet' && <InternetShare service={service} revision={revision} />}
+        {internetOpened && <div hidden={mode !== 'internet'}><InternetShare service={service} revision={revision} /></div>}
 
         {mode === 'lan' && <>
         <Head title="New invite" />
@@ -163,11 +164,13 @@ export function SharePanel() {
           <tbody>{members.map((member) => <tr key={member.clientKey}>
             <td className="wrap">{member.name}{online.has(member.clientKey) && <span className="ok"> ● online</span>}</td>
             <td className="muted" title={member.clientKey}>{short(member.clientKey)}</td>
-            <td><RoleSelect label={`Role of ${member.name}`} value={member.role} custom={custom} onChange={(next) => void actions.run(() => service.setRole(member.clientKey, next), 'Role changed.')} /></td>
+            <td>{member.source === 'internet' ? roleLabel(member.role, custom)
+              : <RoleSelect label={`Role of ${member.name}`} value={member.role} custom={custom} onChange={(next) => void actions.run(() => service.setRole(member.clientKey, next), 'Role changed.')} />}</td>
             <td className="muted">{online.has(member.clientKey) ? 'now' : when(member.lastSeen)}{member.expiresAt ? ` · guest until ${new Date(member.expiresAt).toLocaleString()}` : ''}</td>
             <td><div className="btns">
+              {member.source !== 'internet' &&
               <button type="button" className="btn small" aria-label={`Remove ${member.name}`}
-                onClick={() => void actions.run(() => service.remove(member.clientKey), `Removed ${member.name}.`)}>Remove</button>
+                onClick={() => void actions.run(() => service.remove(member.clientKey), `Removed ${member.name}.`)}>Remove</button>}
               <button type="button" className="btn small" aria-label={`Ban ${member.name}`} disabled={actions.busy}
                 onClick={() => void actions.run(() => service.ban(member.clientKey), `Banned ${member.name}.`)}>Ban</button>
             </div></td>
@@ -178,7 +181,7 @@ export function SharePanel() {
         {bans.length > 0 && <table className="grid" aria-label="Banned members">
           <thead><tr><th>Name</th><th>Scope</th><th>Since</th><th /></tr></thead>
           <tbody>{bans.map((ban) => <tr key={ban.id}>
-            <td>{ban.name}</td><td>{ban.userId ? 'Internet account' : 'LAN device'}</td><td>{when(ban.at)}</td>
+            <td>{ban.name}</td><td>{ban.userId?.startsWith('invite:') ? 'Invite device' : ban.userId ? 'Internet account' : 'LAN device'}</td><td>{when(ban.at)}</td>
             <td><button type="button" className="btn small" aria-label={`Unban ${ban.name}`} disabled={actions.busy}
               onClick={() => void actions.run(() => service.unban(ban.id), `Unbanned ${ban.name}.`)}>Unban</button></td>
           </tr>)}</tbody>
