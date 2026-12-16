@@ -48,6 +48,9 @@ test.describe('hosted internet sharing', () => {
       await host.getByLabel('Share this receiver').check();
       await expect(createInvite).toBeEnabled();
       await host.getByLabel('Internet invite role').selectOption('listener');
+      await host.getByLabel('Invite name', { exact: true }).fill('Weekend shift');
+      await host.getByLabel('Host comment', { exact: true }).fill('Private schedule');
+      await host.getByLabel('Invite expiry').selectOption({ label: 'No expiry' });
       await host.getByLabel('Guest invite').check();
       await createInvite.click();
       const inviteBox = host.getByLabel('Invite link', { exact: true });
@@ -57,6 +60,7 @@ test.describe('hosted internet sharing', () => {
       const invite = new URL(link);
       expect(invite.origin).toBe(new URL(previewURL).origin);
       expect(invite.hash).toMatch(/^#join=[A-Za-z0-9_-]{22,64}\.B[A-Za-z0-9_-]{86}$/);
+      await expect(host.getByRole('table', { name: 'Internet invites' }).getByRole('row', { name: /Weekend shift.*Private schedule.*No expiry/ })).toBeVisible();
 
       // The recipient only opens the link: device and receiver proofs run without an approval or sign-in step.
       const { page: client, context } = await openApp(browser, invite.href, true, undefined, undefined, backend?.intercept);
@@ -65,6 +69,8 @@ test.describe('hosted internet sharing', () => {
       await expectConnected(client, host);
       await expect(client.getByRole('tab', { name: 'Remote' })).toHaveAttribute('aria-selected', 'true');
       await expect(client.getByLabel('Connection').getByText('Listener')).toBeVisible();
+      await expect(host.getByRole('table', { name: 'Active clients' }).getByRole('row', { name: /Browser.*Listener.*Weekend shift/ })).toBeVisible();
+      await expect(client.getByText(/Weekend shift|Private schedule/)).toHaveCount(0);
       await expect(client.getByText('Safety number')).toHaveCount(0);
       await expect(client.getByRole('dialog')).toHaveCount(0);
       await expect(client.getByRole('button', { name: 'Tune' })).toHaveCount(0);
@@ -89,14 +95,15 @@ test.describe('hosted internet sharing', () => {
       await replay(host, 'p25p1_c4fm_vc');
       await expect(client.getByRole('row', { name: 'Slot 1 call' }).getByText('TG 1', { exact: true })).toBeVisible({ timeout: 60_000 });
 
-      // A revokes B; B is cut off within a minute.
+      // Revoking the issuing invite cuts off its live device and removes its grant.
       await host.getByRole('tab', { name: 'Share' }).click();
       const members = host.getByRole('table', { name: 'Invite devices' });
       await expect(members).toBeVisible({ timeout: 30_000 });
-      await members.getByRole('button', { name: /^Revoke invite device/ }).click();
+      await host.getByRole('button', { name: 'Revoke Weekend shift invite' }).click();
       await Promise.all([
-        expect(host.getByText('Invite device revoked.')).toBeVisible({ timeout: 30_000 }),
+        expect(host.getByText('Invite revoked.')).toBeVisible({ timeout: 30_000 }),
         expect(client.getByRole('alert')).toContainText('closed the connection', { timeout: 60_000 }),
+        expect(members).toHaveCount(0),
       ]);
     } finally {
       try {

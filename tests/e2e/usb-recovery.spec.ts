@@ -68,7 +68,7 @@ test('USB recovery keeps a restricted client on its assigned receiver and stops 
     ]);
     await expect(health).toContainText('Receiver 2 · Up');
     await expect(selected).toHaveValue(id);
-    await expect(page.getByRole('table', { name: 'Connected clients' }).getByText('Restricted · Full · Receiver 2')).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Active clients' }).getByText('Restricted · Full · Receiver 2')).toBeVisible();
     expect(await page.evaluate(() => ({ prompts: window.fakeUsb.prompts, serials: window.fakeUsb.serials })))
       .toEqual({ prompts: 1, serials: ['recovery-radio', 'recovery-radio'] });
 

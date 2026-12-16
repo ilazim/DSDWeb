@@ -10,8 +10,10 @@ export interface DirectoryEntry {
   role: string;
   /** The validated definition of a custom role, as the host takes it from `remote_roles`. */
   roleDef?: CustomRole;
-  /** ms since the epoch; present for guests. */
+  /** Membership deadline in ms since the epoch, when finite. */
   expiresAt?: number;
+  inviteId?: string;
+  inviteName?: string;
 }
 
 export interface DirectoryRows {
@@ -19,7 +21,7 @@ export interface DirectoryRows {
   members: { user_id: string; role_id: string; expires_at: string | null }[];
   devices: { user_id: string; device_key: string; proof: string | null; claim: string | null }[];
   roles: Parameters<typeof roleFromRow>[0][];
-  grants?: { id: string; device_key: string; role_id: string; expires_at: string | null }[];
+  grants?: { id: string; device_key: string; role_id: string; expires_at: string | null; invite_id?: string; invite_name?: string | null }[];
 }
 
 export const inviteGrantId = (grantId: string) => `invite:${grantId}`;
@@ -49,6 +51,7 @@ export async function buildDirectory(rows: DirectoryRows, now = Date.now()): Pro
     if (expiresAt !== undefined && expiresAt <= now) continue;
     // The mailbox requires a signed offer from this exact device and the live handshake challenges it again.
     entries.push({ clientKey: grant.device_key, userId: inviteGrantId(grant.id), role: grant.role_id,
+      ...(grant.invite_id ? { inviteId: grant.invite_id } : {}), ...(grant.invite_name ? { inviteName: grant.invite_name } : {}),
       ...(expiresAt === undefined ? {} : { expiresAt }) });
   }
   const keys = new Map<string, number>();

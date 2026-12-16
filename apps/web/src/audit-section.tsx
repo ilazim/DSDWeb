@@ -4,7 +4,7 @@ import { Head } from './ui';
 
 const types = [
   'connected', 'disconnected', 'request', 'denied', 'rejected', 'pair_rejected', 'member_added', 'member_updated', 'member_removed', 'role_changed',
-  'role_saved', 'role_deleted', 'lock_acquired', 'lock_taken', 'lock_released', 'lock_expired', 'lock_requested', 'revoked', 'guest_expired', 'kicked',
+  'role_saved', 'role_deleted', 'lock_acquired', 'lock_taken', 'lock_released', 'lock_expired', 'lock_requested', 'revoked', 'guest_expired', 'invite_expired', 'kicked',
   'member_banned', 'member_unbanned',
 ];
 const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;

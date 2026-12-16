@@ -54,15 +54,16 @@ export function HostDashboard({ service }: { service: HostService }) {
         ['Dropped frames', audio ? audio.droppedFrames.toLocaleString() : '—'],
       ]} />;
     })}
-    <Head title="Connected clients" />
-    {clients.length ? <table className="grid" aria-label="Connected clients">
-      <thead><tr><th>Client</th><th>Link / RTT</th><th>Audio</th><th /></tr></thead>
+    <Head title="Active clients" />
+    {clients.length ? <table className="grid" aria-label="Active clients">
+      <thead><tr><th>Device name</th><th>Invite name</th><th>Link / RTT</th><th>Audio</th><th /></tr></thead>
       <tbody>{clients.map((client) => {
         const report = client.report && now - client.report.at < 10_000 ? client.report : undefined;
         const peer = client.peer;
         const receiver = receivers.find(({ id }) => id === client.receiver);
         return <tr key={`${client.clientKey}:${client.since}`}>
           <td className="wrap">{client.name}<br /><span className="muted">{client.role.name} · {bandwidth[client.mode]}{receivers.length > 1 && ` · ${receiver?.name}`}</span></td>
+          <td className="wrap">{client.inviteName || '—'}</td>
           <td>{candidate[peer?.connection ?? 'unknown']}<br /><span className="muted">{peer?.rttMs === undefined ? '—' : `${peer.rttMs} ms`}</span></td>
           <td className="wrap">{peer?.audioKbps === undefined ? '—' : `${peer.audioKbps} kb/s`}<br />
             <span className="muted">{report ? `${report.delayMs} ms · ${report.concealedPct.toFixed(1)} % concealed` : `${client.delaySeconds} s delay · — concealed`}</span></td>

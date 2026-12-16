@@ -6,11 +6,26 @@ export interface RemoteMemberRow { user_id: string; role_id: string; joined_at: 
 export interface RemoteDeviceRow { user_id: string; device_key: string; proof: string | null; claim: string | null }
 export interface RemoteRoleRow { id: string; name: string; permissions: string[]; talkgroups: number[] | null; muted_talkgroups: number[] | null; delay_seconds: number | null; receivers?: string[] | null }
 export interface RemoteRoleInput { id: string; name: string; permissions: string[]; talkgroups?: number[]; mutedTalkgroups?: number[]; delaySeconds?: number; receivers?: string[] }
-export interface RemoteInviteRow { id: string; role_id: string; expires_at: string; max_uses: number; use_count: number; guest: boolean; guest_seconds: number | null }
+export interface RemoteInviteRow {
+  id: string; role_id: string; expires_at: string | null; max_uses: number; use_count: number; guest: boolean; guest_seconds: number | null;
+  invite_name?: string | null; host_comment?: string | null;
+}
 export interface RemoteJoined { server_id: string; name: string; host_key: string; role_id: string; expires_at: string | null }
-export interface RemoteInviteGrantRow { id: string; device_key: string; role_id: string; expires_at: string | null }
+export interface RemoteInviteGrantRow {
+  id: string; device_key: string; role_id: string; expires_at: string | null;
+  invite_id?: string; invite_name?: string | null;
+}
 export interface RemoteInviteOffer { request_id: string; grant_id: string; device_key: string; description: string }
-export interface InviteOptions { role: string; hours: number; uses: number; guestMinutes?: number; inviteOnly?: boolean }
+export interface InviteOptions {
+  role: string;
+  /** Null explicitly selects No expiry for an invite-only key. */
+  hours: number | null;
+  uses: number;
+  guestMinutes?: number;
+  inviteOnly?: boolean;
+  inviteName?: string;
+  hostComment?: string;
+}
 /** What the host needs to decide who may connect: members, their devices with proofs, and the roles. */
 export interface RemoteDirectoryRows { serverId: string; members: RemoteMemberRow[]; devices: RemoteDeviceRow[]; roles: RemoteRoleRow[] }
 export interface RemoteHostState extends RemoteDirectoryRows { invites: RemoteInviteRow[]; grants: RemoteInviteGrantRow[] }
@@ -44,23 +59,27 @@ export function createRemoteDirectory(client: SupabaseClient) {
       return check(await client.from('remote_servers').insert({ name, host_key: hostKey }).select('id, name, host_key').single());
     },
     async createInvite(serverId: string, options: InviteOptions): Promise<string> {
+      if (!options.inviteOnly && options.hours === null) throw new Error('Account invites require an expiry.');
       const { token, hash } = await newInviteToken();
       check(await client.from('remote_invites').insert({
         server_id: serverId, role_id: options.role, token_hash: hash,
-        expires_at: new Date(Date.now() + options.hours * 3600_000).toISOString(), max_uses: options.uses,
+        expires_at: options.hours === null ? null : new Date(Date.now() + options.hours * 3600_000).toISOString(), max_uses: options.uses,
         guest: options.guestMinutes !== undefined, guest_seconds: options.guestMinutes === undefined ? null : options.guestMinutes * 60,
-        ...(options.inviteOnly ? { invite_only: true } : {}),
+        ...(options.inviteOnly ? { invite_only: true, bound_access: true,
+          invite_name: options.inviteName?.trim() || null, host_comment: options.hostComment?.trim() || null } : {}),
       }));
       return token;
     },
     async invites(serverId: string): Promise<RemoteInviteRow[]> {
-      return check(await client.from('remote_invites').select('id, role_id, expires_at, max_uses, use_count, guest, guest_seconds')
+      return check(await client.from('remote_invites').select('id, role_id, expires_at, max_uses, use_count, guest, guest_seconds, invite_name, host_comment')
         .eq('server_id', serverId).order('created_at', { ascending: false }).limit(50)) ?? [];
     },
     async deleteInvite(id: string): Promise<void> { check(await client.from('remote_invites').delete().eq('id', id)); },
     async inviteGrants(serverId: string): Promise<RemoteInviteGrantRow[]> {
-      return check(await client.from('remote_invite_grants').select('id, device_key, role_id, expires_at').eq('server_id', serverId)
-        .is('revoked_at', null).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`).order('joined_at').limit(50)) ?? [];
+      const grants = check(await client.from('remote_invite_grants').select('id, invite_id, device_key, role_id, expires_at, invite:remote_invites(invite_name)')
+        .eq('server_id', serverId).is('revoked_at', null).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
+        .order('joined_at').limit(50).returns<(RemoteInviteGrantRow & { invite: { invite_name: string | null } | null })[]>()) ?? [];
+      return grants.map(({ invite, ...grant }) => ({ ...grant, invite_name: invite?.invite_name ?? null }));
     },
     async revokeInviteDevice(serverId: string, grantId: string): Promise<void> {
       check(await client.rpc('remote_revoke_invite_device', { receiver: serverId, grant_id: grantId }));
@@ -139,9 +158,10 @@ export function createDeviceHost(client: SupabaseClient, credential: string, hos
         async state(): Promise<RemoteHostState> { return check(await client.rpc('remote_host_state', scope)); },
         async createInvite(options: InviteOptions): Promise<string> {
           const { token, hash } = await newInviteToken();
-          check(await client.rpc('remote_host_create_invite', {
+          check(await client.rpc('remote_host_create_invite_with_policy', {
             ...scope, role_id: options.role, invite_hash: hash, valid_hours: options.hours, allowed_uses: options.uses,
             guest_seconds: options.guestMinutes === undefined ? null : options.guestMinutes * 60,
+            invite_name: options.inviteName?.trim() || null, host_comment: options.hostComment?.trim() || null,
           }));
           return token;
         },

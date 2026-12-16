@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { maxSelectedTalkgroups, remoteEventKey, type ReceivePreferences } from '@dsdweb/remote';
-import { useEffect, useState } from 'react';
+import { maxSelectedTalkgroups, remoteEventKey, type AudibleCall, type ReceivePreferences } from '@dsdweb/remote';
+import type { CallSlot } from '@dsdweb/shared';
+import { useEffect, useState, type ReactNode } from 'react';
 import { InternetConnect } from './internet-connect';
 import { onJoinLink, pendingJoin, type InternetInvite } from './remote-internet';
 import { RemotePlots } from './signal-plots';
@@ -29,23 +30,33 @@ const hex = (value: number, width = 1) => `0x${value.toString(16).toUpperCase().
 
 const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only'], ['text', 'Text only']] as const;
 
-function AudioSection() {
+function audibleLabel(playing: AudibleCall[], names: Record<number, string>) {
+  return playing.map((call) => call.kind === 'private'
+    ? call.tg_text || `Radio ${call.tg_id}`
+    : names[call.tg_id] || call.tg_text || `TG ${call.tg_id}`).join(', ') || 'Silence';
+}
+
+function EnableAudio() {
+  const suspended = useRemote((state) => state.audio?.state === 'suspended');
+  return suspended && <div className="btns single"><button type="button" className="btn go" onClick={() => void resumeAudio()}>Enable audio</button></div>;
+}
+
+function AudioSection({ mobile = false }: { mobile?: boolean }) {
   const { audio, stats, playing, names, recording, role } = useRemote();
   const canRecord = role?.permissions.includes('audio.record');
-  const heard = playing.map((call) => call.kind === 'private' ? (call.tg_text || `Radio ${call.tg_id}`)
-    : (names[call.tg_id] || call.tg_text || `TG ${call.tg_id}`)).join(', ');
+  const status: [string, string][] = [
+    ['Received', stats?.active ? `${stats.packetsReceived.toLocaleString()} packets` : 'Waiting for audio'],
+    ['Concealed', stats?.active ? `${(stats.totalSamples ? stats.concealedSamples / stats.totalSamples * 100 : 0).toFixed(1)} % of samples` : '—'],
+    ['Delay', stats?.active ? `${Math.round(stats.totalDelayMs)} ms` : '—'],
+  ];
+  if (!mobile) status.unshift(['Audible', audibleLabel(playing, names)]);
   return <section aria-labelledby="remote-audio-title">
     <Head title="Audio" id="remote-audio-title" />
-    {audio?.state === 'suspended' && <div className="btns single"><button type="button" className="btn go" onClick={() => void resumeAudio()}>Enable audio</button></div>}
-    <Row label="Volume"><span><input aria-label="Volume" type="range" min="0" max="1" step="0.01" value={audio?.volume ?? 1}
-      onChange={(event) => setVolume(event.target.valueAsNumber)} /> <span className="mono">{Math.round((audio?.volume ?? 1) * 100)}</span></span></Row>
+    {!mobile && <EnableAudio />}
+    <Row label="Volume"><span className="remote-volume"><input aria-label="Volume" type="range" min="0" max="1" step="0.01" value={audio?.volume ?? 1}
+      onChange={(event) => setVolume(event.target.valueAsNumber)} /> <span className="mono">{Math.round((audio?.volume ?? 1) * 100)}{mobile && '%'}</span></span></Row>
     <Row label="Mute"><span className="check"><input type="checkbox" aria-label="Mute" checked={audio?.muted ?? false} onChange={(event) => setMuted(event.target.checked)} />{audio?.muted ? 'On' : 'Off'}</span></Row>
-    <Readout label="Audio status" items={[
-      ['Audible', heard || 'Silence'],
-      ['Received', stats?.active ? `${stats.packetsReceived.toLocaleString()} packets` : 'Waiting for audio'],
-      ['Concealed', stats?.active ? `${(stats.totalSamples ? stats.concealedSamples / stats.totalSamples * 100 : 0).toFixed(1)} % of samples` : '—'],
-      ['Delay', stats?.active ? `${Math.round(stats.totalDelayMs)} ms` : '—'],
-    ]} />
+    <Readout label={mobile ? 'Audio details' : 'Audio status'} items={status} />
     {canRecord && <div className="btns single">{recording.active
       ? <button type="button" className="btn" onClick={() => void stopRecording()}>Stop recording ({(recording.bytes / 1024).toFixed(0)} KiB)</button>
       : <button type="button" className="btn" onClick={() => void startRecording()}>Record audio</button>}</div>}
@@ -122,8 +133,18 @@ function TalkgroupPicker() {
   </section>;
 }
 
-function AlertSection() {
-  const { rules, alerts } = useRemote();
+function RecentAlerts({ mobile = false }: { mobile?: boolean }) {
+  const alerts = useRemote((state) => state.alerts);
+  return alerts.length > 0 && <>
+    {mobile && <Head title="Recent alerts" />}
+    <ul className={mobile ? 'lines' : 'note'} aria-label="Recent alerts">
+      {alerts.slice(0, 5).map((alert) => <li key={alert.id}>{alert.text}</li>)}
+    </ul>
+  </>;
+}
+
+function AlertSection({ mobile = false }: { mobile?: boolean }) {
+  const rules = useRemote((state) => state.rules);
   const [text, setText] = useState(() => rules.talkgroups.join(', '));
   const [radioText, setRadioText] = useState(() => rules.radios.join(', '));
   const [keywordText, setKeywordText] = useState(() => rules.keywords.join(', '));
@@ -141,7 +162,7 @@ function AlertSection() {
     {permission !== 'granted' && permission !== 'unsupported' && <div className="btns single">
       <button type="button" className="btn" disabled={permission === 'denied'} onClick={() => void enableNotifications().then(setPermission)}>
         {permission === 'denied' ? 'Notifications blocked' : 'Enable notifications'}</button></div>}
-    {alerts.length ? <ul className="note" aria-label="Recent alerts">{alerts.slice(0, 5).map((alert) => <li key={alert.id}>{alert.text}</li>)}</ul> : <p className="empty-row">No alerts yet.</p>}
+    {!mobile && <RecentAlerts />}
   </section>;
 }
 
@@ -185,8 +206,50 @@ function ReceiverHealth() {
   </>;
 }
 
-function View() {
-  const { role, live, mode, names, receivers, health } = useRemote();
+function MobileDisclosure({ title, caption, children }: { title: string; caption?: string; children: ReactNode }) {
+  return <details className="mobile-disclosure">
+    <summary><span>{title}</span>{caption && <span className="mobile-disclosure-caption">{caption}</span>}</summary>
+    <div className="mobile-disclosure-content">{children}</div>
+  </details>;
+}
+
+type MobileCall = Partial<Pick<CallSlot, 'slot' | 'tg_id' | 'tg_text' | 'protocol_label' | 'src_id' | 'src_text' | 'src_label'>> & {
+  callId?: string;
+  kind?: CallSlot['kind'] | AudibleCall['kind'];
+};
+
+function CurrentCalls({ calls, names, showSource }: {
+  calls: readonly MobileCall[]; names: Record<number, string>; showSource: boolean;
+}) {
+  return <section aria-labelledby="current-calls-title">
+    <Head title="Current calls" id="current-calls-title" />
+    {calls.length === 0 && <p className="empty-row">No current calls.</p>}
+    {calls.map((call, index) => {
+      const privateCall = call.kind === 3 || call.kind === 'private';
+      const groupName = (!privateCall && call.tg_id !== undefined ? names[call.tg_id] : undefined) || call.tg_text;
+      // An audible frame carries no source. Never infer a transmitting radio from aliases or the call target.
+      const source = typeof call.src_id === 'number' && call.src_id > 0 ? call.src_id : undefined;
+      const sourceName = call.src_label || call.src_text;
+      const slot = call.slot === undefined ? 'Call' : `Slot ${call.slot + 1}`;
+      return <article className="current-call" key={call.callId ?? call.slot ?? index} aria-label={slot}>
+        <p className="current-call-meta">{slot}{call.protocol_label && ` · ${call.protocol_label}`}</p>
+        <dl>
+          <div>
+            <dt>{privateCall ? 'Destination radio' : 'Talkgroup'}</dt>
+            <dd><strong>{call.tg_id ?? '—'}</strong>{groupName && groupName !== String(call.tg_id) && <small>{groupName}</small>}</dd>
+          </div>
+          {showSource && <div>
+            <dt>Radio ID <small>· Transmitting</small></dt>
+            <dd><strong>{source ?? '—'}</strong>{source && sourceName && sourceName !== String(source) && <small>{sourceName}</small>}</dd>
+          </div>}
+        </dl>
+      </article>;
+    })}
+  </section>;
+}
+
+function View({ mobile }: { mobile: boolean }) {
+  const { role, live, mode, names, receivers, health, playing } = useRemote();
   const permissions = role?.permissions ?? [];
   const targetReceiver = health && { receiver: health.receiver.id, selection: receivers?.selection ?? 0 };
   const receiverKey = targetReceiver && `${targetReceiver.receiver}:${targetReceiver.selection}`;
@@ -211,68 +274,120 @@ function View() {
     ...part('RFSS', typeof identity?.rfss === 'number' ? String(identity.rfss) : undefined),
     ...part('Site', typeof identity?.site === 'number' ? String(identity.site) : undefined),
   ];
-  return <div className="page">
-    <div className="page-grid">
-      <section aria-labelledby="remote-system-title">
-        <Head title="Remote receiver" id="remote-system-title">
-          <span className="muted">{role?.name}</span>
-          <button type="button" className="btn small" onClick={() => void disconnect()}>Disconnect</button>
-        </Head>
-        <Readout label="Connection" items={[
-          ['Role', role?.name ?? '—'],
-        ]} />
-        <ReceiverHealth />
-        <div className="btns" role="group" aria-label="Bandwidth">{modes.map(([id, label]) =>
-          <button key={id} type="button" className="btn" aria-pressed={mode === id} onClick={() => setMode(id)}>{label}</button>)}</div>
-        {seeLive ? <>
-          <div className="freq" aria-label="Frequency">{frequency ? mhz(frequency, 6) : '———.———'}</div>
-          <Readout label="System" items={ids.length ? ids : [['System', 'Waiting for data']]} />
-          {show.metrics && snr !== undefined && <Readout label="Signal" items={[['SNR', `${Number(snr).toFixed(1)} dB`]]} />}
-        </> : <p className="empty-row">{mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no live view.'}</p>}
-        {show.spectrum && <RemotePlots spectrum={live.spectrum} waterfall={live.waterfall} constellation={live.constellation}
-          eye={live.eye} samplesPerSymbol={live.eyeSamplesPerSymbol} spanHz={live.spectrumSpanHz} centerHz={live.spectrumCenterHz}
-          markers={[
-            ...(system?.cc_freq_hz ? [{ hz: system.cc_freq_hz as number, kind: 'cc' as const, label: `CC ${mhz(system.cc_freq_hz as number, 4)}` }] : []),
-            ...(system?.vc_freq_hz ? [{ hz: system.vc_freq_hz as number, kind: 'vc' as const, label: `VC ${mhz(system.vc_freq_hz as number, 4)}` }] : []),
-          ]} />}
-        {health && targetReceiver && <RemoteControls key={receiverKey} permissions={permissions} health={health} target={targetReceiver} />}
+  const identityPanel = <>
+    <Head title="Remote receiver" id="remote-system-title">
+      {!mobile && <span className="muted">{role?.name}</span>}
+      <button type="button" className="btn small" onClick={() => void disconnect()}>Disconnect</button>
+    </Head>
+    <Readout label="Connection" items={[['Role', role?.name ?? '—']]} />
+    <ReceiverHealth />
+  </>;
+  const bandwidth = <div className="btns" role="group" aria-label="Bandwidth">{modes.map(([id, label]) =>
+    <button key={id} type="button" className="btn" aria-pressed={mode === id} onClick={() => setMode(id)}>{label}</button>)}</div>;
+  const readout = seeLive ? <>
+    <div className="freq" aria-label="Frequency">{frequency ? mhz(frequency, 6) : '———.———'}{mobile && Boolean(frequency) && <small> MHz</small>}</div>
+    <Readout label="System" items={ids.length ? ids : [['System', 'Waiting for data']]} />
+    {show.metrics && snr !== undefined && <Readout label="Signal" items={[['SNR', `${Number(snr).toFixed(1)} dB`]]} />}
+  </> : <p className="empty-row">{mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no live view.'}</p>;
+  const plots = show.spectrum && <RemotePlots spectrum={live.spectrum} waterfall={live.waterfall} constellation={live.constellation}
+    eye={live.eye} samplesPerSymbol={live.eyeSamplesPerSymbol} spanHz={live.spectrumSpanHz} centerHz={live.spectrumCenterHz}
+    markers={[
+      ...(system?.cc_freq_hz ? [{ hz: system.cc_freq_hz as number, kind: 'cc' as const, label: `CC ${mhz(system.cc_freq_hz as number, 4)}` }] : []),
+      ...(system?.vc_freq_hz ? [{ hz: system.vc_freq_hz as number, kind: 'vc' as const, label: `VC ${mhz(system.vc_freq_hz as number, 4)}` }] : []),
+    ]} />;
+  const controls = health && targetReceiver && <RemoteControls key={receiverKey} title={mobile ? 'Receiver controls' : undefined}
+    permissions={permissions} health={health} target={targetReceiver} />;
+  const talkgroups = (permissions.includes('live.view') || permissions.includes('audio.listen') || permissions.includes('history.events')) && <TalkgroupPicker />;
+  const history = mode !== 'audio' && show.history && <History />;
+  const callControls = (call: (typeof live.calls)[number]) => trunking && targetReceiver && call.state === 2 && call.kind === 2
+    && call.tg_id > 0 && (call.slot === 0 || call.slot === 1)
+    ? <RemoteCallControls key={`${receiverKey}:${call.tg_id}`} slot={call.slot} talkgroup={call.tg_id} target={targetReceiver} /> : null;
+  const calls = <>
+    <Head title="Calls" id="remote-calls-title" />
+    {mode !== 'audio' && live.calls.length ? <table className="grid remote-calls" aria-label="Calls">
+      <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>
+      <tbody>{live.calls.map((call) => {
+        const slot = Number(call.slot) + 1;
+        return <tr key={String(call.callId ?? call.slot)} aria-label={`Slot ${slot} call`} data-live={call.state === 2}>
+          <td>{String(slot).padStart(2, '0')}</td><td>{call.protocol_label || '—'}</td>
+          <td>{target(call)}</td><td>{call.src_id || call.src_text || '—'}</td><td className="wrap">{call.src_label || '—'}</td>
+          <td className={call.state === 2 ? 'ok' : 'muted'}>{call.state === 2 ? 'Receiving' : 'Last heard'}
+            {callControls(call)}
+          </td>
+        </tr>;
+      })}</tbody>
+    </table> : <p className="empty-row">No calls yet.</p>}
+  </>;
+  const events = <>
+    <Head title="Events" id="remote-events-title">{live.events.length}</Head>
+    {seeLive && live.events.length ? <table className="grid" aria-label="Events">
+      <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
+      <tbody>{live.events.slice(0, 50).map((row, index) => <tr key={remoteEventKey(row) ?? index}>
+        <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
+        <td className="wrap">{row.event || 'Decoder event'}</td>
+        <td className="wrap muted">{[eventSource(row), row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.text].filter(Boolean).join(' · ') || '—'}</td>
+      </tr>)}</tbody>
+    </table> : <p className="empty-row">{seeLive ? 'No events yet.' : mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no events.'}</p>}
+  </>;
+  if (mobile) {
+    const receiverDown = health?.up === false;
+    const active = seeLive && !receiverDown ? live.calls.filter((call) => call.state === 2) : [];
+    const lastHeard = seeLive ? live.calls.filter((call) => receiverDown || call.state === 3) : [];
+    const actions = active.flatMap((call) => {
+      const buttons = callControls(call);
+      return buttons ? [<div key={call.callId ?? call.slot}><p className="note">{target(call)} · Slot {Number(call.slot) + 1}</p>{buttons}</div>] : [];
+    });
+    return <div className="page mobile-receiver">
+      <section className="mobile-receiver-status" aria-labelledby="remote-system-title">
+        {identityPanel}
+        {readout}
+        {show.audio && <EnableAudio />}
       </section>
-      <section aria-labelledby="remote-calls-title">
-        {show.audio && <AudioSection />}
-        {(permissions.includes('live.view') || permissions.includes('audio.listen') || permissions.includes('history.events')) && <TalkgroupPicker />}
-        {mode !== 'audio' && <AlertSection />}
-        {mode !== 'audio' && show.history && <History />}
-        <RemoteRecordings />
-        <Head title="Calls" id="remote-calls-title" />
-        {mode !== 'audio' && live.calls.length ? <table className="grid" aria-label="Calls">
-          <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>
-          <tbody>{live.calls.map((call) => <tr key={String(call.callId ?? call.slot)} aria-label={`Slot ${Number(call.slot) + 1} call`} data-live={call.state === 2}>
-            <td>{String(Number(call.slot) + 1).padStart(2, '0')}</td><td>{call.protocol_label || '—'}</td>
-            <td>{target(call)}</td><td>{call.src_id || call.src_text || '—'}</td>
-            <td className="wrap">{call.src_label || '—'}</td><td className={call.state === 2 ? 'ok' : 'muted'}>{call.state === 2 ? 'Receiving' : 'Last heard'}
-              {trunking && targetReceiver && call.state === 2 && call.kind === 2 && call.tg_id > 0 && (call.slot === 0 || call.slot === 1)
-                && <RemoteCallControls key={`${receiverKey}:${call.tg_id}`} slot={call.slot} talkgroup={call.tg_id} target={targetReceiver} />}
-            </td>
-          </tr>)}</tbody>
-        </table> : <p className="empty-row">No calls yet.</p>}
-        <Head title="Events" id="remote-events-title">{live.events.length}</Head>
-        {seeLive && live.events.length ? <table className="grid" aria-label="Events">
-          <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
-          <tbody>{live.events.slice(0, 50).map((row, index) => <tr key={remoteEventKey(row) ?? index}>
-            <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
-            <td className="wrap">{row.event || 'Decoder event'}</td>
-            <td className="wrap muted">{[eventSource(row), row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.text].filter(Boolean).join(' · ') || '—'}</td>
-          </tr>)}</tbody>
-        </table> : <p className="empty-row">{seeLive ? 'No events yet.' : mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no events.'}</p>}
-      </section>
-    </div>
-  </div>;
+      {(seeLive || show.audio) && <CurrentCalls calls={seeLive ? active : playing} names={names} showSource={seeLive} />}
+      <MobileDisclosure title="Controls" caption={modes.find(([id]) => id === mode)?.[1]}>
+        {show.audio && <AudioSection mobile />}
+        {talkgroups}
+        <section aria-labelledby="remote-bandwidth-title"><Head title="Bandwidth" id="remote-bandwidth-title" />{bandwidth}</section>
+        {mode !== 'audio' && <AlertSection mobile />}
+        {controls}
+        {actions.length > 0 && <section aria-labelledby="remote-active-controls-title">
+          <Head title="Active call controls" id="remote-active-controls-title" />{actions}
+        </section>}
+      </MobileDisclosure>
+      {show.audio && seeLive && <Readout label="Audio status" items={[['Audible', audibleLabel(playing, names)]]} />}
+      {lastHeard.length > 0 && <section aria-labelledby="remote-last-heard-title">
+        <Head title="Last heard" id="remote-last-heard-title" />
+        <ul className="lines">{lastHeard.map((call) => <li key={call.callId ?? call.slot}>
+          <span>{target(call)} · Slot {Number(call.slot) + 1}{call.protocol_label && ` · ${call.protocol_label}`}</span>
+          {call.src_id > 0 && <span className="muted">Radio {call.src_id}{call.src_label && ` · ${call.src_label}`}</span>}
+        </li>)}</ul>
+      </section>}
+      {mode !== 'audio' && <RecentAlerts mobile />}
+      {(show.spectrum || seeLive) && <MobileDisclosure title={show.spectrum ? 'Signal and events' : 'Events'}>
+        {plots}{seeLive && events}
+      </MobileDisclosure>}
+      {(history || permissions.includes('history.recordings')) && <MobileDisclosure title={history && permissions.includes('history.recordings')
+        ? 'History and recordings' : history ? 'History' : 'Recordings'}>
+        {history}<RemoteRecordings />
+      </MobileDisclosure>}
+    </div>;
+  }
+  return <div className="page"><div className="page-grid">
+    <section aria-labelledby="remote-system-title">{identityPanel}{bandwidth}{readout}{plots}{controls}</section>
+    <section aria-labelledby="remote-calls-title">
+      {show.audio && <AudioSection />}
+      {talkgroups}
+      {mode !== 'audio' && <AlertSection />}
+      {history}<RemoteRecordings />
+      {calls}{events}
+    </section>
+  </div></div>;
 }
 
-export function RemotePage({ invite }: { invite?: InternetInvite }) {
+export function RemotePage({ invite, mobile = false }: { invite?: InternetInvite; mobile?: boolean }) {
   const phase = useRemote((state) => state.phase);
   const [fromHash, setFromHash] = useState<InternetInvite>();
   // Works wherever the page is mounted (desktop tab or the remote-only client): a link opened in an open tab redeems at once.
   useEffect(() => onJoinLink(setFromHash), []);
-  return phase === 'connected' ? <View /> : <Connect opened={fromHash ?? invite ?? pendingJoin()} />;
+  return phase === 'connected' ? <View mobile={mobile} /> : <Connect opened={fromHash ?? invite ?? pendingJoin()} />;
 }

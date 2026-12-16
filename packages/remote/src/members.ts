@@ -16,8 +16,10 @@ export interface MemberInput {
   clientKey: string;
   name: string;
   role: string;
-  /** Guests: ms since the epoch. */
+  /** Membership deadline, in ms since the epoch. */
   expiresAt?: number;
+  inviteId?: string;
+  inviteName?: string;
   /** Members listed by the account directory carry the definition of a custom role with them. */
   source?: 'internet';
   userId?: string;
@@ -78,6 +80,8 @@ export class MembersStore {
       clientKey, role: member.role, name: clean(member.name, 'Device'), addedAt: existing?.addedAt ?? this.now(),
       ...(existing?.lastSeen === undefined ? {} : { lastSeen: existing.lastSeen }),
       ...(member.expiresAt === undefined ? {} : { expiresAt: member.expiresAt }),
+      ...(member.inviteId ? { inviteId: member.inviteId } : {}),
+      ...(member.inviteName ? { inviteName: member.inviteName } : {}),
       ...(member.source ? { source: member.source } : {}),
       ...(member.userId ? { userId: member.userId } : {}),
       ...(roleDef ? { roleDef } : {}),
@@ -95,13 +99,15 @@ export class MembersStore {
     const invites = tx.objectStore('invites');
     const now = this.now();
     const before = await members.get(clientKey);
-    const current = before && !this.expired(before) ? before : undefined;
+    const revoked = before?.boundInvite && (!before.inviteId || !(await invites.get(before.inviteId)));
+    const current = before && !revoked && !this.expired(before) ? before : undefined;
     const invite = inviteId === undefined ? undefined : await invites.get(inviteId);
     const used = invite?.usedBy?.includes(clientKey) ?? false;
     let reason: string | undefined;
     if (await tx.objectStore('bans').get(deviceBanId(clientKey))) reason = 'This device is banned by the host.';
     else if (before?.source) reason = 'This device does not have a LAN role.';
-    else if (inviteId && (!invite || invite.expires <= now || (used ? !current : usedUp(invite)))) {
+    else if (inviteId && (!invite || inviteExpired(invite, now)
+      || (used ? !current || ((invite.boundAccess || current.boundInvite) && current.inviteId !== invite.id) : usedUp(invite)))) {
       reason = 'The invite is unknown, already used or expired.';
     } else if (!invite && !current) reason = 'This device has no invite and is not a member.';
     const role = invite && !used ? invite.role : current?.role;
@@ -109,12 +115,22 @@ export class MembersStore {
       reason = 'This device does not have a LAN role.';
     }
     if (reason || !role) { await tx.done; throw new Error(reason ?? 'This device does not have a LAN role.'); }
-    if (current && (!invite || used)) { await tx.done; return { member: current, changed: false }; }
+    const deviceName = clean(name, 'Device');
+    if (current && (!invite || used)) {
+      const member = { ...current, name: deviceName };
+      if (deviceName !== current.name) await members.put(member);
+      await tx.done;
+      return { member, changed: false };
+    }
 
-    const expiresAt = invite?.guestSeconds && (!current || current.expiresAt !== undefined)
-      ? (current?.expiresAt ?? now + invite.guestSeconds * 1000) : current?.expiresAt;
-    const member: MemberRecord = { clientKey, name: clean(name, 'Device'), role, addedAt: before?.addedAt ?? now,
-      ...(before?.lastSeen !== undefined && { lastSeen: before.lastSeen }), ...(expiresAt !== undefined && { expiresAt }) };
+    const guestDeadline = invite?.guestSeconds ? now + invite.guestSeconds * 1000 : undefined;
+    const deadline = invite?.boundAccess
+      ? Math.min(invite.expires ?? Infinity, guestDeadline ?? Infinity)
+      : current?.expiresAt ?? (current ? undefined : guestDeadline);
+    const member: MemberRecord = { clientKey, name: deviceName, role, addedAt: before?.addedAt ?? now,
+      ...(before?.lastSeen !== undefined && { lastSeen: before.lastSeen }),
+      ...(deadline !== undefined && Number.isFinite(deadline) && { expiresAt: deadline }),
+      ...(invite && { inviteId: invite.id }), ...(invite?.boundAccess && { boundInvite: true }) };
     await members.put(member);
     if (invite) await invites.put(useInvite(invite, clientKey, now));
     await tx.done;
@@ -148,12 +164,29 @@ export class MembersStore {
     return Boolean(existing);
   }
 
-  /** Whether the membership has ended (guests). */
+  /** Do not delete a replacement membership when an old connection reaches its deadline. */
+  async removeExpired(clientKey: string) {
+    const tx = this.db.transaction('members', 'readwrite');
+    const existing = await tx.store.get(clientKey);
+    if (existing && this.expired(existing)) await tx.store.delete(clientKey);
+    await tx.done;
+  }
+
+  async removeInternetInvite(inviteId: string) {
+    const tx = this.db.transaction('members', 'readwrite');
+    for (const member of await tx.store.getAll()) {
+      if (member.source === 'internet' && member.inviteId === inviteId) await tx.store.delete(member.clientKey);
+    }
+    await tx.done;
+  }
+
+  /** Whether the membership deadline has passed. */
   expired(member: MemberRecord): boolean { return member.expiresAt !== undefined && member.expiresAt <= this.now(); }
 }
 
 export const maxInviteUses = 100;
 const usedUp = (invite: InviteRecord) => (invite.useCount ?? (invite.used ? 1 : 0)) >= (invite.maxUses ?? 1);
+const inviteExpired = (invite: InviteRecord, now: number) => invite.expires !== null && invite.expires <= now;
 const useInvite = (invite: InviteRecord, clientKey: string, now: number): InviteRecord => {
   const useCount = (invite.useCount ?? (invite.used ? 1 : 0)) + 1;
   return { ...invite, useCount, usedBy: [...(invite.usedBy ?? []), clientKey].slice(-maxInviteUses),
@@ -170,23 +203,35 @@ export class InviteStore {
     if (invite.guestSeconds !== undefined && (!Number.isInteger(invite.guestSeconds) || invite.guestSeconds < 60 || invite.guestSeconds > 30 * 86400)) {
       throw new RangeError('Invalid guest duration.');
     }
+    if (invite.expires === null ? !invite.boundAccess : !Number.isSafeInteger(invite.expires)) throw new RangeError('Invalid invite expiry.');
+    const inviteName = clean(invite.inviteName ?? '', '');
+    const hostComment = (invite.hostComment ?? '').trim().slice(0, 500);
     const tx = this.db.transaction('invites', 'readwrite');
     // Expired invites are of no use to anyone; drop them as new ones are made.
-    for (const old of await tx.store.getAll()) if (old.expires <= this.now()) await tx.store.delete(old.id);
-    await tx.store.put({ ...invite, maxUses });
+    for (const old of await tx.store.getAll()) if (inviteExpired(old, this.now())) await tx.store.delete(old.id);
+    await tx.store.put({ ...invite, inviteName, hostComment, maxUses });
     await tx.done;
   }
 
-  /** Invites that can still be used, newest first. */
+  /** Usable invites and new invites whose admitted devices can still be revoked. */
   async list(): Promise<InviteRecord[]> {
-    return (await this.db.getAll('invites')).filter((invite) => invite.expires > this.now() && !usedUp(invite)).sort((a, b) => b.expires - a.expires);
+    return (await this.db.getAll('invites')).filter((invite) => !inviteExpired(invite, this.now()) && (invite.boundAccess || !usedUp(invite)))
+      .sort((a, b) => (b.expires ?? Number.MAX_SAFE_INTEGER) - (a.expires ?? Number.MAX_SAFE_INTEGER));
   }
 
-  /** Revokes an invite. */
+  get(id: string) { return this.db.get('invites', id); }
+
+  /** Revokes an invite and deletes only memberships still bound to it. */
   async remove(id: string): Promise<boolean> {
-    const tx = this.db.transaction('invites', 'readwrite');
-    const existing = await tx.store.get(id);
-    if (existing) await tx.store.delete(id);
+    const tx = this.db.transaction(['invites', 'members'], 'readwrite');
+    const invites = tx.objectStore('invites');
+    const existing = await invites.get(id);
+    if (existing) await invites.delete(id);
+    const members = tx.objectStore('members');
+    if (existing?.boundAccess) for (const clientKey of existing.usedBy ?? []) {
+      const member = await members.get(clientKey);
+      if (member?.boundInvite && member.inviteId === id) await members.delete(clientKey);
+    }
     await tx.done;
     return Boolean(existing);
   }
@@ -194,7 +239,7 @@ export class InviteStore {
   /** The invite if it exists, has not expired and is not used up (or `clientKey` already used it). */
   async check(id: string, clientKey?: string): Promise<InviteRecord | undefined> {
     const invite = await this.db.get('invites', id);
-    if (!invite || invite.expires <= this.now()) return undefined;
+    if (!invite || inviteExpired(invite, this.now())) return undefined;
     return !usedUp(invite) || (clientKey !== undefined && invite.usedBy?.includes(clientKey)) ? invite : undefined;
   }
 
@@ -203,7 +248,7 @@ export class InviteStore {
     const tx = this.db.transaction('invites', 'readwrite');
     const invite = await tx.store.get(id);
     let result: InviteRecord | undefined;
-    if (invite && invite.expires > this.now()) {
+    if (invite && !inviteExpired(invite, this.now())) {
       if (invite.usedBy?.includes(clientKey)) result = invite;
       else if (!usedUp(invite)) {
         result = useInvite(invite, clientKey, this.now());

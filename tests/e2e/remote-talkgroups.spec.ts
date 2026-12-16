@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
-import { expectConnected, openApp, pair, replay } from './remote-helpers';
+import { expectConnected, openApp, openShare, pair, remoteControls, replay } from './remote-helpers';
 
 const picker = (page: Page) => page.getByRole('region', { name: 'Talkgroups' });
+const calls = (page: Page) => page.getByRole('region', { name: 'Current calls' });
 const level = (page: Page) => page.evaluate(() => (window as unknown as { dsdwebRemote: { level(): number } }).dsdwebRemote.level());
 
 async function select(page: Page, id: number, mix = false) {
@@ -27,7 +28,6 @@ async function replayFor(host: Page, allowed: Page, excluded: Page, fixture: str
   // The previous WebRTC call may still be draining in the receiver's jitter buffer.
   await expect.poll(() => level(excluded), { timeout: 6000, intervals: [100] }).toBeLessThan(0.003);
   await replay(host, fixture, mode);
-  const table = allowed.getByRole('table', { name: 'Calls', exact: true });
   let loudestExcluded = 0;
   const unexpected: string[] = [];
   let ended = false;
@@ -35,15 +35,17 @@ async function replayFor(host: Page, allowed: Page, excluded: Page, fixture: str
   const sampleExcluded = async () => {
     do {
       loudestExcluded = Math.max(loudestExcluded, await level(excluded));
-      unexpected.push(...await excluded.getByRole('table', { name: 'Calls', exact: true }).getByRole('row').allTextContents());
+      unexpected.push(...await calls(excluded).getByRole('article').allTextContents());
       await new Promise((resolve) => setTimeout(resolve, 80));
     } while (!ended);
   };
-  await Promise.all([done, sampleExcluded(), (async () => {
-    await expect.poll(() => level(allowed), { timeout: 12_000, intervals: [100] }).toBeGreaterThan(0.01);
-    await expect(table.getByText(`TG ${tg}`, { exact: true })).toBeVisible();
-    await expect(allowed.getByLabel('Audio status').getByText(/packets/)).toBeVisible();
-  })()]);
+  await Promise.all([
+    done,
+    sampleExcluded(),
+    expect.poll(() => level(allowed), { timeout: 12_000, intervals: [100] }).toBeGreaterThan(0.01),
+    expect(calls(allowed).getByRole('article').locator('dd strong').first()).toHaveText(String(tg)),
+    expect(allowed.getByLabel('Audio details').getByText(/packets/)).toBeVisible(),
+  ]);
   expect(unexpected).toEqual([]);
   expect(loudestExcluded).toBeLessThan(0.003);
 }
@@ -58,6 +60,9 @@ test('two clients receive different replay talkgroups, edit in place, and restor
   try {
     await pair(host.page, a.page, 'Listener', 'First listener');
     await pair(host.page, b.page, 'Listener', 'Second listener');
+    await Promise.all([a.page, b.page].map((client) => remoteControls(client).click()));
+    await expect(b.page.getByRole('region', { name: 'Receiver controls' })).toHaveCount(0);
+    await expect(b.page.getByRole('button', { name: /^(Tune|Take lock|Request lock|Release lock|Enable trunking|Disable trunking|Skip|Lock out)$/ })).toHaveCount(0);
     await select(a.page, 1);
     await select(b.page, 100, true);
     await Promise.all([resume(a.page), resume(b.page)]);
@@ -65,17 +70,18 @@ test('two clients receive different replay talkgroups, edit in place, and restor
     await replayFor(host.page, b.page, a.page, 'dmr_voice_synth', 100, 'dmr');
 
     await b.page.getByRole('button', { name: 'Audio only' }).click();
-    await expect(b.page.getByRole('table', { name: 'Calls', exact: true })).toHaveCount(0);
+    await expect(calls(b.page).getByText(/Radio ID/)).toHaveCount(0);
     await expect(picker(b.page).getByLabel('Talkgroup audio mode')).toHaveValue('mix');
     await picker(a.page).getByRole('button', { name: /Remove .*1/ }).click();
     await picker(a.page).getByRole('button', { name: 'Apply receive preferences' }).click();
     await expect(picker(a.page).getByRole('button', { name: 'Apply receive preferences' })).toBeDisabled();
     await expect(picker(a.page).getByLabel('Selected talkgroups')).toHaveCount(0);
-    await expect(a.page.getByRole('table', { name: 'Calls', exact: true })).toHaveCount(0);
+    await expect(calls(a.page).getByText('No current calls.')).toBeVisible();
 
     await b.page.reload();
     await b.page.getByRole('button', { name: 'Reconnect to Roof receiver' }).click();
     await expectConnected(b.page, host.page);
+    await remoteControls(b.page).click();
     await expect(picker(b.page).getByLabel('Receive talkgroups')).toHaveValue('only');
     await expect(picker(b.page).getByRole('button', { name: 'Remove TG 100' })).toBeVisible();
     await expect(picker(b.page).getByLabel('Talkgroup audio mode')).toHaveValue('mix');
@@ -91,9 +97,34 @@ test('a Feed cannot widen its host role by entering a talkgroup ID', async ({ br
   const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`)]);
   try {
     await pair(host.page, client.page, 'Feed', 'Limited listener');
+    await remoteControls(client.page).click();
     await select(client.page, 1);
     await expect(picker(client.page).getByText('Applied. Some requested groups are outside your role.')).toBeVisible();
     await expect(picker(client.page).getByLabel('Known talkgroup')).toHaveCount(0);
-    await expect(client.page.getByRole('table', { name: 'Calls', exact: true })).toHaveCount(0);
+    await expect(calls(client.page).getByText('No current calls.')).toBeVisible();
+  } finally { await Promise.all([host.context.close(), client.context.close()]); }
+});
+
+test('a phone receiving an audio-only role shows the granted talkgroup without source metadata', async ({ browser }, info) => {
+  const url = String(info.config.metadata.previewURL);
+  const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`, true, undefined, {
+    viewport: { width: 360, height: 844 }, isMobile: true, hasTouch: true,
+  })]);
+  try {
+    await openShare(host.page);
+    await host.page.getByRole('button', { name: 'Copy Feed' }).click();
+    const editor = host.page.getByRole('form', { name: 'Role editor' });
+    await editor.getByLabel('Role name').fill('One talkgroup feed');
+    await editor.getByLabel('Role talkgroups').fill('1');
+    await editor.getByRole('button', { name: 'Save role' }).click();
+    await expect(host.page.getByText('Role saved.')).toBeVisible();
+    await pair(host.page, client.page, 'One talkgroup feed', 'Phone');
+    await resume(client.page);
+    await replay(host.page, 'p25p1_c4fm_vc');
+    const call = calls(client.page).getByRole('article');
+    await expect(call).toHaveCount(1);
+    await expect(call.locator('dd strong')).toHaveText('1');
+    await expect(call.getByText('Talkgroup', { exact: true })).toBeVisible();
+    await expect(call.getByText(/Radio ID|Transmitting/)).toHaveCount(0);
   } finally { await Promise.all([host.context.close(), client.context.close()]); }
 });

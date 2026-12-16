@@ -3,6 +3,7 @@ import { builtinRoles, createInvite, keyFingerprint, lanPairingEndpoint, serveLa
 import { useEffect, useState } from 'react';
 import { AuditSection } from './audit-section';
 import { InternetShare } from './internet-share';
+import { initialInviteFields, InviteFields } from './invite-fields';
 import { QrCode } from './qr-code';
 import { ExtraReceivers, HostDashboard } from './host-dashboard';
 import { RolesEditor, roleOptions, type RoleEntry } from './roles-editor';
@@ -30,10 +31,8 @@ export function SharePanel() {
   const [role, setRole] = useState('listener');
   const [custom, setCustom] = useState<RoleEntry[]>([]);
   const [openInvites, setOpenInvites] = useState<InviteRecord[]>([]);
-  const [hours, setHours] = useState(24);
+  const [fields, setFields] = useState(initialInviteFields);
   const [uses, setUses] = useState(1);
-  const [guest, setGuest] = useState(false);
-  const [guestMinutes, setGuestMinutes] = useState(60);
   const [typeFilter, setTypeFilter] = useState('');
   const [memberFilter, setMemberFilter] = useState('');
   const [label, setLabel] = useState('');
@@ -115,29 +114,30 @@ export function SharePanel() {
           void invites.run(async () => {
             if (!enabled || !bridge || !bridgeReady) throw new Error('Connect the LAN pairing bridge first.');
             if (!(await service.roles.resolve(role))) throw new Error('Unknown role.');
-            const { invite: made, text } = await createInvite(service.identity, { role, label, ttlMs: hours * 3600_000, endpoint: bridge.endpoint });
-            await service.invites.add({ id: made.id, role: made.role, label: made.label, expires: made.expires, maxUses: uses, ...(guest ? { guestSeconds: guestMinutes * 60 } : {}) });
+            const { hours, noExpiry, guest, guestMinutes, inviteName, hostComment } = fields;
+            const { invite: made, text } = await createInvite(service.identity, { role, label, ttlMs: noExpiry ? null : hours * 3600_000, endpoint: bridge.endpoint });
+            await service.invites.add({ id: made.id, role: made.role, label: made.label, expires: made.expires, maxUses: uses,
+              boundAccess: true, inviteName, hostComment, ...(guest ? { guestSeconds: guestMinutes * 60 } : {}) });
             setInvite(text);
             setOpenInvites(await service.invites.list());
-          }, `Invite created. It works for ${uses} device${uses === 1 ? '' : 's'} and expires in ${hours} hours${guest ? `; guests stay ${guestMinutes} minutes` : ''}.`);
+          }, 'Invite created.');
         }}>
           <Row label="Role"><RoleSelect label="Invite role" value={role} onChange={setRole} custom={custom} /></Row>
-          <Row label="Valid (hours)"><input type="number" aria-label="Invite validity in hours" min={1} max={720} value={hours} onChange={(event) => setHours(Math.max(1, Math.min(720, Number(event.target.value) || 1)))} /></Row>
           <Row label="Uses"><input type="number" aria-label="Invite uses" min={1} max={100} value={uses} onChange={(event) => setUses(Math.max(1, Math.min(100, Number(event.target.value) || 1)))} /></Row>
-          <Row label="Guest"><span><input type="checkbox" aria-label="Guest invite" checked={guest} onChange={(event) => setGuest(event.target.checked)} /> Membership ends by itself</span></Row>
-          {guest && <Row label="Guest minutes"><input type="number" aria-label="Guest minutes" min={1} max={43200} value={guestMinutes} onChange={(event) => setGuestMinutes(Math.max(1, Math.min(43200, Number(event.target.value) || 1)))} /></Row>}
-          <Row label="Name"><input type="text" aria-label="Receiver name" value={label} maxLength={64} placeholder="Shown to the invited device"
+          <Row label="Receiver name"><input type="text" aria-label="Receiver name" value={label} maxLength={64} placeholder="Shown to the invited device"
             onChange={(event) => setLabel(event.target.value)} /></Row>
+          <InviteFields fields={fields} onChange={setFields} />
           <div className="btns single"><button className="btn" type="submit" disabled={!enabled || !bridgeReady || invites.busy || !label.trim()}>Create invite</button></div>
         </form>
         <Outcome message={invites.message} error={invites.error} />
         {openInvites.length > 0 && <table className="grid" aria-label="Open invites">
-          <thead><tr><th>Name</th><th>Role</th><th>Used</th><th>Expires</th><th /></tr></thead>
+          <thead><tr><th>Invite name</th><th>Receiver name</th><th>Role</th><th>Used</th><th>Expires</th><th /></tr></thead>
           <tbody>{openInvites.map((row) => <tr key={row.id}>
-            <td className="wrap">{row.label}{row.guestSeconds ? ' · guest' : ''}</td><td>{roleLabel(row.role, custom)}</td><td>{row.useCount ?? 0}/{row.maxUses ?? 1}</td>
-            <td className="muted">{when(row.expires)}</td>
-            <td><button type="button" className="btn small" aria-label={`Revoke invite ${row.label}`}
-              onClick={() => void actions.run(async () => { await service.invites.remove(row.id); setOpenInvites(await service.invites.list()); }, 'Invite revoked.')}>Revoke</button></td>
+            <td className="wrap">{row.inviteName || '—'}{row.hostComment && <><br /><span className="muted">{row.hostComment}</span></>}</td>
+            <td className="wrap">{row.label}</td><td>{roleLabel(row.role, custom)}{row.guestSeconds ? ` · guest ${row.guestSeconds / 60} min` : ''}</td><td>{row.useCount ?? 0}/{row.maxUses ?? 1}</td>
+            <td className="muted">{row.expires === null ? 'No expiry' : when(row.expires)}</td>
+            <td><button type="button" className="btn small" aria-label={`Revoke invite ${row.inviteName || row.label}`}
+              onClick={() => void actions.run(() => service.revokeLanInvite(row.id), 'Invite revoked.')}>Revoke</button></td>
           </tr>)}</tbody>
         </table>}
         {invite && <div className="invite">
@@ -161,7 +161,7 @@ export function SharePanel() {
             <td className="muted" title={member.clientKey}>{short(member.clientKey)}</td>
             <td>{member.source === 'internet' ? roleLabel(member.role, custom)
               : <RoleSelect label={`Role of ${member.name}`} value={member.role} custom={custom} onChange={(next) => void actions.run(() => service.setRole(member.clientKey, next), 'Role changed.')} />}</td>
-            <td className="muted">{online.has(member.clientKey) ? 'now' : when(member.lastSeen)}{member.expiresAt ? ` · guest until ${new Date(member.expiresAt).toLocaleString()}` : ''}</td>
+            <td className="muted">{online.has(member.clientKey) ? 'now' : when(member.lastSeen)}{member.expiresAt ? ` · access until ${new Date(member.expiresAt).toLocaleString()}` : ''}</td>
             <td><div className="btns">
               {member.source !== 'internet' &&
               <button type="button" className="btn small" aria-label={`Remove ${member.name}`}
