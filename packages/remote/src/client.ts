@@ -4,7 +4,7 @@ import { fromBase64Url, randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
 import { defaultReceiverId } from './permissions';
 import {
-  decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type RoleSummary, type Topic,
+  decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type ReceiverTarget, type RoleSummary, type Topic,
 } from './protocol';
 import { recordingAccess, recordingChunk, recordingChunkBytes, recordingOpened } from './recordings';
 
@@ -52,6 +52,7 @@ export class ClientConnection {
   #lastAudible?: Audible;
   readonly #rtc: ((sdp: string) => void)[] = [];
   readonly #health: ((health: Health) => void)[] = [];
+  readonly #roles: ((role: RoleSummary) => void)[] = [];
   readonly #receivers: ((receivers: Receivers) => void)[] = [];
   readonly #recordingAccess = new Set<(allowed: boolean) => void>();
   readonly #names: ((talkgroups: { id: number; name: string }[]) => void)[] = [];
@@ -72,6 +73,7 @@ export class ClientConnection {
   }
 
   get role(): RoleSummary | undefined { return this.#role; }
+  onRole(listener: (role: RoleSummary) => void) { this.#roles.push(listener); }
   onLive(listener: (frame: Live) => void) { this.#live.push(listener); }
   onSpectrum(listener: (frame: Spectrum) => void) { this.#spectrum.push(listener); }
   onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
@@ -155,8 +157,8 @@ export class ClientConnection {
   onLock(listener: (state: LockStateMessage) => void) { this.#lockListeners.push(listener); }
 
   /** Asks the host for the control lock, gives it up, or (members.manage) takes it over. */
-  async lock(action: 'request' | 'release' | 'takeover', timeoutMs = 15_000): Promise<string | undefined> {
-    const reply = await this.#call({ ...envelope('lock'), id: this.#id(), action }, timeoutMs);
+  async lock(action: 'request' | 'release' | 'takeover', timeoutMs = 15_000, target = this.#target()): Promise<string | undefined> {
+    const reply = await this.#call({ ...envelope('lock'), id: this.#id(), action, ...(target && { target }) }, timeoutMs);
     if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
     if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
     return (reply.result as { status?: string } | undefined)?.status;
@@ -226,12 +228,18 @@ export class ClientConnection {
   }
 
   /** Sends a control request and resolves with the host's result, or rejects with its refusal. */
-  request(command: string, params?: Record<string, unknown>, timeoutMs = 15_000): Promise<unknown> {
-    return this.#call({ ...envelope('request'), id: this.#id(), command, ...(params ? { params } : {}) }, timeoutMs).then((reply) => {
+  request(command: string, params?: Record<string, unknown>, timeoutMs = 15_000, target = this.#target()): Promise<unknown> {
+    return this.#call({ ...envelope('request'), id: this.#id(), command, ...(params ? { params } : {}), ...(target && { target }) }, timeoutMs).then((reply) => {
       if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
       if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
       return reply.result;
     });
+  }
+
+  #target(): ReceiverTarget | undefined {
+    const context = this.#receiverContext;
+    if (context?.selection !== undefined) return { receiver: context.current, selection: context.selection };
+    return undefined;
   }
 
   async history(kind: 'events' | 'recordings', page: { before?: number; limit?: number } = {}, timeoutMs = 15_000) {
@@ -279,6 +287,7 @@ export class ClientConnection {
     }
     if (!this.#role) return;
     switch (message.type) {
+      case 'ready': this.#role = message.role; this.#roles.forEach((listener) => listener(message.role)); return;
       case 'live': this.#live.forEach((listener) => listener(message)); return;
       case 'audible': this.#lastAudible = message; this.#audible.forEach((listener) => listener(message)); return;
       case 'health': {

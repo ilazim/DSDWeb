@@ -123,7 +123,8 @@ export function filterHistoryItem(role: Role, kind: 'events' | 'recordings', ite
 
 const bit = z.union([z.literal(0), z.literal(1)]);
 const value = <T extends z.ZodType>(schema: T) => z.strictObject({ value: schema });
-const csv = z.string().max(64 * 1024);
+const csv = z.strictObject({ csv: z.string().min(1).max(64 * 1024) });
+const slot = z.strictObject({ value: bit, talkgroup: z.number().int().min(1).max(0xffffff).optional() });
 const none = z.strictObject({}).or(z.undefined());
 const hz = z.number().int().min(1).max(6_000_000_000);
 
@@ -133,19 +134,21 @@ interface CommandRule { permission: Permission; params: z.ZodType }
 const commands: Record<string, CommandRule> = {
   rtl_set_freq: { permission: 'control.tune', params: value(hz) },
   manual_tune: { permission: 'control.tune', params: value(hz) },
-  rtl_set_gain: { permission: 'control.tune', params: value(z.number().int().min(0).max(1000)) },
-  rtl_set_ppm: { permission: 'control.tune', params: value(z.number().int().min(-1000).max(1000)) },
+  rtl_set_gain: { permission: 'control.tune', params: value(z.number().int().min(0).max(49)) },
+  rtl_set_ppm: { permission: 'control.tune', params: value(z.number().int().min(-300).max(300)) },
   rtl_set_auto_ppm: { permission: 'control.tune', params: value(bit) },
   trunk_set: { permission: 'control.trunking', params: value(bit) },
   tg_hold_set: { permission: 'control.trunking', params: value(z.number().int().min(0).max(0xffffff)) },
-  skip_slot: { permission: 'control.trunking', params: value(bit) },
-  lockout_slot: { permission: 'control.trunking', params: value(bit) },
-  import_group_list: { permission: 'control.lists', params: z.union([value(csv), z.strictObject({ csv })]) },
-  import_channel_map: { permission: 'control.lists', params: z.union([value(csv), z.strictObject({ csv })]) },
+  skip_slot: { permission: 'control.trunking', params: slot },
+  lockout_slot: { permission: 'control.trunking', params: slot },
+  import_group_list: { permission: 'control.lists', params: csv },
+  import_channel_map: { permission: 'control.lists', params: csv },
   import_group_list_clear: { permission: 'control.lists', params: none },
   import_channel_map_clear: { permission: 'control.lists', params: none },
   all_mutes_toggle: { permission: 'control.session', params: none },
   quit: { permission: 'control.session', params: none },
+  'session.start': { permission: 'control.session', params: none },
+  'session.set_mode': { permission: 'control.session', params: z.strictObject({ mode: z.string().regex(/^[a-z0-9-]{1,32}$/) }) },
   // Reads of live state need `live.view`; `get` is limited to the topics the live filter already covers.
   get: { permission: 'live.view', params: z.strictObject({ what: z.enum(['status', 'call', 'system', 'metrics', 'quality']) }) },
 };

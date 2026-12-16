@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import 'fake-indexeddb/auto';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { ClientConnection, type Health } from './client';
 import { openHostDb } from './host-db';
 import { HostConnection } from './host';
 import { HostService } from './host-service';
 import { generateIdentity } from './identity';
+import { ControlLock } from './lock';
 import { builtinRoles, mayChooseReceiver } from './permissions';
 import { decodeHostMessage, encodeMessage, envelope, type ReceiverEntry } from './protocol';
 import { linkPair } from './testing';
@@ -46,6 +47,64 @@ test('a health frame carries only receiver identity, input, uptime and decode ag
   expect(decodeHostMessage(JSON.stringify({ ...health, lastDecodeAgoMs: -1 }))).toMatchObject({ ok: false });
   expect(decodeHostMessage(JSON.stringify({ ...health, input: 'file.mp3' }))).toMatchObject({ ok: false });
   expect(decodeHostMessage(JSON.stringify({ ...health, token: 'bad' }))).toMatchObject({ ok: false });
+});
+
+test('stale control and lock targets cannot act on a fallback receiver or an earlier visit to the same receiver', async () => {
+  const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const { host, client } = linkPair();
+  const main: ReceiverEntry = { id: 'main', name: 'Main', input: 'iq', up: true };
+  const spare = { ...main, id: 'spare', name: 'Spare' };
+  let receivers = [main, spare];
+  const mainLock = new ControlLock();
+  const spareLock = new ControlLock();
+  const execute = vi.fn(async () => ({ status: 'started' }));
+  const session = new HostConnection({ link: host, identity, authorize: () => builtinRoles.owner, execute,
+    receivers: { defaultId: main.id, list: () => receivers }, lockFor: (id) => id === 'main' ? mainLock : spareLock });
+  const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+  try {
+    await connection.connect();
+    await connection.chooseReceiver('spare');
+    const old = { receiver: 'spare', selection: 1 };
+    await connection.chooseReceiver('main');
+    await connection.chooseReceiver('spare');
+    await expect(connection.request('session.start', undefined, undefined, old)).rejects.toMatchObject({ code: 'denied' });
+    await expect(connection.request('session.start')).resolves.toEqual({ status: 'started' });
+    expect(execute).toHaveBeenCalledWith('session.start', undefined, expect.objectContaining({ receiver: 'spare' }));
+    receivers = [main];
+    session.recheckReceiver();
+    const removed = { receiver: 'spare', selection: 3 };
+    await expect(connection.request('rtl_set_freq', { value: 390_000_000 }, undefined, removed)).rejects.toMatchObject({ code: 'denied' });
+    await expect(connection.lock('takeover', undefined, removed)).rejects.toMatchObject({ code: 'denied' });
+    client.reliable.send(encodeMessage({ ...envelope('request'), id: 'old', command: 'quit' }));
+    await Promise.resolve();
+    expect(JSON.parse(host.reliable.sent.at(-1)!)).toMatchObject({ id: 'old', ok: false, error: { code: 'denied' } });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(mainLock.snapshot().holder).toBeUndefined();
+  } finally { session.close(); }
+});
+
+test('an asynchronous session action loses its grant when the controller releases and reacquires it or disconnects', async () => {
+  const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const { host, client } = linkPair();
+  const lock = new ControlLock();
+  let stillAllowed: (() => boolean) | undefined;
+  const session = new HostConnection({ link: host, identity, authorize: () => builtinRoles.owner, lock,
+    execute: async (_name, _params, context) => { stillAllowed = context.stillAllowed; } });
+  const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+  try {
+    await connection.connect();
+    const target = { receiver: 'main', selection: 0 };
+    await connection.request('session.start', undefined, undefined, target);
+    expect(stillAllowed?.()).toBe(true);
+    await connection.lock('release');
+    await connection.lock('request');
+    expect(stillAllowed?.()).toBe(false);
+    await connection.request('session.set_mode', { mode: 'auto' }, undefined, target);
+    expect(stillAllowed?.()).toBe(true);
+    connection.close();
+    await Promise.resolve();
+    expect(stillAllowed?.()).toBe(false);
+  } finally { session.close(); }
 });
 
 test('only control.session can choose another receiver, and an allowlist can narrow that permission', () => {
