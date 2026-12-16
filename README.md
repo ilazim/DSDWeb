@@ -1,17 +1,65 @@
-# DSDWeb
+# DSDWeb — production branch (`main`)
 
-DSDWeb is a browser-based digital voice decoder, in the spirit of DSDPlus and DSD-FME, that works on any operating
-system. The [dsd-neo](https://github.com/arancormonk/dsd-neo) decoder is compiled to WebAssembly and runs in the
-browser. Signals come from an RTL-SDR over WebUSB, line-in or a virtual audio cable, a WAV or I/Q file, or a network
-stream through a small local bridge. The app works without an account and keeps its data in the browser. An optional
-account backs up and syncs channel maps and talkgroup lists. Decryption keys and recordings never leave the device.
+[![CI (main)](https://img.shields.io/github/actions/workflow/status/ilazim/DSDWeb/ci.yml?branch=main&label=CI%20(main))](https://github.com/ilazim/DSDWeb/actions/workflows/ci.yml?query=branch%3Amain) [![License: GPLv3+](https://img.shields.io/badge/License-GPLv3%2B-blue)](LICENSE) [![Production](https://img.shields.io/badge/Production-dsdweb.lazim99.workers.dev-brightgreen)](https://dsdweb.lazim99.workers.dev)
 
-Try it at <https://dsdweb.lazim99.workers.dev> in desktop Chrome or Edge. The first target is Windows 10/11; macOS,
-Linux, Android, Firefox and Safari come later.
+DSDWeb is a browser-based digital voice decoder. The [dsd-neo](https://github.com/arancormonk/dsd-neo)
+decoder runs in WebAssembly on your device. Listen with an RTL-SDR over WebUSB, a microphone or line-in
+(including virtual audio cables), a WAV or I/Q file, or a network stream through the local bridge.
+An account isn't needed. Decryption keys and recordings stay in this browser unless you export them.
 
-Public user documentation: [docs/guide](docs/guide/README.md).
+## Try DSDWeb
 
-Planned: an instance with a radio can share it with other users. See the [Roadmap](#roadmap).
+Open the [production site](https://dsdweb.lazim99.workers.dev) in desktop Chrome or Edge on Windows 10/11.
+For a first decode, pick **WAV file** or **I/Q replay** in **Monitor** and follow the
+[quick start](docs/guide/QUICK_START.md). See the [user guide](docs/guide/README.md) or the
+[Wiki](https://github.com/ilazim/DSDWeb/wiki) for help with live inputs, trunking and recordings.
+
+Receiver sharing is being developed on `remote-access`. See the
+[preview README](https://github.com/ilazim/DSDWeb/blob/remote-access/README.md) and the
+[preview site](https://dsdweb-preview.lazim99.workers.dev). **Status snapshot: 16 December 2026.**
+
+## What works, by branch
+
+**✓** available on the site · **◐** partially available · **—** unavailable on the site.
+Test coverage and remaining validation are listed separately.
+
+| Feature | Production (`main`) | Preview (`remote-access`) | Notes |
+| --- | :-: | :-: | --- |
+| WebAssembly decoder presets: P25 Phase 1/2, DMR, NXDN, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA | ✓ | ✓ | Recorded-fixture and browser replay coverage; TETRA requires I/Q |
+| RTL-SDR, microphone/line-in, WAV, I/Q and network bridge inputs | ✓ | ✓ | The [local bridge](bridge/README.md) accepts rtl_tcp and SDR++ audio and supports rigctl |
+| Monitor, signal plots and position map | ✓ | ✓ | Includes call and event logs, signal quality, and exact system names such as DMR Tier III · Capacity Max |
+| Audio playback, local WAV recordings, channel maps and talkgroup lists | ✓ | ✓ | Browser-local storage and dsd-neo CSV import/export for lists |
+| Device-only decryption keys and encrypted key-file transfer | ✓ | ✓ | Key material stays out of account sync and remote sharing |
+| Single-voice in-band trunk following | ✓ | ✓ | Verified on live DMR; P25 in-span voice follow still needs on-air validation |
+| Heard tab ([#60](https://github.com/ilazim/DSDWeb/pull/60)) | ✓ | — | Shows systems, talkgroups and radio IDs heard |
+| Five new dark themes ([#64](https://github.com/ilazim/DSDWeb/pull/64)) | ✓ | — | Graphite is the default for System dark on production; preview has the earlier themes |
+| Hosted email sign-in and sync | — | ✓ | The code is on both branches. On preview, email delivery has limits; channel maps, talkgroup lists and theme preference can sync. |
+| Shared receiver with LAN pairing and no account | — | ✓ | **Share** and **Remote** tabs; Chrome/Edge replay tests passed. Two-machine live radio test pending. |
+| Internet sharing with per-member signaling | — | ◐ | Preview signaling and backend permissions are in place; hosted browser and public-IP tests pending |
+| Remote roles, revocation, audit and control lock | — | ✓ | Host-enforced access; browser replay and hosted access-control checks passed |
+| Remote live data/audio, event history, client recording, alerts and bandwidth modes | — | ✓ | Tested with browser replays; availability depends on the role |
+| Listener delay | — | ✓ | Configurable per role; exercised in browser tests |
+| Multiple shared receivers, host dashboard, receiver health and Wake Lock ([#65](https://github.com/ilazim/DSDWeb/pull/65)) | — | ✓ | Deployed to preview. Two replay sources tested; two-radio validation pending. |
+| Browsing and downloading recordings from the host | — | — | Permission-gated local client recording is available in preview |
+| Simultaneous voice decoders in one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | — | — | In development; planned to ship together |
+| Configured STUN/TURN, Android clients, headless receiver host, offline installation | — | — | Later work; the existing input bridge is separate from the planned headless host |
+
+## Progress from the start
+
+| Original phase | Status |
+| --- | --- |
+| 0–1. Feasibility, toolchain, CI and licensing | Wasm decode, RTL-SDR access and audio playback demonstrated; the repository, pinned builds and CI are in place. See the [engine](spikes/engine/RESULTS.md), [audio](spikes/deps/RESULTS.md) and [performance](spikes/perf/RESULTS.md) spike results. |
+| 2–4. Engine, inputs and decoder console | The worker API, five input paths, console, audio, recording, trunking and list editors are available. Batch replay and dedicated RTL-SDR bandwidth and squelch controls are not exposed. |
+| 5–6. Accounts, sync and local keys | Local data, key management and encrypted key-file transfer are available. Email sign-in and sync are implemented, with hosted sign-in enabled only on preview. Google/GitHub sign-in and full radio/system profile management are not exposed in the app. |
+| 7. Hardening | Fixture tests and short on-air P25 Phase 1 and DMR runs are done. [Ten-minute live runs](https://github.com/ilazim/DSDWeb/issues/37), P25 in-span voice follow, hours-long reliability checks, opt-in crash reporting and broader platform validation remain open. |
+| Original release plan | Production and preview deploy as static assets through CI. The [guide](docs/guide/README.md), [Wiki](https://github.com/ilazim/DSDWeb/wiki), license and notices are public. Offline installation and startup are still pending. |
+
+Next for remote access: finish the remaining web features and [preview acceptance](docs/remote-access.md#milestones)
+on a real LAN, then with a public-IP host. Complete simultaneous in-span voice decoding and the per-client
+talkgroup picker together before promoting remote access to production. TURN is planned for public remote access.
+The Android client is planned in Capacitor first, followed by a headless Linux host and a native Kotlin client.
+
+## Screenshots
 
 ![The Monitor view after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-dark.png)
 
@@ -20,60 +68,8 @@ Planned: an instance with a radio can share it with other users. See the [Roadma
 | ![Light theme](docs/screenshots/monitor-light.png) | ![Amber theme](docs/screenshots/monitor-amber.png) | ![Red theme](docs/screenshots/monitor-red.png) |
 
 The screenshots show a replay of a test recording from the dsd-neo fixtures. Pick a color theme in the top bar,
-or choose System to follow the operating system's light or dark setting. Dark themes include Graphite (the default),
-Steel, Phosphor, Warm night, High contrast, Dark (classic), OLED dark and OLED red.
-
-## Status
-
-Phases 0–6 are complete and the app is in **Phase 7: hardening**. It decodes live P25 Phase 1 and DMR Tier III
-trunked systems from an RTL-SDR in Chrome and Edge, and follows voice grants on real systems.
-
-| Area | What works |
-| --- | --- |
-| Decoder | dsd-neo in a Web Worker: P25 Phase 1 and 2, DMR, NXDN, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA presets, with the upstream I/Q fixtures passing in Node, Chrome and Edge |
-| Inputs | RTL-SDR over WebUSB (frequency, gain, PPM with automatic correction, bias tee, sample rate, recovery from dongle faults); microphone or virtual audio cable; WAV and I/Q files; the [local bridge](bridge/README.md) for rtl_tcp and SDR++ audio with rigctl |
-| Monitor | Readout with the exact system name (for example "DMR Tier III · Capacity Max") and site identity, calls with hold, skip and lock out, event and decoder logs, spectrum and waterfall with control and voice channel markers, constellation, eye diagram, signal quality, UTC and local clock; light, amber, red, Graphite (the default dark theme), Steel, Phosphor, Warm night, High contrast, Dark (classic), OLED dark and OLED red themes with a self-hosted font |
-| Trunking | Follows voice grants with channel maps (edited in the app or imported as dsd-neo CSV) and talkgroup lists; follows only listed talkgroups, skips or mutes encrypted calls. **In-band follow** moves to voice channels inside the captured span without retuning the dongle; a span planner picks the tuner center and sample rate from the channel map and the grants heard |
-| Audio and recording | AudioWorklet playback with volume and mute; decoded calls recorded as WAV files in browser storage, with playback and download |
-| Keys and privacy | Single keys, keyrings, DMR talkgroup key maps and keystreams; key profiles stay in this browser and move between devices only as a passphrase-protected key file; positions from decoded traffic on a map; everything works without an account |
-| Accounts | Optional email sign-in with backup and sync of channel maps and talkgroup lists (Supabase, owner-only row-level security, checked live with two test users). Not yet enabled on the live site |
-| Deployment | Every change merged to main that passes the checks deploys automatically |
-
-Live check on a DMR Tier III Capacity Max site: 5 minutes with in-band follow at 1.92 MS/s, 15 moves between the
-control channel and four voice channels with no hardware retune, no dropped samples, automatic PPM locked, 21 calls
-recorded.
-
-Phase 0 feasibility results: [engine](spikes/engine/RESULTS.md), [codec2 and WAV](spikes/deps/RESULTS.md),
-[RTL-SDR over WebUSB](spikes/rtl/RESULTS.md), [performance](spikes/perf/RESULTS.md).
-
-## Roadmap
-
-| Next | Scope |
-| --- | --- |
-| Phase 7: hardening | Account hardening (server-ordered sync, purging deleted items, account deletion), sign-in on the live site, in-band follow checks on P25 and in Edge |
-| Remote access (Phase 8 onward) | Share a receiver with other users over direct encrypted connections, with roles enforced by the host; a web client and a client-only Android app. Developed on the `remote-access` branch, with a preview build at <https://dsdweb-preview.lazim99.workers.dev> |
-
-Planned for later, tracked as issues: 10-minute live runs in Chrome and Edge
-([#37](https://github.com/ilazim/DSDWeb/issues/37), high priority); decoding the control channel and several voice
-channels at once inside one span ([#34](https://github.com/ilazim/DSDWeb/issues/34), medium); a tab of systems,
-talkgroups and radio IDs heard, with clear, encrypted or mixed flags
-([#36](https://github.com/ilazim/DSDWeb/issues/36), low); measuring CPU with plots on and off
-([#31](https://github.com/ilazim/DSDWeb/issues/31), low).
-
-## Layout
-
-| Path | What |
-| --- | --- |
-| `apps/web/` | React, Vite and TypeScript app |
-| `packages/engine/` | WebAssembly build and TypeScript loader |
-| `packages/inputs/` | WAV/PCM reader, microphone and RTL-SDR (WebUSB) inputs, capability checks |
-| `packages/shared/` | Engine API types, sync row schemas and dsd-neo CSV formats |
-| `packages/sync/` | Local IndexedDB store and Supabase sync adapter |
-| `supabase/` | Database migrations and account setup |
-| `bridge/` | Local network bridge (Go) for rtl_tcp and SDR++ audio |
-| `third_party/`, `patches/dsd-neo/` | Pinned upstream submodules and the dsd-neo patch series |
-| `tests/`, `spikes/` | Regression tests and Phase 0 experiments |
-| `tools/` | Portable Windows setup and the emsdk version pin |
+or choose System to follow the operating system's light or dark setting. Dark themes include Graphite (the default
+for System dark), Steel, Phosphor, Warm night, High contrast, Dark (classic), OLED dark and OLED red.
 
 ## Build and test
 
