@@ -47,7 +47,7 @@ the separate [preview site](https://dsdweb-preview.lazim99.workers.dev/); see th
 | Multiple shared receivers, host dashboard, receiver health and Wake Lock ([#65](https://github.com/ilazim/DSDWeb/pull/65)) | — | ✓ | Deployed to preview. Two replay sources tested; two-radio validation pending. |
 | RTL-SDR recovery after a USB fault ([#79](https://github.com/ilazim/DSDWeb/pull/79)) | — | ✓ | Retries on the same authorized dongle when it has an unambiguous serial number; physical unplug/replug validation pending |
 | Browsing, playing and downloading recordings from the host ([#76](https://github.com/ilazim/DSDWeb/pull/76)) | — | ✓ | Role-scoped on preview, including WAV download; permission-gated local client recording is also available there |
-| Simultaneous voice decoders in one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | — | — | Combined work has browser replay and unit-test evidence; [#94](https://github.com/ilazim/DSDWeb/pull/94) is open against `multi-decoder` |
+| Simultaneous voice decoders in one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | — | — | [#94](https://github.com/ilazim/DSDWeb/pull/94) passed CI and merged into `multi-decoder`. On-air validation is pending. |
 | TURN relay, Android clients, headless receiver host, offline installation | — | — | Later work; the existing input bridge is separate from the planned headless host |
 
 ## Progress from the start
