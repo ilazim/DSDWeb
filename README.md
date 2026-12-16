@@ -122,6 +122,7 @@ host awake on supported browsers.
   ([#81](https://github.com/ilazim/DSDWeb/pull/81), still an open pull request).
 - Complete hosted guest-expiry validation for the deployed current-membership enforcement at sign-in
   ([#80](https://github.com/ilazim/DSDWeb/pull/80)).
+
 ## Build and test
 
 Use Node 24, CMake, Ninja, Git and the Emscripten version in `tools/emsdk-version`. On Windows, the
