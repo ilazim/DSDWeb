@@ -281,10 +281,14 @@ export async function resumeAudio() { await audio?.resume(); useRemote.setState(
 export function setMode(mode: BandwidthMode) {
   if (!connection || useRemote.getState().mode === mode) return;
   connection.setMode(mode);
-  if (mode === 'text' && recording) void stopRecording();
+  if (mode === 'text') {
+    if (recording) void stopRecording();
+    audio?.clearPlaying();
+  }
   if (mode === 'audio') { alerted.clear(); alertedEvents.clear(); }
   try { localStorage.setItem('dsdweb.remote.mode', mode); } catch { /* Storage may be disabled. */ }
-  useRemote.setState({ mode, live: { calls: [], events: [] }, history: emptyHistory(), ...(mode === 'audio' && { alerts: [], names: {} }) });
+  useRemote.setState({ mode, live: { calls: [], events: [] }, history: emptyHistory(),
+    ...(mode === 'audio' && { alerts: [], names: {} }), ...(mode === 'text' && { playing: [] }) });
 }
 
 export async function applyReceivePreferences(requested: ReceivePreferences) {
