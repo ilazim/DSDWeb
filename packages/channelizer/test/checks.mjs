@@ -95,7 +95,7 @@ export function checkGeometryAndTones(make) {
 
 export function checkFiltering(make) {
   let ripple = 0, rejection = Infinity;
-  for (const rate of [1_024_000, 1_920_000, 2_048_000, 2_400_000]) {
+  for (const rate of rates) {
     const g = geometry(rate);
     const carrier = 190_020;
     const levels = [];
