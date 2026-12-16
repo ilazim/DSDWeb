@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { InternetConnect } from './internet-connect';
 import { QrCode } from './qr-code';
 import { internetAvailable } from './remote-internet';
+import { modeView, parseTalkgroups } from './client-rules';
 import {
-  checkInvite, completeWithAnswer, createOffer, disconnect, forgetSavedReceiver, loadSavedReceiver, requestLock, sendCommand, useRemote,
-  type SavedReceiver,
+  checkInvite, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, requestLock, resumeAudio,
+  sendCommand, setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote, type SavedReceiver,
 } from './remote-client';
 import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
 
@@ -146,10 +147,74 @@ function Controls({ permissions }: { permissions: readonly string[] }) {
   </section>;
 }
 
+const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only']] as const;
+
+function AudioSection() {
+  const { audio, stats, playing, names, recording, role } = useRemote();
+  const canRecord = role?.permissions.includes('audio.record');
+  const heard = playing.map((call) => names[call.tg_id] ?? call.tg_text ?? `TG ${call.tg_id}`).join(', ');
+  return <section aria-labelledby="remote-audio-title">
+    <Head title="Audio" id="remote-audio-title" />
+    {audio?.state === 'suspended' && <div className="btns single"><button type="button" className="btn go" onClick={() => void resumeAudio()}>Enable audio</button></div>}
+    <Row label="Volume"><span><input aria-label="Volume" type="range" min="0" max="1" step="0.01" value={audio?.volume ?? 1}
+      onChange={(event) => setVolume(event.target.valueAsNumber)} /> <span className="mono">{Math.round((audio?.volume ?? 1) * 100)}</span></span></Row>
+    <Row label="Mute"><span className="check"><input type="checkbox" aria-label="Mute" checked={audio?.muted ?? false} onChange={(event) => setMuted(event.target.checked)} />{audio?.muted ? 'On' : 'Off'}</span></Row>
+    <Readout label="Audio status" items={[
+      ['Audible', heard || 'Silence'],
+      ['Received', stats?.active ? `${stats.packetsReceived.toLocaleString()} packets` : 'Waiting for audio'],
+      ['Concealed', stats?.active ? `${(stats.totalSamples ? stats.concealedSamples / stats.totalSamples * 100 : 0).toFixed(1)} % of samples` : '—'],
+      ['Delay', stats?.active ? `${Math.round(stats.totalDelayMs)} ms` : '—'],
+    ]} />
+    {canRecord && <div className="btns single">{recording.active
+      ? <button type="button" className="btn" onClick={() => void stopRecording()}>Stop recording ({(recording.bytes / 1024).toFixed(0)} KiB)</button>
+      : <button type="button" className="btn" onClick={() => void startRecording()}>Record audio</button>}</div>}
+    {recording.saved && <p className="note" aria-live="polite">Saved {recording.saved} on this device.</p>}
+    {recording.error && <p className="alert" role="alert">{recording.error}</p>}
+  </section>;
+}
+
+function AlertSection() {
+  const { rules, alerts } = useRemote();
+  const [text, setText] = useState(() => rules.talkgroups.join(', '));
+  const [permission, setPermission] = useState<string>(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
+  return <section aria-labelledby="remote-alerts-title">
+    <Head title="Alerts" id="remote-alerts-title" />
+    <Row label="Talkgroups"><input type="text" aria-label="Alert talkgroups" value={text} placeholder="100, 2001"
+      onChange={(event) => { setText(event.target.value); setRules({ ...rules, talkgroups: parseTalkgroups(event.target.value) }); }} /></Row>
+    <Row label="Emergency"><span className="check"><input type="checkbox" aria-label="Alert on emergency" checked={rules.emergency}
+      onChange={(event) => setRules({ ...rules, emergency: event.target.checked })} />{rules.emergency ? 'On' : 'Off'}</span></Row>
+    {permission !== 'granted' && permission !== 'unsupported' && <div className="btns single">
+      <button type="button" className="btn" disabled={permission === 'denied'} onClick={() => void enableNotifications().then(setPermission)}>
+        {permission === 'denied' ? 'Notifications blocked' : 'Enable notifications'}</button></div>}
+    {alerts.length ? <ul className="note" aria-label="Recent alerts">{alerts.slice(0, 5).map((alert) => <li key={alert.id}>{alert.text}</li>)}</ul> : <p className="empty-row">No alerts yet.</p>}
+  </section>;
+}
+
+function History() {
+  const { items, next, loading, error, loaded } = useRemote((state) => state.history);
+  return <section aria-labelledby="remote-history-title">
+    <Head title="History" id="remote-history-title">{loaded ? items.length : ''}</Head>
+    {!loaded && <div className="btns single"><button type="button" className="btn" disabled={loading} onClick={() => void loadHistory()}>Load history</button></div>}
+    {loaded && (items.length ? <table className="grid" aria-label="History">
+      <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
+      <tbody>{items.map((row) => <tr key={`${row.ring}:${row.slot}:${row.push}`}>
+        <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
+        <td className="wrap">{row.event || 'Decoder event'}</td>
+        <td className="wrap muted">{[row.src_str, row.tgt_str, row.text].filter(Boolean).join(' · ') || '—'}</td>
+      </tr>)}</tbody>
+    </table> : <p className="empty-row">No earlier events.</p>)}
+    {loaded && next !== undefined && <div className="btns single"><button type="button" className="btn" disabled={loading} onClick={() => void loadHistory(true)}>Older events</button></div>}
+    {error && <p className="alert" role="alert">{error}</p>}
+  </section>;
+}
+
 function View() {
-  const { role, safetyNumber, live } = useRemote();
+  const { role, safetyNumber, live, mode, names } = useRemote();
   const permissions = role?.permissions ?? [];
-  const seeLive = permissions.includes('live.view');
+  const show = modeView(mode, permissions);
+  const seeLive = show.live;
+  const snr = live.metrics?.snr_db;
+  const target = (call: Record<string, any>) => call.tg_id ? (names[call.tg_id] ? `${names[call.tg_id]} (${call.tg_id})` : `TG ${call.tg_id}`) : call.tg_text || '—';
   const system = live.system;
   const identity = system?.identity as Record<string, number | string | null | undefined> | undefined;
   const frequency = (system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz) as number | undefined;
@@ -170,20 +235,26 @@ function View() {
           <button type="button" className="btn small" onClick={() => void disconnect()}>Disconnect</button>
         </Head>
         <Readout label="Connection" items={[['Role', role?.name ?? '—'], ['Safety number', safetyNumber]]} />
+        <div className="btns" role="group" aria-label="Bandwidth">{modes.map(([id, label]) =>
+          <button key={id} type="button" className="btn" aria-pressed={mode === id} onClick={() => setMode(id)}>{label}</button>)}</div>
         {seeLive ? <>
           <div className="freq" aria-label="Frequency">{frequency ? mhz(frequency, 6) : '———.———'}</div>
           <Readout label="System" items={ids.length ? ids : [['System', 'Waiting for data']]} />
-        </> : <p className="empty-row">This role has no live view.</p>}
-        {permissions.includes('live.spectrum') && <SpectrumLine />}
+          {show.metrics && snr !== undefined && <Readout label="Signal" items={[['SNR', `${Number(snr).toFixed(1)} dB`]]} />}
+        </> : <p className="empty-row">{mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no live view.'}</p>}
+        {show.spectrum && <SpectrumLine />}
         <Controls permissions={permissions} />
       </section>
       <section aria-labelledby="remote-calls-title">
+        {show.audio && <AudioSection />}
+        <AlertSection />
+        {show.history && <History />}
         <Head title="Calls" id="remote-calls-title" />
         {live.calls.length ? <table className="grid" aria-label="Calls">
           <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>
           <tbody>{live.calls.map((call) => <tr key={String(call.slot)} aria-label={`Slot ${Number(call.slot) + 1} call`} data-live={call.state === 2}>
             <td>{String(Number(call.slot) + 1).padStart(2, '0')}</td><td>{call.protocol_label || '—'}</td>
-            <td>{call.tg_id ? `TG ${call.tg_id}` : call.tg_text || '—'}</td><td>{call.src_id || call.src_text || '—'}</td>
+            <td>{target(call)}</td><td>{call.src_id || call.src_text || '—'}</td>
             <td className="wrap">{call.src_label || '—'}</td><td className={call.state === 2 ? 'ok' : 'muted'}>{call.state === 2 ? 'Receiving' : 'Last heard'}</td>
           </tr>)}</tbody>
         </table> : <p className="empty-row">No calls yet.</p>}
@@ -195,7 +266,7 @@ function View() {
             <td className="wrap">{row.event || 'Decoder event'}</td>
             <td className="wrap muted">{[row.src_str || (row.source_id ? `Source ${row.source_id}` : ''), row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.text].filter(Boolean).join(' · ') || '—'}</td>
           </tr>)}</tbody>
-        </table> : <p className="empty-row">{seeLive ? 'No events yet.' : 'This role has no events.'}</p>}
+        </table> : <p className="empty-row">{seeLive ? 'No events yet.' : mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no events.'}</p>}
       </section>
     </div>
   </div>;

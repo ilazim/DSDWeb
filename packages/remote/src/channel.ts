@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { limits } from './protocol';
 
 /** The part of a data channel the session code uses, so tests can run without WebRTC. */
 export interface Channel {
@@ -24,19 +25,47 @@ export interface Link {
   peer?: RTCPeerConnection;
 }
 
+const wrapped = new WeakMap<RTCDataChannel, Channel>();
+const maxEarly = 64;
+
+/**
+ * Wraps a data channel. Call it as soon as the channel exists: messages that arrive before the first `onMessage` listener
+ * is added are kept and delivered to it, so a peer that speaks first (the client's hello) is never lost while the other side
+ * is still waiting for its second channel. Wrapping the same channel again returns the same wrapper.
+ */
 export function wrapDataChannel(channel: RTCDataChannel): Channel {
+  const known = wrapped.get(channel);
+  if (known) return known;
   const messages: ((data: unknown) => void)[] = [];
   const closers: (() => void)[] = [];
-  channel.addEventListener('message', (event) => messages.forEach((listener) => listener(event.data)));
+  const early: string[] = [];
+  // Cap both the number of frames and the total retained text before the session can validate it.
+  let earlyLength = 0;
+  channel.addEventListener('message', (event) => {
+    const data: unknown = event.data;
+    if (messages.length && !early.length) messages.forEach((listener) => listener(data));
+    else if (typeof data === 'string' && early.length < maxEarly && earlyLength + data.length <= limits.reliableBytes) {
+      early.push(data);
+      earlyLength += data.length;
+    }
+  });
   channel.addEventListener('close', () => closers.forEach((listener) => listener()));
-  return {
+  const result: Channel = {
     get open() { return channel.readyState === 'open'; },
     get bufferedAmount() { return channel.bufferedAmount; },
     send: (data) => channel.send(data),
     close: () => channel.close(),
-    onMessage: (listener) => { messages.push(listener); },
+    onMessage: (listener) => {
+      messages.push(listener);
+      if (early.length) queueMicrotask(() => {
+        earlyLength = 0;
+        for (const data of early.splice(0)) messages.forEach((each) => each(data));
+      });
+    },
     onClose: (listener) => { closers.push(listener); },
   };
+  wrapped.set(channel, result);
+  return result;
 }
 
 /** SDP fingerprint lines, normalized to lowercase hex without colons. Fails unless exactly one distinct sha-256 value is present. */

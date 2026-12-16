@@ -13,7 +13,8 @@ const callFrame = { type: 'call', seq: 1, slots: [slot(100), slot(200)] };
 
 describe('built-in roles', () => {
   test('match the documented permission sets', () => {
-    expect(owner.permissions).toHaveLength(permissions.length - 1);
+    expect(owner.permissions).toHaveLength(permissions.length - 2);
+    expect(owner.permissions).not.toContain('audio.talkgroups');
     expect(listener.permissions).toEqual(['live.view', 'audio.listen']);
     expect(monitor.permissions).toEqual(['live.view', 'live.spectrum']);
     expect(feed.permissions).toEqual(['audio.listen', 'audio.talkgroups']);
