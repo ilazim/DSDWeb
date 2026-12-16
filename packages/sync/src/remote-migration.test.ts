@@ -208,7 +208,7 @@ test('legacy receivers can delegate management without transferring ownership, i
 }, 20000);
 
 test('new hosted invite expiry bounds the grant and host-only metadata follows the issuing invite', async () => {
-  const { db, as, root, rows, server } = await setup();
+  const { db, as, root, rows } = await setup();
   try {
     const [host, phone, tablet, desk, spare, legacy] = await Promise.all(Array.from({ length: 6 }, () => generateIdentity()));
     const owner = 'o'.repeat(43);
@@ -254,12 +254,13 @@ test('new hosted invite expiry bounds the grant and host-only metadata follows t
     await expect(claim('c', desk, 'c')).rejects.toThrow(/Invalid or unavailable invite/);
 
     // A signed-in owner can issue the same invite-only policy for an account-owned receiver.
-    const accountReceiver = await server(ann, 'A');
+    await as(ann);
+    const [{ id: accountReceiver }] = await rows<{ id: string }>('insert into public.remote_servers (name, host_key) values ($1, $2) returning id', ['Roof', phone.publicKey]);
     await rows(`insert into public.remote_invites (server_id, role_id, token_hash, expires_at, invite_only, bound_access, invite_name, host_comment)
       values ($1, 'listener', $2, null, true, true, 'Account invite', 'Account notes')`, [accountReceiver, hash(token('f'))]);
     await as(null);
-    expect(await sql('remote_claim_invite', token('f'), hostKey('A'), desk.publicKey, 'f'.repeat(43)))
-      .toEqual({ server_id: accountReceiver, name: 'Roof', host_key: hostKey('A'), role_id: 'listener', expires_at: null });
+    expect(await sql('remote_claim_invite', token('f'), phone.publicKey, desk.publicKey, 'f'.repeat(43)))
+      .toEqual({ server_id: accountReceiver, name: 'Roof', host_key: phone.publicKey, role_id: 'listener', expires_at: null });
     await as(ann);
     expect(await rows('select i.invite_name, i.host_comment from public.remote_invite_grants g join public.remote_invites i on i.id = g.invite_id'))
       .toEqual([{ invite_name: 'Account invite', host_comment: 'Account notes' }]);
