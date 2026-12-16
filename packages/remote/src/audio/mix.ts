@@ -23,6 +23,8 @@ export interface MixOptions {
 export interface MixStats { written: number; silent: number; gated: number; dropped: number; sinkDropped: number; overflowed: number; skipped: number }
 
 const silence = new Float32Array(frameSamples);
+// Shared PCM references, not a voice-decoder limit. Oldest ticks go first under backlog pressure.
+const maxDelayedSources = 32_768;
 
 /**
  * One client's audio: the gate for its role, the listener delay, and the track it is written to.
@@ -32,7 +34,7 @@ export class ClientMix {
   #role?: Role;
   #preferences: ReceivePreferences = defaultReceivePreferences;
   #gate = compileGate(undefined);
-  #line = new DelayLine<QueuedFrame>(0);
+  #line = new DelayLine<QueuedFrame>(0, { maxWeight: maxDelayedSources });
   #ready: QueuedFrame[] = [];
   #sink?: TrackSink;
   #outAt?: number;
@@ -95,7 +97,7 @@ export class ClientMix {
       frame.sources = frame.sources.filter(allowed);
       return frame.sources.length === 0;
     };
-    this.stats.gated += this.#line.discard(prune);
+    this.stats.gated += this.#line.discard(prune, (frame) => frame.sources.length);
     const kept = this.#ready.filter((frame) => !prune(frame));
     this.stats.gated += this.#ready.length - kept.length;
     this.#ready = kept;
@@ -112,7 +114,7 @@ export class ClientMix {
     if (!this.#sink) return;
     const allowed = sources.filter((source) => this.accepts(source.calls));
     if (!allowed.length) { this.stats.gated++; return; }
-    this.#line.push({ sources: allowed, at }, at, frameMs);
+    this.#line.push({ sources: allowed, at }, at, frameMs, allowed.length);
   }
 
   /** Writes the frames that are due at `now`: delayed audio when its time has come, silence otherwise. */

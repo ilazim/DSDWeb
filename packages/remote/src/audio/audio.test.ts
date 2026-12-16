@@ -118,6 +118,16 @@ describe('delay line bounds', () => {
     expect(line.size).toBe(100);
   });
 
+  test('the source-reference budget drops the oldest ticks and accounts for partial revocations', () => {
+    const line = new DelayLine<number[]>(1000, { maxWeight: 3 });
+    line.push([1, 2], 0, 20, 2);
+    line.push([3, 4], 20, 20, 2);
+    expect(line.overflowed).toBe(1);
+    line.discard((sources) => { sources.pop(); return false; }, (sources) => sources.length);
+    line.push([5, 6], 40, 20, 2);
+    expect(line.release(1050)).toEqual([[3], [5, 6]]);
+  });
+
   test('a delay beyond the maximum is clamped', () => {
     expect(new DelayLine(10 * 3600_000).delayMs).toBe(120_000);
     expect(new DelayLine(-1).delayMs).toBe(0);

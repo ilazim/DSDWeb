@@ -92,7 +92,7 @@ export const clampDelayMs = (seconds: number | undefined): number => {
   return Math.round(Math.min(Math.max(seconds, 0), maxDelaySeconds) * 1000);
 };
 
-interface Entry<T> { at: number; durationMs: number; value: T }
+interface Entry<T> { at: number; durationMs: number; value: T; weight: number }
 
 /**
  * Holds items for the listener delay. Memory is bounded three ways: the delay is clamped to the maximum,
@@ -102,12 +102,13 @@ export class DelayLine<T> {
   #items: Entry<T>[] = [];
   #head = 0;
   #queuedMs = 0;
+  #queuedWeight = 0;
   #delayMs = 0;
   /** Dropped because the line was full, and dropped because they were released too late to be useful. */
   overflowed = 0;
   skipped = 0;
 
-  constructor(delayMs = 0, readonly options: { slackMs?: number; maxItems?: number; maxLateMs?: number } = {}) {
+  constructor(delayMs = 0, readonly options: { slackMs?: number; maxItems?: number; maxLateMs?: number; maxWeight?: number } = {}) {
     this.setDelay(delayMs);
   }
 
@@ -120,11 +121,16 @@ export class DelayLine<T> {
     this.#delayMs = Math.min(Math.max(Number.isFinite(ms) ? Math.round(ms) : 0, 0), maxDelaySeconds * 1000);
   }
 
-  push(value: T, now: number, durationMs: number) {
-    this.#items.push({ at: now, durationMs, value });
+  push(value: T, now: number, durationMs: number, weight = 1) {
+    this.#items.push({ at: now, durationMs, value, weight });
     this.#queuedMs += durationMs;
+    this.#queuedWeight += weight;
     const maxItems = this.options.maxItems ?? 20_000;
-    while (this.size > 1 && (this.#queuedMs > this.capacityMs || this.size > maxItems)) { this.#drop(); this.overflowed++; }
+    const maxWeight = this.options.maxWeight ?? Infinity;
+    while ((this.size > 1 && (this.#queuedMs > this.capacityMs || this.size > maxItems)) || this.#queuedWeight > maxWeight) {
+      this.#drop();
+      this.overflowed++;
+    }
   }
 
   /** Items whose delay has passed, oldest first. Items more than `maxLateMs` overdue (the delay was shortened) are skipped. */
@@ -143,15 +149,21 @@ export class DelayLine<T> {
     return out;
   }
 
-  clear() { this.#items = []; this.#head = 0; this.#queuedMs = 0; }
+  clear() { this.#items = []; this.#head = 0; this.#queuedMs = 0; this.#queuedWeight = 0; }
 
   /** Permanently drops queued values that are no longer allowed, retaining arrival times and order. */
-  discard(matches: (value: T) => boolean): number {
+  discard(matches: (value: T) => boolean, weightOf?: (value: T) => number): number {
     const before = this.size;
     const kept = this.#items.slice(this.#head).filter((entry) => !matches(entry.value));
     this.#items = kept;
     this.#head = 0;
-    this.#queuedMs = kept.reduce((total, entry) => total + entry.durationMs, 0);
+    this.#queuedMs = 0;
+    this.#queuedWeight = 0;
+    for (const entry of kept) {
+      if (weightOf) entry.weight = weightOf(entry.value);
+      this.#queuedMs += entry.durationMs;
+      this.#queuedWeight += entry.weight;
+    }
     return before - kept.length;
   }
 
@@ -159,6 +171,7 @@ export class DelayLine<T> {
     const entry = this.#items[this.#head]!;
     this.#items[this.#head++] = undefined as never;
     this.#queuedMs -= entry.durationMs;
+    this.#queuedWeight -= entry.weight;
     if (this.#head >= this.#items.length) { this.#items = []; this.#head = 0; this.#queuedMs = 0; }
   }
 }
