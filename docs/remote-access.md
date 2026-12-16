@@ -38,6 +38,13 @@ Client apps never decode:
 | History | Event history and recordings from the host's local store, paged on request | Reliable data channel |
 | Control | Requests with an ID; the host replies with the result and writes an audit entry | Reliable data channel |
 
+**Host recordings.** Arm recording in Monitor or on an extra receiver in the host dashboard. Clients with
+`history.recordings` can load pages, play a call or download its WAV from the selected receiver. The host applies
+the role's talkgroup limits and mutes and requires `audio.decrypted` for protected audio (including captures
+made with a key profile loaded). Legacy WAVs, client-made recordings and captures with ambiguous slot attribution
+are local only. WAVs stay in the host browser's OPFS; the client pulls one bounded chunk at a time over WebRTC.
+Role or receiver changes clear the recording view and cancel transfers. Files already downloaded remain with the client.
+
 ## Permissions
 
 Permissions are enforced by the host. Roles are sets of these:

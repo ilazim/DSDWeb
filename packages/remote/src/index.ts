@@ -2,6 +2,7 @@
 export * from './permissions';
 export { toBase64Url, fromBase64Url, lengthPrefixed } from './encoding';
 export * from './protocol';
+export { recordingMetadataSchema, maxRecordingBytes, type RecordingMetadata, type RecordingSource } from './recordings';
 export { filterFrame, filterHistoryItem, filterGetResult, decideCommand, mayReceiveSpectrum, type CommandDecision } from './filter';
 export {
   openIdentity, generateIdentity, deleteIdentity, verifySignature, safetyNumber, keyFingerprint, hostStatement, clientStatement, type Identity,
@@ -23,7 +24,7 @@ export * from './roles';
 export * from './lock';
 export * from './device-claim';
 export * from './directory';
-export { openHostDb, type HostDatabase, type MemberRecord, type InviteRecord, type AuditRecord } from './host-db';
+export { openHostDb, type HostDatabase, type MemberRecord, type InviteRecord, type AuditRecord, type MemberBan } from './host-db';
 export { MembersStore, InviteStore } from './members';
 export { AuditLog, type AuditFilter } from './audit';
 export {

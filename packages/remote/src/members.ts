@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { HostDatabase, InviteRecord, MemberRecord } from './host-db';
+import type { HostDatabase, InviteRecord, MemberBan, MemberRecord } from './host-db';
 import { customRoleSchema, isBuiltinRoleId, parseRoleId, type RolesStore } from './roles';
 import { publicKeySchema } from './protocol';
 
 const clean = (text: string, fallback: string) => text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 64) || fallback;
+const deviceBanId = (key: string) => `device:${key}`;
+const accountBanId = (userId: string) => `account:${userId}`;
+
+async function hasBan(store: Pick<HostDatabase, 'get'>, clientKey: string, userId?: string) {
+  if (await store.get('bans', deviceBanId(clientKey))) return true;
+  return Boolean(userId && await store.get('bans', accountBanId(userId)));
+}
 
 export interface MemberInput {
   clientKey: string;
@@ -26,6 +33,27 @@ export class MembersStore {
 
   get(clientKey: string): Promise<MemberRecord | undefined> { return this.db.get('members', clientKey); }
 
+  isBanned(clientKey: string, userId?: string) { return hasBan(this.db, clientKey, userId); }
+
+  async bans() { return (await this.db.getAll('bans')).sort((a, b) => b.at - a.at); }
+
+  /** Ban a LAN device or an internet account (including newly registered devices), removing its local memberships. */
+  async ban(clientKey: string): Promise<{ ban: MemberBan; affected: string[] }> {
+    const tx = this.db.transaction(['members', 'bans'], 'readwrite');
+    const members = tx.objectStore('members');
+    const member = await members.get(clientKey);
+    if (!member) { await tx.done; throw new Error('The member is no longer registered.'); }
+    const { userId, name } = member;
+    const ban = { id: userId ? accountBanId(userId) : deviceBanId(clientKey), clientKey, name, at: this.now(), ...(userId ? { userId } : {}) };
+    await tx.objectStore('bans').put(ban);
+    const affected = userId ? (await members.getAll()).filter((row) => row.userId === userId).map((row) => row.clientKey) : [clientKey];
+    for (const key of affected) await members.delete(key);
+    await tx.done;
+    return { ban, affected };
+  }
+
+  unban(id: string) { return this.db.delete('bans', id); }
+
   /** Whether `role` can be given to a member: a built-in role, a stored custom role (LAN), or a valid definition that came with an internet member. */
   async #check(role: string, source: 'internet' | undefined, roleDef: unknown): Promise<MemberRecord['roleDef']> {
     parseRoleId(role);
@@ -40,8 +68,12 @@ export class MembersStore {
     const clientKey = publicKeySchema.parse(member.clientKey);
     const roleDef = await this.#check(member.role, member.source, member.roleDef);
     if (member.expiresAt !== undefined && !Number.isSafeInteger(member.expiresAt)) throw new TypeError('Invalid expiry.');
-    const tx = this.db.transaction('members', 'readwrite');
-    const existing = await tx.store.get(clientKey);
+    const tx = this.db.transaction(['members', 'bans'], 'readwrite');
+    const bans = tx.objectStore('bans');
+    const members = tx.objectStore('members');
+    const blocked = await bans.get(deviceBanId(clientKey)) || (member.userId && await bans.get(accountBanId(member.userId)));
+    if (blocked) { await tx.done; throw new Error('This member is banned by the host.'); }
+    const existing = await members.get(clientKey);
     const record: MemberRecord = {
       clientKey, role: member.role, name: clean(member.name, 'Device'), addedAt: existing?.addedAt ?? this.now(),
       ...(existing?.lastSeen === undefined ? {} : { lastSeen: existing.lastSeen }),
@@ -50,7 +82,7 @@ export class MembersStore {
       ...(member.userId ? { userId: member.userId } : {}),
       ...(roleDef ? { roleDef } : {}),
     };
-    await tx.store.put(record);
+    await members.put(record);
     await tx.done;
     return record;
   }
