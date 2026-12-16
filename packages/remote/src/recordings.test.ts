@@ -57,6 +57,7 @@ test('recording lists and bytes use the same selected receiver, role, talkgroup,
     expect((await client.history('recordings')).items).toEqual([]);
     await expect(client.fetchRecording('clear')).rejects.toMatchObject({ code: 'denied' });
     host.updateRole({ ...permitted, permissions: [...permitted.permissions, 'audio.decrypted'] });
+    expect((await client.history('recordings')).items).toEqual([metadata, { ...metadata, id: 'encrypted', enc: true }]);
     expect(await client.fetchRecording('encrypted').then((file) => file.arrayBuffer())).toEqual(await wav.arrayBuffer());
 
     await client.chooseReceiver('spare');
