@@ -172,6 +172,7 @@ test('changing the role while browsing discards the pending page and its cursor'
     const rejected = expect(client.history('recordings')).rejects.toMatchObject({ code: 'denied' });
     await started;
     host.updateRole({ ...permitted, talkgroups: [200] });
+    host.updateRole(permitted);
     finish({ items: [metadata], next: 25 });
     await rejected;
   } finally { host.close(); }

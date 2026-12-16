@@ -49,6 +49,7 @@ type State = 'hello' | 'auth' | 'ready' | 'closed';
 export class HostConnection {
   #state: State = 'hello';
   #role?: Role;
+  #roleRevision = 0;
   #mode: BandwidthMode = 'full';
   #receiver: string;
   #sentReceiverContext = false;
@@ -114,6 +115,7 @@ export class HostConnection {
   updateRole(role: Role) {
     if (this.#state !== 'ready') return;
     this.#role = role;
+    this.#roleRevision++;
     // A role that may no longer use the receiver it is on goes back to the default one.
     const selection = this.#receiverRevision;
     this.#roleListeners.forEach((listener) => listener(role));
@@ -424,13 +426,14 @@ export class HostConnection {
     this.#pending++;
     const receiver = this.#receiver;
     const receiverRevision = this.#receiverRevision;
+    const roleRevision = this.#roleRevision;
     try {
       const query = { before: message.before, limit: message.limit };
       const page = kind === 'recordings' ? await this.#options.history(kind, query, receiver, role)
         : this.#options.receivers ? await this.#options.history(kind, query, receiver) : await this.#options.history(kind, query);
       const current = this.#role;
       if (!current || this.#state !== 'ready') return;
-      if (receiverRevision !== this.#receiverRevision || !hasPermission(current, needed) || (kind === 'recordings' && current !== role)) {
+      if (receiverRevision !== this.#receiverRevision || !hasPermission(current, needed) || (kind === 'recordings' && roleRevision !== this.#roleRevision)) {
         return this.#error('denied', 'not permitted', id);
       }
       const items = page.items.slice(0, message.limit).map((item) => filterHistoryItem(current, kind, item)).filter((item) => item !== undefined);

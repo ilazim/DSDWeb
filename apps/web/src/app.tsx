@@ -59,7 +59,7 @@ export function App() {
   const [opened, setOpened] = useState<ReadonlySet<TabId>>(new Set());
   if (!opened.has(tab)) setOpened(new Set([...opened, tab]));
   const [info, setInfo] = useState<SourceInfo>({ input: 'WAV file', sampleRateKnown: false });
-  const files = useRecordingFiles(recordingsRevision);
+  const files = useRecordingFiles(recordingsRevision, tab === 'recordings');
   const busy = phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping';
   const radio = live?.kind === 'rtl-sdr' ? live : undefined;
   const radioRunning = live?.kind === 'rtl-sdr' && phase === 'Decoding';
