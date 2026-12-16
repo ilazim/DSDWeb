@@ -5,6 +5,7 @@
   "license": "GPL-3.0-or-later",
   "exports": "./src/index.ts",
   "dependencies": {
+    "@dsdweb/channelizer": "workspace:*",
     "@dsdweb/shared": "workspace:*",
     "@jtarrio/webrtlsdr": "3.0.7"
   },

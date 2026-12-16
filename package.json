@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build:engine": "node packages/engine/build.mjs",
+    "build:engine": "node packages/channelizer/build.mjs && node packages/engine/build.mjs",
     "build": "corepack pnpm --filter @dsdweb/web build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run packages apps && node --test tests/engine.test.mjs",

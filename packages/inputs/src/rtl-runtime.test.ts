@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
+import { createRing, ringReader } from '@dsdweb/channelizer/ring';
 import type { OpenRadio } from './rtl-device';
 import { runRadio, type RtlMessage, type RtlSetting, type RtlWorkerStart } from './rtl-runtime';
 import { rtlSlot } from './rtl-transport';
@@ -26,12 +27,14 @@ function harness(extra: Partial<RtlWorkerStart> = {}) {
     async close() { state.opened = false; },
     async transferIn() {
       await new Promise(resolve => setTimeout(resolve, 2));
-      return { status: 'ok', data: new DataView(new Uint8Array(1024).buffer) };
+      const bytes = new Uint8Array(1024);
+      bytes.set([1, 2, 3, 4, 128, 255]);
+      return { status: 'ok', data: new DataView(bytes.buffer) };
     },
   } as unknown as USBDevice;
   const radio = {
     async setCenterFrequency(hz: number) { return hz; },
-    async setSampleRate(rate: number) { return rate; },
+    async setSampleRate(rate: number) { return rate + 1; },
     async setFrequencyCorrection(value: number) { applied.push(value); },
     async setGain() {}, async enableBiasTee() {}, async setDirectSamplingMethod() {}, async resetBuffer() {},
     async close() {},
@@ -60,8 +63,39 @@ function harness(extra: Partial<RtlWorkerStart> = {}) {
     await until(() => messages.length > before);
   };
   const stop = async () => { Atomics.store(header, rtlSlot.state, 2); await run; };
-  return { push, send, settle, stop, applied, lastPpm };
+  return { push, send, settle, stop, applied, lastPpm, iq: new Uint8Array(memory, headerBytes, iqCapacity) };
 }
+
+it('taps unchanged USB bytes with applied rate and physical centre, independently of the legacy ring', async () => {
+  const rawTap = createRing('cu8', 1, 512);
+  const reader = ringReader(rawTap);
+  const h = harness({ rawTap });
+  try {
+    await until(() => reader.droppedSamples > 0);
+    const blocks: Array<{ samplePos: number; epoch: number; gap: boolean; rateHz: number; centerHz: number }> = [];
+    const read = () => reader.read((data, info) => {
+      expect([...data.subarray(0, 6)]).toEqual([1, 2, 3, 4, 128, 255]);
+      blocks.push(info);
+    });
+    expect(read()).toBe(true);
+    expect([...h.iq.subarray(12, 18)]).toEqual([1, 2, 3, 4, 128, 255]);
+    expect(blocks[0]).toMatchObject({ samplePos: 0, gap: true, rateHz: 1_152_001, centerHz: 390_738_000 });
+    await until(() => blocks.length >= 2 || read());
+    expect(blocks[1]).toMatchObject({ epoch: blocks[0].epoch, gap: true });
+    expect(blocks[1].samplePos).toBeGreaterThan(512);
+    const droppedBeforeRetune = reader.droppedSamples;
+    await h.settle(1, 390_800_000);
+    await until(() => { read(); return blocks.at(-1)?.centerHz === 390_800_000; });
+    const retuned = blocks.at(-1)!;
+    expect(retuned).toMatchObject({ gap: true, epoch: blocks[0].epoch + 1 });
+    // The old epoch can still occupy the slot when new bytes arrive. Only tap drops can
+    // advance the first surviving block beyond zero in the new epoch.
+    expect(retuned.samplePos).toBeLessThanOrEqual(reader.droppedSamples - droppedBeforeRetune);
+  } finally {
+    await h.stop();
+  }
+  expect(reader.closed).toBe(true);
+});
 
 describe('rtl_tcp frequency correction (0x05)', () => {
   it('applies decoder corrections and reports them in status', async () => {

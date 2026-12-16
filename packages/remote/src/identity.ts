@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { openDB, type DBSchema } from 'idb';
 import { fromBase64Url, lengthPrefixed, toBase64Url } from './encoding';
+import { defaultReceivePreferences, PROTOCOL_VERSION, type BandwidthMode, type ReceivePreferences } from './protocol';
 
 const ecdsa = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const signAlgorithm = { name: 'ECDSA', hash: 'SHA-256' } as const;
@@ -78,12 +79,16 @@ export function timingSafeEqual(a: string, b: string): boolean {
 
 /** What the host signs: its DTLS fingerprint, the client's nonce and its own nonce, bound to both keys. */
 export function hostStatement(fields: { fingerprint: string; clientNonce: string; hostNonce: string; hostKey: string; clientKey: string }) {
-  return lengthPrefixed('dsdweb-remote/v1/host', [fields.fingerprint, fields.clientNonce, fields.hostNonce, fields.hostKey, fields.clientKey]);
+  return lengthPrefixed(`dsdweb-remote/v${PROTOCOL_VERSION}/host`, [fields.fingerprint, fields.clientNonce, fields.hostNonce, fields.hostKey, fields.clientKey]);
 }
 
 /** What the client signs: both fingerprints and both nonces, so the signature is good for this session only. */
-export function clientStatement(fields: { hostFingerprint: string; clientFingerprint: string; clientNonce: string; hostNonce: string; hostKey: string; clientKey: string }) {
-  return lengthPrefixed('dsdweb-remote/v1/client', [fields.hostFingerprint, fields.clientFingerprint, fields.clientNonce, fields.hostNonce, fields.hostKey, fields.clientKey]);
+export function clientStatement(fields: { hostFingerprint: string; clientFingerprint: string; clientNonce: string; hostNonce: string; hostKey: string; clientKey: string;
+  mode?: BandwidthMode; receivePreferences?: ReceivePreferences }) {
+  const { selection, audioMode } = fields.receivePreferences ?? defaultReceivePreferences;
+  return lengthPrefixed(`dsdweb-remote/v${PROTOCOL_VERSION}/client`, [fields.hostFingerprint, fields.clientFingerprint, fields.clientNonce,
+    fields.hostNonce, fields.hostKey, fields.clientKey, fields.mode ?? 'full', audioMode, selection.kind,
+    ...(selection.kind === 'only' ? selection.ids.map(String) : [])]);
 }
 
 /**

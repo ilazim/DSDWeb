@@ -50,11 +50,16 @@ export const ppmLabel = (ppm?: number, auto?: boolean) => {
 export function App() {
   const { theme, setTheme, applyRemote, resolved } = useTheme();
   const [plots, setPlots] = usePlotsSetting();
-  const { start, stop, decode, audio, audioError, visuals, live, command, recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
+  const { start, stop, decode, audio, audioError, spanControls, spanPlayback, visuals, live, command,
+    recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
   const system = useReceiver((state) => state.system);
   const status = useReceiver((state) => state.status);
+  const spanLanes = useReceiver((state) => state.spanLanes);
+  const spanCenterHz = useReceiver((state) => state.spanCenterHz);
+  const outsideSpanHz = useReceiver((state) => state.outsideSpanHz);
+  const laneError = useReceiver((state) => state.laneError);
   const [invite, setInvite] = useState(pendingJoin);
   const [tab, setTab] = useState<TabId>(() => invite ? 'remote' : 'monitor');
   // The sharing tabs open their stores on first use, then stay mounted so a pairing in progress survives a tab switch.
@@ -72,12 +77,13 @@ export function App() {
   const link = useRadioStatus(radio, 500);
   const trunk = useTrunk({ radioRunning: trunkRunning, rigctl });
 
-  // The spectrum shows the channel after the mixer, so its axis is centred on the followed channel, also in band.
-  const centerHz = system?.center_freq_hz || info.frequencyHz;
+  const centerHz = (busy && spanLanes ? spanCenterHz : undefined) || system?.center_freq_hz || info.frequencyHz;
+  const markerControlHz = busy && spanLanes ? info.frequencyHz : trunk.cc;
   const markers = useMemo<ChannelMarker[]>(() => [
-    ...(trunk.cc ? [{ hz: trunk.cc, kind: 'cc' as const, label: `CC ${mhz(trunk.cc, 4)}` }] : []),
+    ...(markerControlHz ? [{ hz: markerControlHz, kind: 'cc' as const, label: `CC ${mhz(markerControlHz, 4)}` }] : []),
     ...(trunk.vc ? [{ hz: trunk.vc, kind: 'vc' as const, label: `VC ${mhz(trunk.vc, 4)}` }] : []),
-  ], [trunk.cc, trunk.vc]);
+    ...(busy ? spanLanes ?? [] : []).flatMap(({ carrierHz }) => carrierHz ? [{ hz: carrierHz, kind: 'vc' as const, label: `VC ${mhz(carrierHz, 4)}` }] : []),
+  ], [busy, markerControlHz, spanLanes, trunk.vc]);
   const signal = usePlots(visuals, busy, resolved, plots, centerHz, markers);
 
   useEffect(() => { void refreshLists().catch(() => {}); }, []);
@@ -118,7 +124,7 @@ export function App() {
         <aside className="rail left">
           <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} recovering={recovering}
             live={live} onStart={start} onStop={stop} onInfo={setInfo} decode={decode} />
-          <AudioPanel audio={audio} error={audioError} />
+          <AudioPanel audio={audio} error={audioError} spanPlayback={busy && spanLanes ? spanPlayback : undefined} />
           {radio && <RadioLink input={radio} />}
         </aside>
         <main className="center">
@@ -126,8 +132,9 @@ export function App() {
           <SystemPanel tunedHz={info.frequencyHz} />
           <SpectrumPlots plots={signal} visible={plots} live={busy} centerHz={centerHz} />
           <div className="split">
-            <ReceiverPanel command={trunkRunning ? command : undefined} />
-            <TrunkingPanel command={command} radioRunning={trunkRunning} rigctl={rigctl} />
+            <ReceiverPanel command={trunkRunning && !spanLanes ? command : undefined} />
+            <TrunkingPanel command={command} radioRunning={trunkRunning} rigctl={rigctl} lanes={busy ? spanLanes : undefined}
+              controlHz={info.frequencyHz} outsideHz={busy ? outsideSpanHz : undefined} laneError={laneError} spanControls={spanControls} />
           </div>
           <ActivityPanel />
         </main>

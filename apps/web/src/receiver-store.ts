@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiEventRow, ApiTelemetry, CallSlot, RadioPosition } from '@dsdweb/shared';
+import type { LaneView } from '@dsdweb/trunking';
 import { create } from 'zustand';
 
 type ReceiverMessage = ApiTelemetry<'call' | 'event' | 'status' | 'system' | 'metrics' | 'quality' | 'positions'>;
 export type ReplayState = 'Ready' | 'Starting' | 'Decoding' | 'Stopping' | 'Stopped' | 'Replay complete' | 'Failed' | 'Recovering RTL-SDR';
 
+export type ReceiverCall = CallSlot & { callId?: string };
+
 interface Receiver {
   phase: ReplayState;
   error: string;
-  calls: CallSlot[];
+  calls: ReceiverCall[];
   system?: ApiTelemetry<'system'>;
   status?: ApiTelemetry<'status'>;
   lastSync?: number;
@@ -20,6 +23,10 @@ interface Receiver {
   log: string[];
   /** Voice channels a grant sent the receiver to this session (c_freq_hz); neighbour-site announcements are never here. */
   grantedHz: number[];
+  spanLanes?: readonly LaneView[];
+  spanCenterHz?: number;
+  outsideSpanHz?: number;
+  laneError?: string;
 }
 
 export const LOG_LIMIT = 500;
@@ -29,7 +36,8 @@ export const useReceiver = createReceiver();
 
 export function startReceiver(store = useReceiver, phase: 'Starting' | 'Recovering RTL-SDR' = 'Starting') {
   store.setState({ phase, error: '', calls: [], events: [], system: undefined, status: undefined,
-    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [] });
+    lastSync: undefined, nac: undefined, metrics: undefined, quality: undefined, positions: [], log: [], grantedHz: [],
+    spanLanes: undefined, spanCenterHz: undefined, outsideSpanHz: undefined, laneError: undefined });
 }
 
 /** Append decoder text lines, newest last, keeping the most recent LOG_LIMIT. Blank lines are dropped. */
