@@ -112,6 +112,96 @@
   --disabled: #bd6a5e;
   --backdrop: #000000cc;
 }
+[data-theme='graphite'] {
+  color-scheme: dark;
+  --bg: #121315;
+  --pane: #16181a;
+  --field: #1b1d20;
+  --rule: #2a2d31;
+  --rule-strong: #3b4046;
+  --text: #d4d8dc;
+  --muted: #8b939b;
+  --dim: #5a6168;
+  --accent: #5cb8ff;
+  --on-accent: #04182b;
+  --selected: #18232e;
+  --warning: #e8b04a;
+  --error: #ff7a6b;
+  --disabled: #7f8890;
+  --backdrop: #090a0ccc;
+}
+[data-theme='steel'] {
+  color-scheme: dark;
+  --bg: #0b1220;
+  --pane: #0e1627;
+  --field: #121c30;
+  --rule: #1f2c45;
+  --rule-strong: #2f4163;
+  --text: #cdd8ea;
+  --muted: #7d8eab;
+  --dim: #4d5d7a;
+  --accent: #6ea8ff;
+  --on-accent: #06142e;
+  --selected: #142446;
+  --warning: #f0b74f;
+  --error: #ff7b72;
+  --disabled: #7586a3;
+  --backdrop: #060a12cc;
+}
+[data-theme='phosphor'] {
+  color-scheme: dark;
+  --bg: #050a06;
+  --pane: #07100a;
+  --field: #0a150d;
+  --rule: #14281a;
+  --rule-strong: #224030;
+  --text: #b8f0c8;
+  --muted: #6fa584;
+  --dim: #3f6650;
+  --accent: #3dff7a;
+  --on-accent: #02200c;
+  --selected: #0d2514;
+  --warning: #e6d04a;
+  --error: #ff7a5c;
+  --disabled: #5d876c;
+  --backdrop: #020503cc;
+}
+[data-theme='warm-night'] {
+  color-scheme: dark;
+  --bg: #14110e;
+  --pane: #181410;
+  --field: #1d1813;
+  --rule: #2e261d;
+  --rule-strong: #453a2c;
+  --text: #d9cdb8;
+  --muted: #9a8c78;
+  --dim: #66594a;
+  --accent: #d8a24a;
+  --on-accent: #241702;
+  --selected: #2a2216;
+  --warning: #e0883a;
+  --error: #e8604f;
+  --disabled: #8f8270;
+  --backdrop: #0a0907cc;
+}
+[data-theme='high-contrast'] {
+  color-scheme: dark;
+  --bg: #05070a;
+  --pane: #0a0d12;
+  --field: #10151b;
+  --rule: #3a4652;
+  --rule-strong: #6b7b8a;
+  --text: #ffffff;
+  --muted: #c0cad2;
+  --dim: #8a97a2;
+  --accent: #5cffc0;
+  --on-accent: #00241a;
+  --selected: #12302a;
+  --warning: #ffd24a;
+  --error: #ff7b6b;
+  --disabled: #aab6c0;
+  --backdrop: #020305cc;
+}
 :root {
   --sans: 'Bahnschrift SemiCondensed', 'Bahnschrift', 'Arial Narrow', 'Segoe UI', sans-serif;
   --mono: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;

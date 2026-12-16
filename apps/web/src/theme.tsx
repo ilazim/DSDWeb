@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useEffect, useState } from 'react';
 
-export const themes = ['system', 'dark', 'light', 'amber', 'red', 'oled', 'oled-red'] as const;
+export const themes = ['system', 'graphite', 'steel', 'phosphor', 'warm-night', 'high-contrast', 'dark', 'light', 'amber', 'red', 'oled', 'oled-red'] as const;
 export type Theme = (typeof themes)[number];
 export type ResolvedTheme = Exclude<Theme, 'system'>;
 
 const key = 'dsdweb.theme';
 const stampKey = 'dsdweb.theme.at';
-const labels: Record<Theme, string> = { system: 'System', dark: 'Dark', light: 'Light', amber: 'Amber', red: 'Red', oled: 'OLED dark', 'oled-red': 'OLED red' };
+const labels: Record<Theme, string> = {
+  system: 'System', graphite: 'Graphite', steel: 'Steel', phosphor: 'Phosphor', 'warm-night': 'Warm night',
+  'high-contrast': 'High contrast', dark: 'Dark (classic)', light: 'Light', amber: 'Amber', red: 'Red',
+  oled: 'OLED dark', 'oled-red': 'OLED red',
+};
 
 export function loadTheme(): Theme {
   try {
@@ -22,7 +26,7 @@ export function themeChangedAt(): number {
 }
 
 function systemTheme(): ResolvedTheme {
-  return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'graphite';
 }
 
 export function useTheme() {
