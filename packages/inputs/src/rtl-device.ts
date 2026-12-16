@@ -77,6 +77,6 @@ export function createBulkReader(device: Pick<USBDevice, 'transferIn'>) {
       if (byteLength % 2) throw new Error('USB transfer ended with an incomplete I/Q pair');
       return new Uint8Array(buffer, byteOffset, byteLength);
     },
-    async drain() { await Promise.all(pending.splice(0)); },
+    async drain() { return Promise.all(pending.splice(0)); },
   };
 }
