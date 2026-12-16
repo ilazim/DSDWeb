@@ -12,7 +12,9 @@ async function select(page: Page, id: number, mix = false) {
   await group.fill(String(id));
   await group.press('Enter');
   if (mix) await panel.getByLabel('Talkgroup audio mode').selectOption('mix');
-  await panel.getByRole('button', { name: 'Apply receive preferences' }).click();
+  const apply = panel.getByRole('button', { name: 'Apply receive preferences' });
+  await apply.click();
+  await expect(apply).toBeDisabled();
   await expect(panel.getByText(/Receive preferences applied|Some requested groups are outside your role/)).toBeVisible();
 }
 
@@ -67,6 +69,7 @@ test('two clients receive different replay talkgroups, edit in place, and restor
     await expect(picker(b.page).getByLabel('Talkgroup audio mode')).toHaveValue('mix');
     await picker(a.page).getByRole('button', { name: /Remove .*1/ }).click();
     await picker(a.page).getByRole('button', { name: 'Apply receive preferences' }).click();
+    await expect(picker(a.page).getByRole('button', { name: 'Apply receive preferences' })).toBeDisabled();
     await expect(picker(a.page).getByLabel('Selected talkgroups')).toHaveCount(0);
     await expect(a.page.getByRole('table', { name: 'Calls', exact: true })).toHaveCount(0);
 
