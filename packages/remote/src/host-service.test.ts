@@ -17,10 +17,10 @@ let counter = 0;
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 const slot = (tg: number) => ({ slot: 0, state: 2, protocol_label: 'P25', tg_id: tg, src_id: 9, tg_text: `TG ${tg}`, enc: false, kind: 2, key: 'secret' });
 
-async function setup(role: BuiltinRoleId | null = 'listener', now?: () => number) {
+async function setup(role: BuiltinRoleId | null = 'listener', now?: () => number, maxClients?: number) {
   const [hostId, clientId] = await Promise.all([generateIdentity(), generateIdentity()]);
   const command = vi.fn(async (name: string): Promise<unknown> => ({ cmd: name, status: 'queued', secret: 'leak' }));
-  const service = new HostService({ identity: hostId, db: await openHostDb(`svc-${counter++}`), command, now, spectrumIntervalMs: 100 });
+  const service = new HostService({ identity: hostId, db: await openHostDb(`svc-${counter++}`), command, now, maxClients, spectrumIntervalMs: 100 });
   service.setEnabled(true);
   if (role) await service.members.put({ clientKey: clientId.publicKey, name: 'Phone', role });
   const { host, client } = linkPair();
@@ -28,6 +28,29 @@ async function setup(role: BuiltinRoleId | null = 'listener', now?: () => number
   const attached = service.attach(host, clientId.publicKey);
   return { service, command, hostId, clientId, connection, attached };
 }
+
+test('at capacity, only a proven replacement for the same device can displace its old peer', async () => {
+  const { service, connection, hostId, clientId } = await setup('listener', undefined, 1);
+  try {
+    await connection.connect();
+    const closed = vi.fn();
+    connection.onClose(closed);
+    const wrong = await generateIdentity();
+    const first = linkPair();
+    expect(service.attach(first.host, clientId.publicKey)).toBeDefined();
+    const impostor = new ClientConnection({ link: first.client, identity: wrong, pinnedHostKey: hostId.publicKey });
+    await expect(impostor.connect()).rejects.toMatchObject({ code: 'unauthorized' });
+    expect(closed).not.toHaveBeenCalled();
+
+    const second = linkPair();
+    expect(service.attach(second.host, clientId.publicKey)).toBeDefined();
+    const returning = new ClientConnection({ link: second.client, identity: clientId, pinnedHostKey: hostId.publicKey });
+    await expect(returning.connect()).resolves.toMatchObject({ role: { name: 'Listener' } });
+    await expect.poll(() => closed.mock.lastCall?.[1]).toMatchObject({ code: 'busy' });
+    expect(service.clients()).toHaveLength(1);
+    expect(service.clients()[0]?.clientKey).toBe(clientId.publicKey);
+  } finally { service.close(); }
+});
 
 test('a member connects, gets filtered frames and runs only permitted commands', async () => {
   const { service, command, connection, clientId } = await setup('operator');

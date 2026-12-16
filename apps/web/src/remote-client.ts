@@ -2,7 +2,7 @@
 import {
   ClientAudio, ClientConnection, constellationPoints, createClientOffer, createReceivePreferenceStore, decodeConstellation, decodeEye,
   defaultReceivePreferences, defaultReceiverId,
-  decodeSpectrum, eyeSamples, internetRtcConfig, lanPairingEndpoint, modeAllowsTopic, openIdentity, remoteEventKey, spectrumBins,
+  decodeSpectrum, eyeSamples, internetRtcConfig, lanPairingEndpoint, modeAllowsTopic, openIdentity, RemoteError, remoteEventKey, spectrumBins,
   type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type LockStateMessage, type ReceivePreferences,
   type ReceivePreferenceKey, type ReceiveState, type Receivers, type ReceiverTarget, type RoleSummary, type SignalDescription, type SignalingAdapter, type Topic,
 } from '@dsdweb/remote';
@@ -12,8 +12,9 @@ import {
   defaultRules, evaluateAlerts, evaluateEventAlerts, normalizeRules,
   type Alert, type AlertRules,
 } from './client-rules';
+import { clearPendingJoin } from './remote-internet';
 
-export type RemotePhase = 'idle' | 'connecting' | 'connected' | 'closed';
+export type RemotePhase = 'idle' | 'connecting' | 'reconnecting' | 'connected' | 'closed';
 
 export interface RemoteLive {
   status?: Record<string, any>;
@@ -35,6 +36,7 @@ export interface RemoteLive {
 interface RemoteView {
   phase: RemotePhase;
   error: string;
+  retry?: { label: string; attempt: number; total: number };
   role?: RoleSummary;
   live: RemoteLive;
   mode: BandwidthMode;
@@ -76,6 +78,22 @@ export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', l
   recording: { active: false, bytes: 0, saved: '', error: '' }, rules: loadRules(), alerts: [] }));
 
 export interface SavedReceiver { host: string; label: string; endpoint?: string }
+export type ReconnectTarget = `lan:${string}` | `invite:${string}`;
+const reconnectKey = 'dsdweb.remote.reconnect';
+
+export function loadReconnectTarget(): ReconnectTarget | undefined {
+  try {
+    const value = localStorage.getItem(reconnectKey);
+    if (value?.startsWith('lan:') || value?.startsWith('invite:')) return value as ReconnectTarget;
+  } catch { /* Storage may be disabled. */ }
+}
+
+function rememberReconnectTarget(target?: ReconnectTarget) {
+  try {
+    if (target) localStorage.setItem(reconnectKey, target);
+    else localStorage.removeItem(reconnectKey);
+  } catch { /* Storage may be disabled. */ }
+}
 
 export function loadSavedReceiver(): SavedReceiver | undefined {
   try {
@@ -85,14 +103,46 @@ export function loadSavedReceiver(): SavedReceiver | undefined {
   } catch { return undefined; }
 }
 
-export function forgetSavedReceiver() { try { localStorage.removeItem(savedKey); } catch { /* Storage may be disabled. */ } }
+export function forgetSavedReceiver() {
+  const server = loadSavedReceiver();
+  if (server) stopRememberedConnection(`lan:${server.host}`);
+  try { localStorage.removeItem(savedKey); } catch { /* Storage may be disabled. */ }
+}
 
+type Signaling = (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>;
+export interface ReconnectAccess {
+  target: ReconnectTarget;
+  signaling: Signaling;
+  expiresAt?: number;
+  onConnected?: () => void;
+}
+interface ConnectionOptions {
+  identityName?: string;
+  access?: ReconnectAccess;
+  resume?: boolean;
+  needsAdmission?: boolean;
+}
+interface ConnectionRun {
+  abort: AbortController;
+  server: SavedReceiver;
+  name: string;
+  identityName: string;
+  access?: ReconnectAccess;
+  readyToRetry: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  wake?: () => void;
+  attempt: number;
+}
+
+let run: ConnectionRun | undefined;
+let pageLeaving = false;
 let offer: ClientOffer | undefined;
 let connection: ClientConnection | undefined;
+let stopWatching: (() => void) | undefined;
 let preferencesIdentity: Omit<ReceivePreferenceKey, 'receiver'> | undefined;
 const preferencesStore = createReceivePreferenceStore();
 export const remoteConnection = () => connection;
-let name = 'Browser';
+let playback: { volume: number; muted: boolean } | undefined;
 let audio: ClientAudio | undefined;
 let recording: ClientRecording | undefined;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
@@ -101,16 +151,17 @@ const alerted = new Set<string>();
 const alertedEvents = new Set<string>();
 const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('dsdweb.remote.mode'); return v === 'low' || v === 'audio' || v === 'text' ? v : 'full'; } catch { return 'full'; } };
 
-const fail = (error: unknown) => useRemote.setState({ phase: 'idle', error: error instanceof Error ? error.message : String(error) });
-
 /** Opens the link with the host's answer and runs the signed handshake against the pinned host key. */
-async function establish(pending: ClientOffer, answer: SignalDescription, pinned: SavedReceiver, identity: Identity) {
-  const scope = { device: identity.publicKey, host: pinned.host };
-  const [link, savedPreferences] = await Promise.all([
-    pending.complete(answer), preferencesStore.load({ ...scope, receiver: defaultReceiverId }),
-  ]);
+async function establish(pending: ClientOffer, answer: SignalDescription, current: ConnectionRun, identity: Identity) {
+  const { server, abort, name } = current;
+  const scope = { device: identity.publicKey, host: server.host };
+  const savedPreferences = await preferencesStore.load({ ...scope, receiver: defaultReceiverId });
+  abort.signal.throwIfAborted();
+  assertAccess(current);
+  const link = await pending.complete(answer);
+  abort.signal.throwIfAborted();
   const requested = savedPreferences ?? defaultReceivePreferences;
-  const next = new ClientConnection({ link, identity, pinnedHostKey: pinned.host, name, mode: savedMode(), receivePreferences: requested });
+  const next = new ClientConnection({ link, identity, pinnedHostKey: server.host, name, mode: savedMode(), receivePreferences: requested });
   connection = next;
   preferencesIdentity = scope;
   offer = undefined;
@@ -167,8 +218,9 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
     } else useRemote.setState({ receivers });
   });
   next.onLive(({ topic, data }) => { if (connection === next) receiveLive(topic, data); });
-  next.onLock((state) => useRemote.setState({ lock: state }));
+  next.onLock((state) => { if (connection === next) useRemote.setState({ lock: state }); });
   next.onSpectrum((frame) => {
+    if (connection !== next) return;
     counts.spectrum++;
     // The host already limits plot frames to `live.spectrum` in full mode, and the transport drops
     // frames for a stale receiver selection; this keeps the store clean if either ever lets one through.
@@ -200,22 +252,31 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
       useRemote.setState({ names: Object.fromEntries(list.map((entry) => [entry.id, entry.name])) });
     }
   });
-  next.onClose((reason) => {
-    if (connection !== next) return;
-    endAudio();
-    connection = undefined;
-    useRemote.setState({ phase: 'closed', lock: undefined, health: undefined, receivers: undefined,
-      error: reason === 'closed' ? '' : 'The receiver closed the connection.' });
+  let ended: RemoteError | undefined;
+  let established = false;
+  next.onClose((_reason, error) => {
+    ended = error;
+    if (established && connection === next) connectionEnded(current, error);
   });
   const session = await next.connect();
-  if (connection !== next) return;
-  if (pinned.endpoint) { try { localStorage.setItem(savedKey, JSON.stringify(pinned)); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', role: next.role ?? session.role, error: '' });
+  abort.signal.throwIfAborted();
+  assertAccess(current);
+  if (ended) throw ended;
+  if (server.endpoint) { try { localStorage.setItem(savedKey, JSON.stringify(server)); } catch { /* Storage may be disabled. */ } }
+  if (current.access) rememberReconnectTarget(current.access.target);
+  current.access?.onConnected?.();
+  established = true;
+  stopWatching = watchConnection(next, current);
+  useRemote.setState({ phase: 'connected', role: next.role ?? session.role, error: '', retry: undefined });
   if (next.role?.permissions.includes('audio.listen')) startAudio(next);
 }
 
 function startAudio(session: ClientConnection) {
   const player = new ClientAudio(session);
+  if (playback) {
+    player.volume = playback.volume;
+    player.muted = playback.muted;
+  }
   audio = player;
   useRemote.setState({ audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: false } });
   player.onPlaying(({ calls }) => {
@@ -244,6 +305,7 @@ function endAudio() {
   statsTimer = undefined;
   void recording?.stop().catch(() => undefined);
   recording = undefined;
+  if (audio) playback = { volume: audio.volume, muted: audio.muted };
   audio?.close();
   audio = undefined;
   useRemote.setState({ audio: undefined, stats: undefined, playing: [] });
@@ -251,7 +313,11 @@ function endAudio() {
 
 export function setVolume(volume: number) { if (audio) { audio.volume = volume; useRemote.setState((view) => ({ audio: view.audio && { ...view.audio, volume: audio!.volume } })); } }
 export function setMuted(muted: boolean) { if (audio) { audio.muted = muted; useRemote.setState((view) => ({ audio: view.audio && { ...view.audio, muted } })); } }
-export async function resumeAudio() { await audio?.resume(); useRemote.setState((view) => ({ audio: view.audio && { ...view.audio, state: audio?.state ?? view.audio.state } })); }
+export async function resumeAudio() {
+  const player = audio;
+  await player?.resume();
+  if (player && audio === player) useRemote.setState((view) => ({ audio: view.audio && { ...view.audio, state: player.state } }));
+}
 
 /** Asks the host to send less. The host applies it; the console only hides what will no longer arrive. */
 export function setMode(mode: BandwidthMode) {
@@ -338,13 +404,16 @@ export async function startRecording() {
 }
 
 export async function stopRecording() {
+  const session = connection;
   const current = recording;
   recording = undefined;
   if (!current) return;
   try {
     const saved = await current.stop();
-    useRemote.setState({ recording: { active: false, bytes: 0, saved, error: saved ? '' : 'Nothing was recorded.' } });
-  } catch (error) { useRemote.setState({ recording: { active: false, bytes: 0, saved: '', error: error instanceof Error ? error.message : String(error) } }); }
+    if (connection === session) useRemote.setState({ recording: { active: false, bytes: 0, saved, error: saved ? '' : 'Nothing was recorded.' } });
+  } catch (error) {
+    if (connection === session) useRemote.setState({ recording: { active: false, bytes: 0, saved: '', error: error instanceof Error ? error.message : String(error) } });
+  }
 }
 
 /** One page of past events. The host refuses a role without history.events, whatever the console shows. History never raises alerts. */
@@ -371,23 +440,164 @@ export async function loadHistory(more = false) {
  * The offer goes to the host through the signaling adapter and the answer comes back the same way. The host key
  * is the one pinned from the invite link, so a signaling server that answers for someone else fails the handshake.
  */
-export async function connectThrough(signaling: (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>, server: SavedReceiver, deviceName: string, identityName = 'device') {
-  await resetConnection();
-  name = deviceName.trim() || 'Browser';
-  useRemote.setState({ phase: 'connecting', error: '', role: undefined });
+export function connectThrough(signaling: Signaling, server: SavedReceiver, deviceName: string,
+  { identityName = 'device', access, resume, needsAdmission }: ConnectionOptions = {}) {
+  if (pageLeaving || (resume && (run || !access || loadReconnectTarget() !== access.target))) return Promise.resolve(false);
+  stopRun();
+  if (!resume) rememberReconnectTarget(needsAdmission ? undefined : access?.target);
+  const current: ConnectionRun = { abort: new AbortController(), server, name: deviceName.trim() || 'Browser', identityName, access,
+    attempt: 0, readyToRetry: !needsAdmission };
+  run = current;
+  if (resume) { reconnect(current); return Promise.resolve(false); }
+  useRemote.setState({ phase: 'connecting', error: '', retry: undefined });
+  return attemptConnection(current, signaling);
+}
+
+function assertAccess(current: ConnectionRun) {
+  const expires = current.access?.expiresAt;
+  if (expires !== undefined && (!Number.isFinite(expires) || expires <= Date.now())) {
+    throw new RemoteError('denied', 'Invite access has expired. Ask the owner for a new invite.');
+  }
+}
+
+async function attemptConnection(current: ConnectionRun, signaling: Signaling) {
+  const { signal } = current.abort;
   try {
-    const identity = await openIdentity(identityName);
-    const pending = await createClientOffer({ rtcConfig: server.endpoint ? undefined : internetRtcConfig });
+    assertAccess(current);
+    const identity = await openIdentity(current.identityName);
+    signal.throwIfAborted();
+    const adapter = await signaling(identity);
+    signal.throwIfAborted();
+    const pending = await createClientOffer({ rtcConfig: current.server.endpoint ? undefined : internetRtcConfig });
+    if (signal.aborted) { pending.cancel(); return false; }
     offer = pending;
-    const answer = await (await signaling(identity)).offer(pending.offer);
-    if (offer !== pending) { pending.cancel(); return false; }
-    await establish(pending, answer, server, identity);
+    // Leave time for the mailbox's 35 s answer window but bound stalled HTTP requests too.
+    const answer = await adapter.offer(pending.offer, AbortSignal.any([signal, AbortSignal.timeout(42_000)]));
+    signal.throwIfAborted();
+    current.readyToRetry = true;
+    await establish(pending, answer, current, identity);
     return true;
   } catch (error) {
-    await resetConnection();
-    fail(error);
+    if (run === current) connectionEnded(current, error);
     return false;
   }
+}
+
+const retryDelays = [1000, 4000, 12_000, 24_000];
+
+function reconnect(current: ConnectionRun, minimumDelay = 0) {
+  if (!current.access || run !== current) return;
+  const access = current.access;
+  const delay = Math.max(minimumDelay, retryDelays[current.attempt] ?? 0);
+  const readyAt = Date.now() + delay;
+  const offlineUntil = readyAt + 60_000;
+  useRemote.setState({ phase: 'reconnecting', error: '', retry: {
+    label: current.server.label, attempt: ++current.attempt, total: retryDelays.length,
+  } });
+  const wake = () => {
+    if (run !== current) return;
+    clearTimeout(current.timer);
+    try { assertAccess(current); }
+    catch (error) { connectionEnded(current, error); return; }
+    const now = Date.now();
+    const due = now < readyAt ? readyAt : navigator.onLine === false ? offlineUntil : now;
+    if (due > now) {
+      current.timer = setTimeout(wake, Math.min(due, access.expiresAt ?? Infinity) - now);
+      return;
+    }
+    cancelReconnectTimer(current);
+    if (navigator.onLine === false) finishConnection(current, 'This device is offline. Reconnect when the network returns.');
+    else void attemptConnection(current, access.signaling);
+  };
+  current.wake = wake;
+  window.addEventListener('online', wake);
+  wake();
+}
+
+function connectionEnded(current: ConnectionRun, error: unknown) {
+  if (run !== current) return;
+  const phase = useRemote.getState().phase;
+  // An authenticated replacement in another tab owns the browser's saved reconnect target now.
+  if (phase === 'connected' && error instanceof RemoteError && error.code === 'busy') {
+    stopRun();
+    useRemote.setState({ phase: 'closed', error: error.message, retry: undefined });
+    return;
+  }
+  const transient = (error instanceof RemoteError && ['closed', 'timeout', 'busy'].includes(error.code))
+    || (error instanceof DOMException && error.name === 'TimeoutError');
+  if (current.access && current.readyToRetry && transient && current.attempt < retryDelays.length) {
+    try {
+      assertAccess(current);
+      clearConnection();
+      // An unanswered hosted offer occupies its grant's mailbox for 40 s, including across reloads.
+      reconnect(current, error instanceof RemoteError && error.code === 'busy' ? 40_000 : 0);
+      return;
+    } catch (expired) { error = expired; }
+  }
+  const detail = error instanceof Error ? error.message : 'Could not connect to the receiver.';
+  finishConnection(current, transient && current.attempt >= retryDelays.length ? `Could not reconnect. ${detail}` : detail,
+    phase === 'connecting' && !current.attempt ? 'idle' : 'closed');
+}
+
+function finishConnection(current: ConnectionRun, detail: string, phase: RemotePhase = 'closed') {
+  stopRememberedConnection(current.access?.target);
+  useRemote.setState({ phase, error: detail });
+}
+
+/** An ICE failure can be immediate; a disconnected ICE state or a suspended tab needs a fresh liveness check. */
+function watchConnection(next: ClientConnection, current: ConnectionRun) {
+  let heartbeat: ReturnType<typeof setTimeout> | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  let confirmed = false;
+  let lastProbeAt = 0;
+  const lost = () => connectionEnded(current, new RemoteError('closed', 'Connection lost.'));
+  const stillAllowed = () => {
+    try { assertAccess(current); }
+    catch (error) { connectionEnded(current, error); return false; }
+    return true;
+  };
+  const scheduleExpiry = () => {
+    const expires = current.access?.expiresAt;
+    if (expires !== undefined && stillAllowed()) {
+      expiry = setTimeout(scheduleExpiry, Math.min(2_147_483_647, Math.max(0, expires - Date.now())));
+    }
+  };
+  const probe = () => {
+    clearTimeout(heartbeat);
+    if (!stillAllowed()) return;
+    try {
+      lastProbeAt = Date.now();
+      heartbeat = setTimeout(() => {
+        // A suspended page can deliver timers before newly queued WebRTC events on wake.
+        if (Date.now() - lastProbeAt > 10_000 && !document.hidden) probe();
+        else lost();
+      }, 7000);
+      next.ping(() => {
+        if (confirmed) current.attempt = 0;
+        confirmed = true;
+        clearTimeout(heartbeat);
+        heartbeat = setTimeout(probe, 5000);
+      });
+    } catch { lost(); }
+  };
+  const peer = next.peer;
+  const stateChanged = () => {
+    if (peer?.connectionState === 'failed' || peer?.connectionState === 'closed') lost();
+    else if (peer?.connectionState === 'disconnected') probe();
+  };
+  const visible = () => { if (!document.hidden) probe(); };
+  peer?.addEventListener('connectionstatechange', stateChanged);
+  window.addEventListener('online', probe);
+  document.addEventListener('visibilitychange', visible);
+  heartbeat = setTimeout(probe, 5000);
+  if (current.access?.expiresAt !== undefined) expiry = setTimeout(scheduleExpiry, 0);
+  return () => {
+    clearTimeout(heartbeat);
+    clearTimeout(expiry);
+    peer?.removeEventListener('connectionstatechange', stateChanged);
+    window.removeEventListener('online', probe);
+    document.removeEventListener('visibilitychange', visible);
+  };
 }
 
 const counts = { live: 0, spectrum: 0 };
@@ -454,7 +664,9 @@ function receiveLive(topic: Topic, data: Record<string, any>) {
   });
 }
 
-export async function resetConnection() {
+function clearConnection() {
+  stopWatching?.();
+  stopWatching = undefined;
   offer?.cancel();
   offer = undefined;
   const old = connection;
@@ -462,6 +674,31 @@ export async function resetConnection() {
   preferencesIdentity = undefined;
   if (old) endAudio();
   old?.close();
+  useRemote.setState({ role: undefined, live: { calls: [], events: [] }, names: {}, observedGroups: {}, history: emptyHistory(),
+    lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined, alerts: [],
+    receive: { requested: defaultReceivePreferences, pending: false, error: '' }, recording: { active: false, bytes: 0, saved: '', error: '' } });
+}
+
+function stopRun() {
+  const old = run;
+  run = undefined;
+  if (old) cancelReconnectTimer(old);
+  old?.abort.abort();
+  clearConnection();
+}
+
+function cancelReconnectTimer(current: ConnectionRun) {
+  clearTimeout(current.timer);
+  if (current.wake) window.removeEventListener('online', current.wake);
+  current.wake = undefined;
+}
+
+export function stopRememberedConnection(target?: ReconnectTarget) {
+  if (!target || loadReconnectTarget() === target) rememberReconnectTarget();
+  if (!target || run?.access?.target === target) {
+    stopRun();
+    useRemote.setState({ phase: 'idle', error: '', retry: undefined });
+  }
 }
 
 export async function requestLock(action: 'request' | 'release' | 'takeover', target?: ReceiverTarget) {
@@ -487,11 +724,21 @@ export async function chooseReceiver(id: string) {
   finally { if (connection === current) useRemote.setState({ switchingReceiver: false }); }
 }
 
-export async function disconnect() {
-  await resetConnection();
-  useRemote.setState({ phase: 'idle', error: '', role: undefined, live: { calls: [], events: [] }, names: {}, observedGroups: {}, history: emptyHistory(),
-    lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined });
-}
+export function disconnect() { clearPendingJoin(); stopRememberedConnection(); }
+
+// A page leaving (including bfcache) releases its transport; only an explicit stop clears the saved target.
+window.addEventListener('pagehide', () => {
+  pageLeaving = true;
+  if (!run) return;
+  stopRun();
+  useRemote.setState({ phase: 'idle', error: '', retry: undefined });
+});
+window.addEventListener('pageshow', () => { pageLeaving = false; });
+window.addEventListener('storage', (event) => {
+  if (event.key !== reconnectKey || !run?.access || event.oldValue !== run.access.target || event.newValue === run.access.target) return;
+  stopRun();
+  useRemote.setState({ phase: 'idle', error: '', retry: undefined });
+});
 
 /** Sends a control request. The host decides; a refusal arrives as an error. */
 export async function sendCommand(command: string, params?: Record<string, unknown>, target?: ReceiverTarget) {

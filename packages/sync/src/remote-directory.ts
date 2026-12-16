@@ -176,6 +176,15 @@ export async function enableLocalHost(client: SupabaseClient, receiver: string, 
   return check(await client.rpc('remote_host_enable_local', { receiver, public_key: hostKey, owner_credential: credential }));
 }
 
+export class InviteMailboxError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+
+function checkMailbox<T>(result: { data: T | null; status: number; error: { code: string; message: string } | null }): T {
+  if (result.error) throw new InviteMailboxError(result.status, result.error.code, result.error.message);
+  return result.data as T;
+}
+
 /** A separate client sends the publishable key only, even when this browser also has a signed-in account. */
 export function createInviteAccess(client: SupabaseClient) {
   return {
@@ -184,14 +193,17 @@ export function createInviteAccess(client: SupabaseClient) {
         invite_token: token, expected_host_key: hostKey, client_key: deviceKey, credential,
       }));
     },
-    async sendOffer(credential: string, requestId: string, description: string): Promise<void> {
-      check(await client.rpc('remote_send_invite_offer', { credential, request_id: requestId, description }));
+    async sendOffer(credential: string, requestId: string, description: string, signal?: AbortSignal): Promise<void> {
+      const request = client.rpc('remote_send_invite_offer', { credential, request_id: requestId, description });
+      checkMailbox(await (signal ? request.abortSignal(signal) : request));
     },
-    async takeAnswer(credential: string, requestId: string): Promise<string | null> {
-      return check(await client.rpc('remote_take_invite_answer', { credential, request_id: requestId }));
+    async takeAnswer(credential: string, requestId: string, signal?: AbortSignal): Promise<string | null> {
+      const request = client.rpc('remote_take_invite_answer', { credential, request_id: requestId });
+      return checkMailbox(await (signal ? request.abortSignal(signal) : request));
     },
-    async presence(credential: string): Promise<boolean | null> {
-      return check(await client.rpc('remote_invite_presence', { credential }));
+    async presence(credential: string, signal?: AbortSignal): Promise<boolean | null> {
+      const request = client.rpc('remote_invite_presence', { credential });
+      return checkMailbox(await (signal ? request.abortSignal(signal) : request));
     },
   };
 }

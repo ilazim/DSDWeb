@@ -27,7 +27,8 @@ export async function hostedTestBackend() {
           const result = await db.query<{ value: unknown }>(offers ? `select * from ${call}` : `select ${call} as value`, params);
           await route.fulfill({ json: offers ? result.rows : result.rows[0].value ?? null });
         } catch (error) {
-          await route.fulfill({ status: 400, json: { message: error instanceof Error ? error.message : 'Test RPC failed' } });
+          const code = (error as { code?: string })?.code;
+          await route.fulfill({ status: 400, json: { code, message: error instanceof Error ? error.message : 'Test RPC failed' } });
         }
       });
     },

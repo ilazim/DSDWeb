@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { lanPairingEndpoint } from './invite';
+import { RemoteError } from './client';
 import { encodePairOffer } from './pairing';
 import { decodeSignal, type SignalDescription, type SignalingAdapter } from './signaling';
 import type { Identity } from './identity';
@@ -7,15 +8,19 @@ import type { Identity } from './identity';
 export function lanClientSignaling(endpoint: string, identity: Identity, hostKey: string, name: string, inviteId?: string): SignalingAdapter {
   const base = `${lanPairingEndpoint(endpoint)}/lan-pair`;
   return {
-    async offer(offer: SignalDescription) {
+    async offer(offer: SignalDescription, signal?: AbortSignal) {
       const code = await encodePairOffer(identity, { hostKey, name, inviteId, offer });
+      signal?.throwIfAborted();
       let response: Response;
       try {
-        response = await fetch(`${base}/offer`, { method: 'POST', body: code, redirect: 'error', signal: AbortSignal.timeout(30_000) });
+        const timeout = AbortSignal.timeout(30_000);
+        response = await fetch(`${base}/offer`, { method: 'POST', body: code, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       } catch {
-        throw new Error('Cannot reach the receiver’s LAN pairing bridge. Check the network and allow local network access if prompted.');
+        throw new RemoteError('timeout', 'Cannot reach the receiver’s LAN pairing bridge. Check the network and allow local network access if prompted.');
       }
-      if (!response.ok) throw new Error(response.status === 403 ? 'The receiver refused this invite or device.' : 'The receiver did not answer. Check that sharing is on.');
+      if (response.status === 403) throw new RemoteError('denied', 'The receiver refused this invite or device.');
+      if (!response.ok) throw new RemoteError(response.status >= 500 || response.status === 429 ? 'timeout' : 'bad_message',
+        'The receiver did not answer. Check that sharing is on.');
       return decodeSignal(await response.text());
     },
     listen() { throw new Error('This adapter has no host side.'); },

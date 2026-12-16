@@ -314,7 +314,10 @@ export class HostService {
    * member store at the moment the device proves its key, so a member removed in between is refused.
    */
   attach(link: Link, expectedKey: string, expectedUserId?: string): HostConnection | undefined {
-    if (!this.#enabled || this.#connections.size >= (this.#options.maxClients ?? 10)) {
+    const sameDevice = [...this.#connections].filter(({ info }) => info.clientKey === expectedKey);
+    // Let one replacement prove itself even at capacity while the old peer is still being detected as lost.
+    const replacement = sameDevice.length === 1 && sameDevice[0]?.connection.ready;
+    if (!this.#enabled || (sameDevice.length && !replacement) || (!replacement && this.#connections.size >= (this.#options.maxClients ?? 10))) {
       this.#log({ type: 'rejected', clientKey: expectedKey, reason: this.#enabled ? 'too many clients' : 'sharing is off' });
       link.close();
       return undefined;
@@ -325,11 +328,13 @@ export class HostService {
       receivers: { defaultId: defaultReceiverId, list: () => this.#entries() },
       authorize: async (clientKey) => {
         if (!this.#enabled || clientKey !== expectedKey) return undefined;
+        const directory = expectedUserId ? await this.#directory?.().catch(() => undefined) : undefined;
         const member = await this.members.get(clientKey);
-        if (!member || this.members.expired(member) || (expectedUserId && member.userId !== expectedUserId)) return undefined;
+        if (!member || this.members.expired(member) || (expectedUserId && member.userId !== expectedUserId)
+          || await this.members.isBanned(clientKey, member.userId)) return undefined;
         // An internet membership may have been revoked or changed since its offer was answered.
-        const directory = member.source === 'internet' ? await this.#directory?.().catch(() => undefined) : undefined;
-        const role = await this.#stillMember(member, directory);
+        const rows = member.source === 'internet' && !expectedUserId ? await this.#directory?.().catch(() => undefined) : directory;
+        const role = await this.#stillMember(member, rows);
         if (typeof role === 'string') return undefined;
         entry.info.name = member.name;
         connection.setLabel(member.name);
@@ -360,6 +365,7 @@ export class HostService {
     });
     connection.onReceivePreferences(() => this.#sendSnapshot(connection, 'call'));
     connection.onReady(() => {
+      if (replacement) sameDevice[0]?.connection.close('replaced');
       entry.info.role = connection.role ?? entry.info.role;
       entry.info.since = this.#now();
       void this.members.touch(expectedKey).catch(() => undefined);
@@ -492,7 +498,7 @@ export class HostService {
       const { clientKey } = entry.info;
       const member = await this.members.get(clientKey);
       if (member?.source === 'internet' && failed && !this.members.expired(member)) {
-        if (this.#directoryFailures >= 3) { this.#log({ type: 'revoked', clientKey, name: member.name, reason: 'account directory unreachable' }); entry.connection.close('revoked'); }
+        if (this.#directoryFailures >= 3) { this.#log({ type: 'revoked', clientKey, name: member.name, reason: 'account directory unreachable' }); entry.connection.close('directory unreachable'); }
         continue;
       }
       const state = await this.#stillMember(member, directory);

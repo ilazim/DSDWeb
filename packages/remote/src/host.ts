@@ -123,12 +123,32 @@ export class HostConnection {
   onReady(listener: () => void) { this.#readyListeners.push(listener); }
   onClose(listener: () => void) { this.#closeListeners.push(listener); }
 
-  close(reason = 'closed') {
+  close(reason = 'closed') { this.#close(reason); }
+
+  #close(reason: string, pendingNotice = false) {
     if (this.#state === 'closed') return;
     if (this.#clientKey && this.#state !== 'hello') this.#options.audit?.({ type: 'disconnected', clientKey: this.#clientKey });
-    void reason;
+    // Only a proven peer gets an intentional stop notice. Shut down its permissions immediately,
+    // but give the existing reliable error frame time to leave before closing the transport.
+    const stop = this.#state === 'ready' && (
+      reason === 'sharing off' ? 'Sharing was turned off.' :
+      reason === 'disconnected by host' ? 'The host disconnected this device.' :
+      reason === 'replaced' ? 'This device connected again in another session.' :
+      reason === 'expired' ? 'Invite access has expired.' :
+      ['revoked', 'removed', 'banned', 'unknown'].includes(reason) ? 'This device no longer has access.' : undefined
+    );
+    // Do not use #send here: a transport error during close must not re-enter close().
+    let notified = pendingNotice;
+    const channel = this.#options.link.reliable;
+    if (stop && channel.open && channel.bufferedAmount < maxBuffered) {
+      try {
+        channel.send(encodeMessage({ ...envelope('error'), error: { code: reason === 'replaced' ? 'busy' : 'denied', message: stop } }));
+        notified = true;
+      } catch { /* The connection is already lost. */ }
+    }
     this.#shutdown();
-    this.#options.link.close();
+    if (notified) setTimeout(() => this.#options.link.close(), 250);
+    else this.#options.link.close();
   }
 
   /** Applies a changed role at once, for example after the owner edits the member. */
@@ -322,8 +342,10 @@ export class HostConnection {
 
   #reject(reason: string, code: ErrorCode = 'bad_message') {
     if (this.#clientKey) this.#options.audit?.({ type: 'rejected', clientKey: this.#clientKey, reason });
-    this.#error(code, reason);
-    this.close(reason);
+    // Let the authenticated host's refusal arrive as such, rather than as an indistinguishable dropped peer.
+    const allowDelivery = code === 'unauthorized' && this.#state === 'auth';
+    const sent = this.#send({ ...envelope('error'), error: { code, message: reason } });
+    this.#close(reason, allowDelivery && sent);
   }
 
   #shutdown() {

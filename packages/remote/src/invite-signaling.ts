@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { fingerprintFromSdp } from './channel';
+import { RemoteError } from './client';
 import { inviteGrantId } from './directory';
 import { randomToken } from './encoding';
 import type { Identity } from './identity';
@@ -7,9 +8,9 @@ import { decodePairOffer, encodePairOffer } from './pairing';
 import type { SignalDescription, SignalingAdapter } from './signaling';
 
 interface InviteClientMailbox {
-  sendOffer(id: string, description: string): Promise<void>;
-  takeAnswer(id: string): Promise<string | null>;
-  presence?(): Promise<boolean | null>;
+  sendOffer(id: string, description: string, signal?: AbortSignal): Promise<void>;
+  takeAnswer(id: string, signal?: AbortSignal): Promise<string | null>;
+  presence?(signal?: AbortSignal): Promise<boolean | null>;
 }
 
 interface InviteHostMailbox {
@@ -26,24 +27,28 @@ type Options = { hostKey: string; pollMs?: number; timeoutMs?: number } & (
 export class InviteSignaling implements SignalingAdapter {
   constructor(private readonly options: Options) {}
 
-  async offer(offer: SignalDescription): Promise<SignalDescription> {
+  async offer(offer: SignalDescription, signal?: AbortSignal): Promise<SignalDescription> {
     const options = this.options;
     if (!('identity' in options)) throw new Error('This adapter has no client side.');
     const { identity, hostKey, name, mailbox, pollMs = 1000, timeoutMs = 35_000 } = options;
     const request = randomToken();
     const description = await encodePairOffer(identity, { hostKey, name, offer, inviteId: request });
-    await mailbox.sendOffer(request, description);
+    signal?.throwIfAborted();
+    await mailbox.sendOffer(request, description, signal);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const answer = await mailbox.takeAnswer(request);
+      signal?.throwIfAborted();
+      const answer = await mailbox.takeAnswer(request, signal);
       if (answer) {
         fingerprintFromSdp(answer);
         return { type: 'answer', sdp: answer };
       }
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
-    const online = await mailbox.presence?.().catch(() => null);
-    throw new Error(online === true ? 'The receiver is online but did not answer this device.'
+    signal?.throwIfAborted();
+    const online = await mailbox.presence?.(signal).catch(() => undefined);
+    if (online === null) throw new RemoteError('denied', 'Invite access is no longer available. Ask the owner for a new invite.');
+    throw new RemoteError('timeout', online === true ? 'The receiver is online but did not answer this device.'
       : 'The receiver did not answer. It may be offline, or sharing may be off.');
   }
 

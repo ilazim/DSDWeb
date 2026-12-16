@@ -9,6 +9,7 @@ import { ChannelMapsPage, TalkgroupsPage } from './list-pages';
 import { RadioLink, useRadioStatus } from './live-source-controls';
 import { RemotePage } from './remote-page';
 import { onJoinLink, pendingJoin } from './remote-internet';
+import { loadReconnectTarget } from './remote-client';
 import { SharePanel } from './share-panel';
 import { refreshLists } from './lists-store';
 import { usePlotsSetting } from './plots-setting';
@@ -61,7 +62,7 @@ export function App() {
   const outsideSpanHz = useReceiver((state) => state.outsideSpanHz);
   const laneError = useReceiver((state) => state.laneError);
   const [invite, setInvite] = useState(pendingJoin);
-  const [tab, setTab] = useState<TabId>(() => invite ? 'remote' : 'monitor');
+  const [tab, setTab] = useState<TabId>(() => invite || loadReconnectTarget() ? 'remote' : 'monitor');
   // The sharing tabs open their stores on first use, then stay mounted so a pairing in progress survives a tab switch.
   const [opened, setOpened] = useState<ReadonlySet<TabId>>(new Set());
   if (!opened.has(tab)) setOpened(new Set([...opened, tab]));
