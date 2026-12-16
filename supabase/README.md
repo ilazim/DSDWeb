@@ -13,6 +13,9 @@ The IndexedDB store works without a Supabase project. To enable hosted accounts 
    ```
 
 3. In Authentication, set the Site URL and the allowed callback URLs for your app. Enable email magic links and, if wanted, configure Google/GitHub with their OAuth credentials in the Supabase dashboard. Test redirect URLs on the actual deployment.
+   When enabling sign-in in production, set the Site URL to `https://dsdweb.inteser.xyz/` and allow that
+   exact URL as a redirect. Keep the existing `https://dsdweb-preview.lazim99.workers.dev/` allowlist entry
+   for preview sign-in. The app uses the origin it is opened on for account callbacks.
 4. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in the app's build environment (`apps/web/.env.local` for Vite locally). Use the project's browser anon key, never the service-role key. Configure the app to call the integration below before enabling account sync for users.
 
 The hosted project is `rqfuruxwqrfryevxzghx`; `apps/web/.env.production` holds its URL and publishable key, which are public by design. Without `supabase link`, apply new migrations with a database URL:

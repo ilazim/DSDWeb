@@ -62,13 +62,21 @@ The Android client is planned in Capacitor first, followed by a headless Linux h
 
 ## Screenshots
 
-![The Monitor view after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-dark.png)
+![Production Monitor in Graphite after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-graphite.jpg)
+
+| Steel | Phosphor |
+| --- | --- |
+| ![Monitor in the Steel theme](docs/screenshots/monitor-steel.jpg) | ![Monitor in the Phosphor theme](docs/screenshots/monitor-phosphor.jpg) |
+
+| Warm night | High contrast |
+| --- | --- |
+| ![Monitor in the Warm night theme](docs/screenshots/monitor-warm-night.jpg) | ![Monitor in the High contrast theme](docs/screenshots/monitor-high-contrast.jpg) |
 
 | Light | Amber | Red |
 | --- | --- | --- |
 | ![Light theme](docs/screenshots/monitor-light.png) | ![Amber theme](docs/screenshots/monitor-amber.png) | ![Red theme](docs/screenshots/monitor-red.png) |
 
-The screenshots show a replay of a test recording from the dsd-neo fixtures. Pick a color theme in the top bar,
+The new dark-theme screenshots were captured from production with the same P25 Phase 1 I/Q replay from the dsd-neo fixtures. Pick a color theme in the top bar,
 or choose System to follow the operating system's light or dark setting. Dark themes include Graphite (the default
 for System dark), Steel, Phosphor, Warm night, High contrast, Dark (classic), OLED dark and OLED red.
 
