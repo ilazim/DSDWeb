@@ -169,7 +169,7 @@ async function signaled(role: BuiltinRoleId | undefined, sharing = true) {
   service.setEnabled(sharing);
   let handler!: (offer: SignalDescription, from?: { clientKey: string; name: string }) => Promise<SignalDescription>;
   const adapter: SignalingAdapter = { offer: async () => { throw new Error('host only'); }, listen: (next) => { handler = next; return () => {}; } };
-  const lookup = vi.fn(async () => role ? { role } : undefined);
+  const lookup = vi.fn(async () => role ? [{ clientKey: clientId.publicKey, userId: 'u1', role }] : []);
   service.serveSignaling(adapter, lookup);
   return { service, clientId, handler: handler, lookup, offer: { type: 'offer', sdp: sdpWith(1) } as SignalDescription };
 }

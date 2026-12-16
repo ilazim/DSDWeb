@@ -88,7 +88,9 @@ test('a Listener hears the call, sees calls, and has no history or controls', as
     await expect(client.getByRole('button', { name: 'Record audio' })).toHaveCount(0);
     // The host, not the screen, refuses recording-less roles and history.
     expect((await debug(client).record()).error).toBe('Your role cannot record audio.');
-    await client.setViewportSize({ width: 390, height: 900 });
+    await client.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => client.evaluate(() => window.innerWidth)).toBe(390);
+    expect(await client.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     if (shots) {
       mkdirSync(shots, { recursive: true });
       await client.screenshot({ path: join(shots, 'listener-390.png'), fullPage: true });

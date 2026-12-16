@@ -6,7 +6,7 @@ import { QrCode } from './qr-code';
 import { internetAvailable } from './remote-internet';
 import { modeView, parseTalkgroups } from './client-rules';
 import {
-  checkInvite, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, resumeAudio,
+  checkInvite, completeWithAnswer, createOffer, disconnect, enableNotifications, forgetSavedReceiver, loadHistory, loadSavedReceiver, requestLock, resumeAudio,
   sendCommand, setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote, type SavedReceiver,
 } from './remote-client';
 import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
@@ -102,6 +102,25 @@ function SpectrumLine() {
   return <canvas ref={canvas} className="spectrum" role="img" aria-label="Spectrum" width={512} height={96} />;
 }
 
+function LockBar({ manage }: { manage: boolean }) {
+  const lock = useRemote((state) => state.lock);
+  const { busy, error, run } = useRunner();
+  if (!lock) return null;
+  const mine = lock.holder?.you === true;
+  return <div className="lock" aria-label="Control lock">
+    <p className="note" role="status" aria-label="Control lock holder">
+      {lock.holder ? (mine ? 'You hold the control lock.' : <>Control lock held by <strong>{lock.holder.name}</strong>.</>) : 'Control lock is free.'}
+      {lock.requests.length > 0 && ` Requested by ${lock.requests.join(', ')}.`}
+    </p>
+    <div className="btns">
+      {mine ? <button type="button" className="btn small" disabled={busy} onClick={() => void run(async () => { await requestLock('release'); }, 'Lock released.')}>Release lock</button>
+        : <button type="button" className="btn small" disabled={busy} onClick={() => void run(async () => { await requestLock('request'); }, 'Lock requested.')}>{lock.holder ? 'Request lock' : 'Take lock'}</button>}
+      {manage && !mine && <button type="button" className="btn small" disabled={busy} onClick={() => void run(async () => { await requestLock('takeover'); }, 'You took the lock.')}>Take over</button>}
+    </div>
+    <Outcome message="" error={error} />
+  </div>;
+}
+
 function Controls({ permissions }: { permissions: readonly string[] }) {
   const [frequency, setFrequency] = useState('');
   const { busy, message, error, run } = useRunner();
@@ -110,6 +129,7 @@ function Controls({ permissions }: { permissions: readonly string[] }) {
   if (!tune && !trunking) return null;
   return <section aria-labelledby="remote-controls-title">
     <Head title="Controls" id="remote-controls-title" />
+    <LockBar manage={permissions.includes('members.manage')} />
     {tune && <form onSubmit={(event) => {
       event.preventDefault();
       const hz = Math.round(Number(frequency) * 1e6);
@@ -138,11 +158,11 @@ function AudioSection() {
     {audio?.state === 'suspended' && <div className="btns single"><button type="button" className="btn go" onClick={() => void resumeAudio()}>Enable audio</button></div>}
     <Row label="Volume"><span><input aria-label="Volume" type="range" min="0" max="1" step="0.01" value={audio?.volume ?? 1}
       onChange={(event) => setVolume(event.target.valueAsNumber)} /> <span className="mono">{Math.round((audio?.volume ?? 1) * 100)}</span></span></Row>
-    <Row label="Mute"><span><input type="checkbox" aria-label="Mute" checked={audio?.muted ?? false} onChange={(event) => setMuted(event.target.checked)} /> {audio?.muted ? 'On' : 'Off'}</span></Row>
+    <Row label="Mute"><span className="check"><input type="checkbox" aria-label="Mute" checked={audio?.muted ?? false} onChange={(event) => setMuted(event.target.checked)} />{audio?.muted ? 'On' : 'Off'}</span></Row>
     <Readout label="Audio status" items={[
       ['Audible', heard || 'Silence'],
       ['Received', stats?.active ? `${stats.packetsReceived.toLocaleString()} packets` : 'Waiting for audio'],
-      ['Concealed', stats?.active ? stats.concealedSamples.toLocaleString() : '—'],
+      ['Concealed', stats?.active ? `${(stats.totalSamples ? stats.concealedSamples / stats.totalSamples * 100 : 0).toFixed(1)} % of samples` : '—'],
       ['Delay', stats?.active ? `${Math.round(stats.totalDelayMs)} ms` : '—'],
     ]} />
     {canRecord && <div className="btns single">{recording.active
@@ -161,8 +181,8 @@ function AlertSection() {
     <Head title="Alerts" id="remote-alerts-title" />
     <Row label="Talkgroups"><input type="text" aria-label="Alert talkgroups" value={text} placeholder="100, 2001"
       onChange={(event) => { setText(event.target.value); setRules({ ...rules, talkgroups: parseTalkgroups(event.target.value) }); }} /></Row>
-    <Row label="Emergency"><span><input type="checkbox" aria-label="Alert on emergency" checked={rules.emergency}
-      onChange={(event) => setRules({ ...rules, emergency: event.target.checked })} /> {rules.emergency ? 'On' : 'Off'}</span></Row>
+    <Row label="Emergency"><span className="check"><input type="checkbox" aria-label="Alert on emergency" checked={rules.emergency}
+      onChange={(event) => setRules({ ...rules, emergency: event.target.checked })} />{rules.emergency ? 'On' : 'Off'}</span></Row>
     {permission !== 'granted' && permission !== 'unsupported' && <div className="btns single">
       <button type="button" className="btn" disabled={permission === 'denied'} onClick={() => void enableNotifications().then(setPermission)}>
         {permission === 'denied' ? 'Notifications blocked' : 'Enable notifications'}</button></div>}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { keyFingerprint, openIdentity, RealtimeSignaling } from '@dsdweb/remote';
+import { inviteTokenHash, keyFingerprint, openIdentity, RealtimeSignaling, signDeviceClaim } from '@dsdweb/remote';
 import type { RemoteServerRow } from '@dsdweb/sync';
 import { useCallback, useEffect, useState } from 'react';
 import { connectThrough } from './remote-client';
@@ -36,7 +36,7 @@ export function InternetConnect() {
   const open = (server: { id: string; name: string; host_key: string }) => {
     try { localStorage.setItem(deviceKey, name); } catch { /* Storage may be disabled. */ }
     return connectThrough(async (identity) => new RealtimeSignaling({
-      client: await realtimeClient(), serverId: server.id, hostKey: server.host_key, identity, name: name.trim() || 'Browser',
+      client: await realtimeClient(), serverId: server.id, hostKey: server.host_key, identity, userId, name: name.trim() || 'Browser',
     }), { host: server.host_key, label: server.name }, name);
   };
 
@@ -57,7 +57,10 @@ export function InternetConnect() {
       void redeem.run(async () => {
         if (!value) throw new Error('That is not an invite link.');
         const identity = await openIdentity('device');
-        const joined = await directory!.redeem(value, identity.publicKey);
+        if (!userId) throw new Error('Sign in first.');
+        // Proof that this device holds its key: a signature over the invite and the account, checked by the host.
+        const proof = await signDeviceClaim(identity, { kind: 'invite', tokenHash: await inviteTokenHash(value) }, userId);
+        const joined = await directory!.redeem(value, identity.publicKey, proof);
         clearPendingJoin(); setToken(undefined); setLink('');
         await load();
         await open({ id: joined.server_id, name: joined.name, host_key: joined.host_key });

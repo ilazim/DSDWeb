@@ -50,10 +50,19 @@ async function history(kind: 'events' | 'recordings', page: { before?: number; l
   return { items, ...(start + items.length < events.length ? { next: start + items.length } : {}) };
 }
 
+/** Tests only: with the remote debug flag on, the lock may lapse sooner than 60 s (never later). */
+function testLockIdle(): number | undefined {
+  try {
+    if (localStorage.getItem('dsdweb.remote.debug') !== '1') return undefined;
+    const value = Number(localStorage.getItem('dsdweb.remote.lockIdleMs'));
+    return Number.isInteger(value) && value >= 1000 && value < 60_000 ? value : undefined;
+  } catch { return undefined; }
+}
+
 export function hostService(): Promise<HostService> {
   pending ??= (async () => {
     const [identity, db] = await Promise.all([openIdentity('host'), openHostDb()]);
-    current = new HostService({ identity, db, command: run, snapshot, audio: hostAudio, names, history });
+    current = new HostService({ identity, db, command: run, snapshot, audio: hostAudio, names, history, ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
     useLists.subscribe((state, before) => { if (state.groups !== before.groups || state.groupId !== before.groupId) current?.publishNames(); });
     return current;
   })();

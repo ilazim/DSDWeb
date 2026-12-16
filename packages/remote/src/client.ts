@@ -3,7 +3,7 @@ import type { Link } from './channel';
 import { randomToken } from './encoding';
 import { clientStatement, hostStatement, safetyNumber, verifySignature, timingSafeEqual, type Identity } from './identity';
 import {
-  decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type RoleSummary, type Topic,
+  decodeHostMessage, encodeMessage, envelope, limits, type BandwidthMode, type ErrorCode, type HostMessage, type LockStateMessage, type RoleSummary, type Topic,
 } from './protocol';
 
 export class RemoteError extends Error {
@@ -40,6 +40,7 @@ type Waiter = { resolve(value: HostMessage): void; reject(error: Error): void; t
 export class ClientConnection {
   readonly #options: ClientOptions;
   readonly #waiters = new Map<string, Waiter>();
+  readonly #lockListeners: ((state: LockStateMessage) => void)[] = [];
   readonly #live: ((frame: Live) => void)[] = [];
   readonly #spectrum: ((frame: Spectrum) => void)[] = [];
   readonly #closed: ((reason: string) => void)[] = [];
@@ -65,6 +66,16 @@ export class ClientConnection {
   onClose(listener: (reason: string) => void) { this.#closed.push(listener); }
   /** Calls audible now, with the delay the audio carries (see `HostAudio.publishAudible`). */
   onAudible(listener: (frame: Audible) => void) { this.#audible.push(listener); }
+  /** Called whenever the host reports the control lock (only roles with control permissions get it). */
+  onLock(listener: (state: LockStateMessage) => void) { this.#lockListeners.push(listener); }
+
+  /** Asks the host for the control lock, gives it up, or (members.manage) takes it over. */
+  async lock(action: 'request' | 'release' | 'takeover', timeoutMs = 15_000): Promise<string | undefined> {
+    const reply = await this.#call({ ...envelope('lock'), id: this.#id(), action }, timeoutMs);
+    if (reply.type !== 'reply') throw new RemoteError('bad_message', 'unexpected reply');
+    if (!reply.ok) throw new RemoteError(reply.error.code, reply.error.message);
+    return (reply.result as { status?: string } | undefined)?.status;
+  }
   /** The host's renegotiation offers, which carry the audio track. Answer with `sendRtcAnswer`. */
   onRtcOffer(listener: (sdp: string) => void) {
     this.#rtc.push(listener);
@@ -178,6 +189,7 @@ export class ClientConnection {
       case 'live': this.#live.forEach((listener) => listener(message)); return;
       case 'audible': this.#audible.forEach((listener) => listener(message)); return;
       case 'names': this.#names.forEach((listener) => listener(message.talkgroups)); return;
+      case 'lock_state': this.#lockListeners.forEach((listener) => listener(message.state)); return;
       case 'rtc':
         // The host offers right after `ready`, possibly before the app has attached its audio handler.
         if (this.#rtc.length) this.#rtc.forEach((listener) => listener(message.sdp));

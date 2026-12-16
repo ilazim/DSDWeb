@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
   ClientAudio, ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
-  type AudibleCall, type BandwidthMode, type ClientOffer, type Identity, type Invite, type RoleSummary, type SignalDescription, type SignalingAdapter,
+  type AudibleCall, type BandwidthMode, type ClientOffer, type Identity, type Invite, type LockStateMessage, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 import { startClientRecording, type ClientRecording } from './client-recording';
@@ -37,6 +37,8 @@ interface RemoteView {
   recording: { active: boolean; bytes: number; saved: string; error: string };
   rules: AlertRules;
   alerts: { id: number; text: string }[];
+  /** The control lock, for roles with control permissions. */
+  lock?: LockStateMessage;
 }
 
 const savedKey = 'dsdweb.remote.receiver';
@@ -107,6 +109,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   connection = next;
   offer = undefined;
   next.onLive(({ topic, data }) => receiveLive(topic, data));
+  next.onLock((state) => useRemote.setState({ lock: state }));
   next.onSpectrum((frame) => {
     counts.spectrum++;
     if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
@@ -120,7 +123,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   });
   const session = await next.connect();
   if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] },
+  useRemote.setState({ phase: 'connected', lock: undefined, role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] },
     mode: savedMode(), names: {}, playing: [], history: emptyHistory(), recording: { active: false, bytes: 0, saved: '', error: '' }, alerts: [] });
   alerted.clear();
   if (session.role.permissions.includes('audio.listen')) startAudio(next);
@@ -303,6 +306,11 @@ export async function resetConnection() {
   old?.close();
 }
 
+export async function requestLock(action: 'request' | 'release' | 'takeover') {
+  if (!connection) throw new Error('Not connected.');
+  return connection.lock(action);
+}
+
 export async function disconnect() {
   await resetConnection();
   useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] }, names: {}, history: emptyHistory() });
@@ -319,6 +327,7 @@ if (typeof localStorage !== 'undefined') {
     // A hook for tests; it gives no more than the connected client can do through the screen, and the host enforces the role.
     if (localStorage.getItem('dsdweb.remote.debug') === '1') Object.assign(window, { dsdwebRemote: {
       level: () => audio?.level() ?? 0, counts: () => ({ ...counts }), record: () => startRecording().then(() => useRemote.getState().recording),
+      lock: (action: 'request' | 'release' | 'takeover') => requestLock(action).then((status) => ({ ok: true, status }), (error: { code?: string }) => ({ ok: false, code: error.code })),
       request: (command: string, params?: Record<string, unknown>) => sendCommand(command, params).then((result) => ({ ok: true, result }), (error: { code?: string }) => ({ ok: false, code: error.code })) } });
   } catch { /* Storage may be disabled. */ }
 }

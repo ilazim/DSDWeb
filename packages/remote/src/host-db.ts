@@ -1,23 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { BuiltinRoleId } from './permissions';
 
 export interface MemberRecord {
   /** The device's public key, which is also what it proves at every connection. */
   clientKey: string;
   name: string;
-  role: BuiltinRoleId;
+  /** A built-in role id, or the id of a custom role (LAN: in the `roles` store; internet: `roleDef` is the snapshot). */
+  role: string;
   addedAt: number;
   lastSeen?: number;
+  /** Guests: the membership is over at this time (ms since the epoch). */
+  expiresAt?: number;
+  /** `internet` members are listed by the account directory, which also decides their role and expiry. */
+  source?: 'internet';
+  /** The account that holds the device, for internet members. */
+  userId?: string;
+  roleDef?: { name: string; permissions: string[]; talkgroups?: number[]; mutedTalkgroups?: number[]; delaySeconds?: number };
 }
 
 export interface InviteRecord {
   id: string;
-  role: BuiltinRoleId;
+  role: string;
   label: string;
   expires: number;
-  /** When a pairing used the invite; an invite works once. */
+  /** When the invite was last used up; kept so that older records still read as used. */
   used?: number;
+  /** How many devices may use it (default 1) and how many did. The same device pairing again uses nothing. */
+  maxUses?: number;
+  useCount?: number;
+  usedBy?: string[];
+  /** Guest invite: members it adds are removed this many seconds after they join. */
+  guestSeconds?: number;
+}
+
+export interface RoleRecord {
+  id: string;
+  name: string;
+  permissions: string[];
+  talkgroups?: number[];
+  mutedTalkgroups?: number[];
+  delaySeconds?: number;
 }
 
 export interface AuditRecord {
@@ -35,15 +57,19 @@ interface HostDb extends DBSchema {
   members: { key: string; value: MemberRecord };
   invites: { key: string; value: InviteRecord };
   audit: { key: number; value: AuditRecord };
+  roles: { key: string; value: RoleRecord };
 }
 
 export type HostDatabase = IDBPDatabase<HostDb>;
 
-/** The host's local store for LAN mode: members, invites and the audit log. It never leaves this browser profile. */
-export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> => openDB<HostDb>(name, 1, {
-  upgrade(db) {
-    db.createObjectStore('members', { keyPath: 'clientKey' });
-    db.createObjectStore('invites', { keyPath: 'id' });
-    db.createObjectStore('audit', { keyPath: 'id', autoIncrement: true });
+/** The host's local store for LAN mode: members, invites, custom roles and the audit log. It never leaves this browser profile. */
+export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> => openDB<HostDb>(name, 2, {
+  upgrade(db, oldVersion) {
+    if (oldVersion < 1) {
+      db.createObjectStore('members', { keyPath: 'clientKey' });
+      db.createObjectStore('invites', { keyPath: 'id' });
+      db.createObjectStore('audit', { keyPath: 'id', autoIncrement: true });
+    }
+    if (oldVersion < 2) db.createObjectStore('roles', { keyPath: 'id' });
   },
 });
