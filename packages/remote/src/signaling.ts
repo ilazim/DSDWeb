@@ -26,7 +26,7 @@ export interface SignalingAdapter {
 }
 
 /** The device that signed an offer, as far as the adapter could check (key and signature, not membership). */
-export interface SignalSender { clientKey: string; name: string }
+export interface SignalSender { clientKey: string; name: string; /** The account of the channel the offer arrived on (internet mode). */ userId?: string }
 
 async function pipe(data: Uint8Array<ArrayBuffer>, stream: CompressionStream | DecompressionStream, limit: number) {
   const writer = stream.writable.getWriter();

@@ -2,10 +2,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface RemoteServerRow { id: string; name: string; host_key: string; owner_id?: string }
-export interface RemoteMemberRow { user_id: string; role_id: string; device_keys: string[]; joined_at: string; expires_at: string | null }
+export interface RemoteMemberRow { user_id: string; role_id: string; joined_at: string; expires_at: string | null }
+export interface RemoteDeviceRow { user_id: string; device_key: string; proof: string | null; claim: string | null }
+export interface RemoteRoleRow { id: string; name: string; permissions: string[]; talkgroups: number[] | null; muted_talkgroups: number[] | null; delay_seconds: number | null }
+export interface RemoteRoleInput { id: string; name: string; permissions: string[]; talkgroups?: number[]; mutedTalkgroups?: number[]; delaySeconds?: number }
 export interface RemoteInviteRow { id: string; role_id: string; expires_at: string; max_uses: number; use_count: number; guest: boolean; guest_seconds: number | null }
 export interface RemoteJoined { server_id: string; name: string; host_key: string; role_id: string; expires_at: string | null }
 export interface InviteOptions { role: string; hours: number; uses: number; guestMinutes?: number }
+/** What the host needs to decide who may connect: members, their devices with proofs, and the roles. */
+export interface RemoteDirectoryRows { serverId: string; members: RemoteMemberRow[]; devices: RemoteDeviceRow[]; roles: RemoteRoleRow[] }
 
 const base64Url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
@@ -50,24 +55,42 @@ export function createRemoteDirectory(client: SupabaseClient) {
     },
     async deleteInvite(id: string): Promise<void> { check(await client.from('remote_invites').delete().eq('id', id)); },
     async members(serverId: string): Promise<RemoteMemberRow[]> {
-      return check(await client.from('remote_members').select('user_id, role_id, device_keys, joined_at, expires_at')
+      return check(await client.from('remote_members').select('user_id, role_id, joined_at, expires_at')
         .eq('server_id', serverId).order('joined_at')) ?? [];
     },
-    /** The role of the member that holds this device key, if the membership is in force. */
-    async memberByDevice(serverId: string, deviceKey: string): Promise<{ role: string } | undefined> {
-      const rows = check(await client.from('remote_members').select('role_id, expires_at').eq('server_id', serverId).contains('device_keys', [deviceKey]).limit(1));
-      const row = rows?.[0];
-      return row && (!row.expires_at || Date.parse(row.expires_at) > Date.now()) ? { role: row.role_id } : undefined;
+    async devices(serverId: string): Promise<RemoteDeviceRow[]> {
+      return check(await client.from('remote_devices').select('user_id, device_key, proof, claim').eq('server_id', serverId).limit(1000)) ?? [];
     },
-    /** Revocation: deleting the row ends the membership. */
+    async roles(serverId: string): Promise<RemoteRoleRow[]> {
+      return check(await client.from('remote_roles').select('id, name, permissions, talkgroups, muted_talkgroups, delay_seconds').eq('server_id', serverId).order('id')) ?? [];
+    },
+    /** Everything the host needs in one go, read with the owner's session. */
+    async rows(serverId: string): Promise<RemoteDirectoryRows> {
+      const [members, devices, roles] = await Promise.all([this.members(serverId), this.devices(serverId), this.roles(serverId)]);
+      return { serverId, members, devices, roles };
+    },
+    /** Creates or replaces a custom role. The database refuses the built-in ids and more than 25 roles. */
+    async saveRole(serverId: string, role: RemoteRoleInput): Promise<void> {
+      check(await client.from('remote_roles').upsert({
+        server_id: serverId, id: role.id, name: role.name, permissions: role.permissions,
+        talkgroups: role.talkgroups ?? null, muted_talkgroups: role.mutedTalkgroups ?? null, delay_seconds: role.delaySeconds ?? null,
+      }, { onConflict: 'server_id,id' }));
+    },
+    async deleteRole(serverId: string, id: string): Promise<void> {
+      check(await client.from('remote_roles').delete().eq('server_id', serverId).eq('id', id));
+    },
+    async setMemberRole(serverId: string, userId: string, roleId: string): Promise<void> {
+      check(await client.from('remote_members').update({ role_id: roleId }).eq('server_id', serverId).eq('user_id', userId));
+    },    /** Revocation: deleting the row ends the membership. */
     async removeMember(serverId: string, userId: string): Promise<void> {
       check(await client.from('remote_members').delete().eq('server_id', serverId).eq('user_id', userId));
     },
-    async redeem(token: string, deviceKey: string): Promise<RemoteJoined> {
-      return check(await client.rpc('remote_redeem_invite', { invite_token: token, device_key: deviceKey })) as RemoteJoined;
+    /** proof is the device's signature over the hash of the token and the account (see packages/remote device-claim.ts). */
+    async redeem(token: string, deviceKey: string, proof: string): Promise<RemoteJoined> {
+      return check(await client.rpc('remote_redeem_invite', { invite_token: token, device_key: deviceKey, device_proof: proof })) as RemoteJoined;
     },
-    async registerDevice(serverId: string, deviceKey: string): Promise<void> {
-      check(await client.rpc('remote_register_device', { server: serverId, device_key: deviceKey }));
+    async registerDevice(serverId: string, deviceKey: string, proof: string): Promise<void> {
+      check(await client.rpc('remote_register_device', { server: serverId, device_key: deviceKey, device_proof: proof }));
     },
   };
 }

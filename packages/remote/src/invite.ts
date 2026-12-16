@@ -14,7 +14,7 @@ const noControl = /^[^\u0000-\u001f\u007f]*$/;
 const wire = z.strictObject({
   v: z.literal(1),
   h: publicKeySchema,
-  r: z.enum(roleIds),
+  r: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
   l: z.string().max(64).regex(noControl),
   i: z.string().min(16).max(43).regex(/^[A-Za-z0-9_-]+$/),
   e: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
@@ -24,7 +24,8 @@ const wire = z.strictObject({
 export interface Invite {
   /** The host's public key, which the client pins. */
   host: string;
-  role: (typeof roleIds)[number];
+  /** A built-in role id or the id of one of the owner's custom roles; the host resolves it and refuses an unknown one. */
+  role: string;
   /** A name for the receiver, for display only. */
   label: string;
   id: string;

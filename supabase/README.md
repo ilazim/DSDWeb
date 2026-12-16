@@ -74,3 +74,11 @@ Migration `20261217000100_remote_access.sql` adds `remote_servers`, `remote_role
 - **Realtime:** topic `remote:<server id>`. The two policies on `realtime.messages` (select and insert, `broadcast` and `presence` only) pass for the server's owner and for members whose membership is in force, and for no other topic. Turn off "Allow public access" in the project's Realtime settings so that only private channels work.
 
 The live RLS test covers these cases with the same two users, including joining the signaling channel. The migration is applied to the hosted project by the maintainer, not by a pull request.
+
+### Membership and roles (migration `20261218000100_remote_members.sql`)
+
+A second migration (the first is not edited) changes three things. Apply it with `supabase db push` after the first one.
+
+- **Per-member signaling topics** `remote:<server id>:<user id>`. The policies on `realtime.messages` use the new `remote_topic_allowed`: the owner may use any member's topic of their server, a member only the topic with their own user id while their membership is in force. The old shared topic `remote:<server id>` is no longer allowed to anyone, so existing clients must update.
+- **`remote_devices`** replaces `remote_members.device_keys`: one row per (server, account, key) with a `proof` (the device's signature, verified by the host, not by Postgres) and a `claim` (hex SHA-256 of the invite token, computed in the function). The owner reads all rows of the server, a member their own; nobody writes them directly. `remote_redeem_invite(invite_token, device_key, device_proof)` and `remote_register_device(server, device_key, device_proof)` take the proof; the old two-argument functions are dropped. A key may be claimed by several accounts; only a valid proof counts on the host. Existing keys are migrated with no proof and are not accepted until the member joins or registers the device again.
+- **Roles**: the built-in role rows cannot be inserted, changed or deleted through the API (restrictive policies), custom roles are limited to 25 per server and a listener delay of 0 to 120 s, and `remote_roles.muted_talkgroups` is added.

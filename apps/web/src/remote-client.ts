@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
   ClientConnection, createClientOffer, decodeInvite, decodeSignal, decodeSpectrum, encodePairOffer, openIdentity,
-  type ClientOffer, type Identity, type Invite, type RoleSummary, type SignalDescription, type SignalingAdapter,
+  type ClientOffer, type Identity, type Invite, type LockStateMessage, type RoleSummary, type SignalDescription, type SignalingAdapter,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 
@@ -26,6 +26,8 @@ interface RemoteView {
   role?: RoleSummary;
   safetyNumber: string;
   live: RemoteLive;
+  /** The control lock, for roles with control permissions. */
+  lock?: LockStateMessage;
 }
 
 const savedKey = 'dsdweb.remote.receiver';
@@ -80,6 +82,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   connection = next;
   offer = undefined;
   next.onLive(({ topic, data }) => receiveLive(topic, data));
+  next.onLock((state) => useRemote.setState({ lock: state }));
   next.onSpectrum((frame) => {
     if (frame.kind === 'spectrum') useRemote.setState(({ live }) => ({ live: { ...live, spectrum: decodeSpectrum(frame.bins), spectrumSpanHz: frame.spanHz } }));
   });
@@ -90,7 +93,7 @@ async function establish(pending: ClientOffer, answer: SignalDescription, pinned
   });
   const session = await next.connect();
   if (remember) { try { localStorage.setItem(savedKey, JSON.stringify({ host: pinned.host, label: pinned.label })); } catch { /* Storage may be disabled. */ } }
-  useRemote.setState({ phase: 'connected', role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] } });
+  useRemote.setState({ phase: 'connected', lock: undefined, role: session.role, safetyNumber: session.safetyNumber, offerCode: '', error: '', live: { calls: [], events: [] } });
 }
 
 export async function completeWithAnswer(answerCode: string) {
@@ -160,6 +163,11 @@ export async function resetConnection() {
   old?.close();
 }
 
+export async function requestLock(action: 'request' | 'release' | 'takeover') {
+  if (!connection) throw new Error('Not connected.');
+  return connection.lock(action);
+}
+
 export async function disconnect() {
   await resetConnection();
   useRemote.setState({ phase: 'idle', error: '', offerCode: '', role: undefined, safetyNumber: '', live: { calls: [], events: [] } });
@@ -174,6 +182,6 @@ export async function sendCommand(command: string, params?: Record<string, unkno
 if (typeof localStorage !== 'undefined') {
   try {
     // A hook for tests; it gives no more than the connected client can do through the screen, and the host enforces the role.
-    if (localStorage.getItem('dsdweb.remote.debug') === '1') Object.assign(window, { dsdwebRemote: { request: (command: string, params?: Record<string, unknown>) => sendCommand(command, params).then((result) => ({ ok: true, result }), (error: { code?: string }) => ({ ok: false, code: error.code })) } });
+    if (localStorage.getItem('dsdweb.remote.debug') === '1') Object.assign(window, { dsdwebRemote: { lock: (action: 'request' | 'release' | 'takeover') => requestLock(action).then((status) => ({ ok: true, status }), (error: { code?: string }) => ({ ok: false, code: error.code })), request: (command: string, params?: Record<string, unknown>) => sendCommand(command, params).then((result) => ({ ok: true, result }), (error: { code?: string }) => ({ ok: false, code: error.code })) } });
   } catch { /* Storage may be disabled. */ }
 }

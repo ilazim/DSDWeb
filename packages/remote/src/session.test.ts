@@ -77,8 +77,8 @@ describe('handshake', () => {
     clientLink.reliable.send(JSON.stringify(hello));
     await tick(); await tick();
     clientLink.reliable.send(authFrames[0]!);
-    await tick(); await tick();
-    expect(audit).toContainEqual(expect.objectContaining({ type: 'rejected', reason: 'bad signature' }));
+    // Signing and verifying take real time on a loaded runner; wait for the outcome instead of a fixed number of ticks.
+    await vi.waitFor(() => expect(audit).toContainEqual(expect.objectContaining({ type: 'rejected', reason: 'bad signature' })), { timeout: 5000, interval: 10 });
     expect(hostLink.reliable.open).toBe(false);
     void clientId;
   });

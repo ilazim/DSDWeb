@@ -4,6 +4,6 @@ export { createSyncClient, createSupabaseRemote, createSupabaseAccount, describe
 export type { AccountAdapter, AccountSession } from './account';
 export {
   createRemoteDirectory, newInviteToken,
-  type RemoteDirectory, type RemoteServerRow, type RemoteMemberRow, type RemoteInviteRow, type RemoteJoined, type InviteOptions,
+  type RemoteDirectory, type RemoteServerRow, type RemoteMemberRow, type RemoteDeviceRow, type RemoteRoleRow, type RemoteRoleInput, type RemoteDirectoryRows, type RemoteInviteRow, type RemoteJoined, type InviteOptions,
 } from './remote-directory';
 export { createSyncScheduler, browserEnv, type SchedulerEnv, type SyncState } from './scheduler';

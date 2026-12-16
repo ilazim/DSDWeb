@@ -45,11 +45,14 @@ test('an invite works once and not after it expires', async () => {
   await invites.add({ id: 'a', role: 'listener', label: 'x', expires: 2000 });
   await invites.add({ id: 'b', role: 'monitor', label: 'x', expires: 1500 });
   expect(await invites.check('a')).toMatchObject({ role: 'listener' });
-  expect(await invites.consume('a')).toMatchObject({ id: 'a' });
-  expect(await invites.consume('a')).toBeUndefined();
+  expect(await invites.consume('a', 'K1')).toMatchObject({ id: 'a' });
+  expect(await invites.consume('a', 'K2')).toBeUndefined();
+  // The same device pairing again uses nothing.
+  expect(await invites.consume('a', 'K1')).toMatchObject({ id: 'a' });
   expect(await invites.check('a')).toBeUndefined();
+  expect(await invites.check('a', 'K1')).toMatchObject({ id: 'a' });
   clock = 1600;
-  expect(await invites.consume('b')).toBeUndefined();
+  expect(await invites.consume('b', 'K1')).toBeUndefined();
   expect(await invites.check('nope')).toBeUndefined();
 });
 

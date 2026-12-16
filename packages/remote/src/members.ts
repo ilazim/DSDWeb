@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { z } from 'zod';
 import type { HostDatabase, InviteRecord, MemberRecord } from './host-db';
-import { builtinRoles } from './permissions';
+import { customRoleSchema, isBuiltinRoleId, parseRoleId, type RolesStore } from './roles';
 import { publicKeySchema } from './protocol';
 
-const roleId = z.enum(Object.keys(builtinRoles) as [keyof typeof builtinRoles, ...(keyof typeof builtinRoles)[]]);
 const clean = (text: string, fallback: string) => text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 64) || fallback;
 
+export interface MemberInput {
+  clientKey: string;
+  name: string;
+  role: string;
+  /** Guests: ms since the epoch. */
+  expiresAt?: number;
+  /** Members listed by the account directory carry the definition of a custom role with them. */
+  source?: 'internet';
+  userId?: string;
+  roleDef?: unknown;
+}
+
 export class MembersStore {
-  constructor(private readonly db: HostDatabase, private readonly now: () => number = Date.now) {}
+  constructor(private readonly db: HostDatabase, private readonly now: () => number = Date.now, private readonly roles?: RolesStore) {}
 
   async list(): Promise<MemberRecord[]> {
     return (await this.db.getAll('members')).sort((a, b) => a.addedAt - b.addedAt);
@@ -16,27 +26,42 @@ export class MembersStore {
 
   get(clientKey: string): Promise<MemberRecord | undefined> { return this.db.get('members', clientKey); }
 
+  /** Whether `role` can be given to a member: a built-in role, a stored custom role (LAN), or a valid definition that came with an internet member. */
+  async #check(role: string, source: 'internet' | undefined, roleDef: unknown): Promise<MemberRecord['roleDef']> {
+    parseRoleId(role);
+    if (isBuiltinRoleId(role)) return undefined;
+    if (source === 'internet') return customRoleSchema.parse(roleDef);
+    if (!this.roles || !(await this.roles.get(role))) throw new TypeError('Unknown role.');
+    return undefined;
+  }
+
   /** Adds a device, or changes the name and role of one that is already a member. */
-  async put(member: { clientKey: string; name: string; role: MemberRecord['role'] }): Promise<MemberRecord> {
+  async put(member: MemberInput): Promise<MemberRecord> {
     const clientKey = publicKeySchema.parse(member.clientKey);
-    const role = roleId.parse(member.role);
+    const roleDef = await this.#check(member.role, member.source, member.roleDef);
+    if (member.expiresAt !== undefined && !Number.isSafeInteger(member.expiresAt)) throw new TypeError('Invalid expiry.');
     const tx = this.db.transaction('members', 'readwrite');
     const existing = await tx.store.get(clientKey);
     const record: MemberRecord = {
-      clientKey, role, name: clean(member.name, 'Device'), addedAt: existing?.addedAt ?? this.now(),
+      clientKey, role: member.role, name: clean(member.name, 'Device'), addedAt: existing?.addedAt ?? this.now(),
       ...(existing?.lastSeen === undefined ? {} : { lastSeen: existing.lastSeen }),
+      ...(member.expiresAt === undefined ? {} : { expiresAt: member.expiresAt }),
+      ...(member.source ? { source: member.source } : {}),
+      ...(member.userId ? { userId: member.userId } : {}),
+      ...(roleDef ? { roleDef } : {}),
     };
     await tx.store.put(record);
     await tx.done;
     return record;
   }
 
-  async setRole(clientKey: string, role: MemberRecord['role']): Promise<MemberRecord | undefined> {
-    const parsed = roleId.parse(role);
+  async setRole(clientKey: string, role: string): Promise<MemberRecord | undefined> {
+    await this.#check(role, undefined, undefined);
     const tx = this.db.transaction('members', 'readwrite');
     const existing = await tx.store.get(clientKey);
     if (!existing) { await tx.done; return undefined; }
-    const record = { ...existing, role: parsed };
+    const { roleDef: _old, ...rest } = existing;
+    const record: MemberRecord = { ...rest, role };
     await tx.store.put(record);
     await tx.done;
     return record;
@@ -56,33 +81,69 @@ export class MembersStore {
     await tx.done;
     return Boolean(existing);
   }
+
+  /** Whether the membership has ended (guests). */
+  expired(member: MemberRecord): boolean { return member.expiresAt !== undefined && member.expiresAt <= this.now(); }
 }
 
-/** Invites the host has issued. An invite is good for one pairing and until it expires. */
+export const maxInviteUses = 100;
+const usedUp = (invite: InviteRecord) => (invite.useCount ?? (invite.used ? 1 : 0)) >= (invite.maxUses ?? 1);
+
+/** Invites the host has issued: good until they expire or their use limit is reached. A device that already used one costs no further use. */
 export class InviteStore {
   constructor(private readonly db: HostDatabase, private readonly now: () => number = Date.now) {}
 
-  async add(invite: Omit<InviteRecord, 'used'>): Promise<void> {
+  async add(invite: Omit<InviteRecord, 'used' | 'useCount' | 'usedBy'>): Promise<void> {
+    const maxUses = invite.maxUses ?? 1;
+    if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > maxInviteUses) throw new RangeError('Invalid use limit.');
+    if (invite.guestSeconds !== undefined && (!Number.isInteger(invite.guestSeconds) || invite.guestSeconds < 60 || invite.guestSeconds > 30 * 86400)) {
+      throw new RangeError('Invalid guest duration.');
+    }
     const tx = this.db.transaction('invites', 'readwrite');
     // Expired invites are of no use to anyone; drop them as new ones are made.
     for (const old of await tx.store.getAll()) if (old.expires <= this.now()) await tx.store.delete(old.id);
-    await tx.store.put({ ...invite });
+    await tx.store.put({ ...invite, maxUses });
     await tx.done;
   }
 
-  /** The invite if it exists, has not expired and has not been used. */
-  async check(id: string): Promise<InviteRecord | undefined> {
-    const invite = await this.db.get('invites', id);
-    return invite && !invite.used && invite.expires > this.now() ? invite : undefined;
+  /** Invites that can still be used, newest first. */
+  async list(): Promise<InviteRecord[]> {
+    return (await this.db.getAll('invites')).filter((invite) => invite.expires > this.now() && !usedUp(invite)).sort((a, b) => b.expires - a.expires);
   }
 
-  /** Marks an invite used; false if it was unknown, expired or already used. */
-  async consume(id: string): Promise<InviteRecord | undefined> {
+  /** Revokes an invite. */
+  async remove(id: string): Promise<boolean> {
+    const tx = this.db.transaction('invites', 'readwrite');
+    const existing = await tx.store.get(id);
+    if (existing) await tx.store.delete(id);
+    await tx.done;
+    return Boolean(existing);
+  }
+
+  /** The invite if it exists, has not expired and is not used up (or `clientKey` already used it). */
+  async check(id: string, clientKey?: string): Promise<InviteRecord | undefined> {
+    const invite = await this.db.get('invites', id);
+    if (!invite || invite.expires <= this.now()) return undefined;
+    return !usedUp(invite) || (clientKey !== undefined && invite.usedBy?.includes(clientKey)) ? invite : undefined;
+  }
+
+  /** Uses the invite for a device; undefined if it was unknown, expired or used up. The same device again uses nothing. */
+  async consume(id: string, clientKey: string): Promise<InviteRecord | undefined> {
     const tx = this.db.transaction('invites', 'readwrite');
     const invite = await tx.store.get(id);
-    const valid = invite && !invite.used && invite.expires > this.now();
-    if (valid) await tx.store.put({ ...invite, used: this.now() });
+    let result: InviteRecord | undefined;
+    if (invite && invite.expires > this.now()) {
+      if (invite.usedBy?.includes(clientKey)) result = invite;
+      else if (!usedUp(invite)) {
+        const useCount = (invite.useCount ?? (invite.used ? 1 : 0)) + 1;
+        result = {
+          ...invite, useCount, usedBy: [...(invite.usedBy ?? []), clientKey].slice(-maxInviteUses),
+          ...(useCount >= (invite.maxUses ?? 1) ? { used: this.now() } : {}),
+        };
+        await tx.store.put(result);
+      }
+    }
     await tx.done;
-    return valid ? invite : undefined;
+    return result;
   }
 }

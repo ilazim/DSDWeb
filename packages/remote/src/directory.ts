@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { deviceHolder, type DeviceClaimRow } from './device-claim';
+import { isBuiltinRoleId, roleFromRow, type CustomRole } from './roles';
+
+/** One device the account directory lists as a member of the server, after the host has checked everything it can. */
+export interface DirectoryEntry {
+  clientKey: string;
+  userId: string;
+  /** A built-in role id or the id of a custom role. */
+  role: string;
+  /** The validated definition of a custom role, as the host takes it from `remote_roles`. */
+  roleDef?: CustomRole;
+  /** ms since the epoch; present for guests. */
+  expiresAt?: number;
+}
+
+export interface DirectoryRows {
+  serverId: string;
+  members: { user_id: string; role_id: string; expires_at: string | null }[];
+  devices: { user_id: string; device_key: string; proof: string | null; claim: string | null }[];
+  roles: { id: string; name: string; permissions: string[]; talkgroups?: number[] | null; muted_talkgroups?: number[] | null; delay_seconds?: number | null }[];
+}
+
+/**
+ * Turns the account rows into what the host acts on. A device is listed only if its key proof verifies for exactly one account,
+ * that account has a membership in force, and the member's role is a built-in one or a custom role that validates.
+ * Anything else is left out, so the host treats the device as not a member.
+ */
+export async function buildDirectory(rows: DirectoryRows, now = Date.now()): Promise<DirectoryEntry[]> {
+  const members = new Map(rows.members.map((member) => [member.user_id, member]));
+  const claims: DeviceClaimRow[] = [];
+  for (const device of rows.devices) {
+    const member = members.get(device.user_id);
+    if (!member || !device.proof) continue;
+    claims.push({ userId: device.user_id, deviceKey: device.device_key, proof: device.proof, claim: device.claim, roleId: member.role_id, expiresAt: member.expires_at });
+  }
+  const out: DirectoryEntry[] = [];
+  for (const key of new Set(claims.map((claim) => claim.deviceKey))) {
+    const holder = await deviceHolder(rows.serverId, key, claims, now);
+    if (!holder) continue;
+    const entry: DirectoryEntry = { clientKey: key, userId: holder.userId, role: holder.roleId };
+    if (holder.expiresAt) entry.expiresAt = Date.parse(holder.expiresAt);
+    if (!isBuiltinRoleId(holder.roleId)) {
+      const row = rows.roles.find((role) => role.id === holder.roleId);
+      const def = row && roleFromRow(row);
+      if (!def) continue;
+      entry.roleDef = def;
+    }
+    out.push(entry);
+  }
+  return out;
+}
