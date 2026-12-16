@@ -65,6 +65,8 @@ export async function createClientOffer(options: PeerOptions = {}): Promise<Clie
   try {
     const reliable = pc.createDataChannel(reliableLabel, { ordered: true });
     const spectrum = pc.createDataChannel(spectrumLabel, { ordered: false, maxRetransmits: 0 });
+    wrapDataChannel(reliable);
+    wrapDataChannel(spectrum);
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc, 3000);
     const sdp = pc.localDescription?.sdp;
@@ -111,6 +113,8 @@ export async function acceptOffer(offer: SignalDescription, options: PeerOptions
         if (channel.label === reliableLabel && !channels.reliable) channels.reliable = channel;
         else if (channel.label === spectrumLabel && !channels.spectrum) channels.spectrum = channel;
         else { channel.close(); return; }
+        // Listen from now on: the client sends its hello as soon as its side is open, possibly before the second channel has arrived here.
+        wrapDataChannel(channel);
         check();
       });
       pc.addEventListener('connectionstatechange', () => {
