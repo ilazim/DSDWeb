@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { EngineAudio } from '@dsdweb/engine';
-import { defaultReceiverId, HostAudio, HostService, openHostDb, openIdentity, type Health, type ReceiverInfo, type ReceiverState, type Topic } from '@dsdweb/remote';
+import { defaultReceiverId, HostAudio, HostService, openHostDb, openIdentity, type Health, type HostServiceOptions, type ReceiverInfo, type ReceiverState, type Topic } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { monitorHostHealth } from './host-health';
+import { hostRecordingHistory, openHostRecording } from './host-recordings';
 import { useLists } from './lists-store';
 import { useReceiver } from './receiver-store';
 
@@ -76,14 +77,14 @@ function names(): { id: number; name: string }[] {
   return rows.filter((row) => /^\d+$/.test(row.selector) && row.name).map((row) => ({ id: Number(row.selector), name: row.name }));
 }
 
-/** Past events for clients with `history.events`: the host's in-memory event list, newest first; `before` is the offset to continue from. */
-async function history(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver = defaultReceiverId) {
-  if (kind !== 'events') return { items: [] };
+/** History from the selected receiver, newest first; `before` is the offset to continue from. */
+const history: NonNullable<HostServiceOptions['history']> = async (kind, page, receiver = defaultReceiverId, role) => {
+  if (kind === 'recordings') return hostRecordingHistory(page, receiver, role);
   const events = sessions.get(receiver)?.store.getState().events ?? [];
   const start = page.before ?? 0;
   const items = events.slice(start, start + page.limit);
   return { items, ...(start + items.length < events.length ? { next: start + items.length } : {}) };
-}
+};
 
 /** Tests only, and only in the e2e build (the production bundle drops this): the lock may lapse sooner than 60 s (never later). */
 function testLockIdle(): number | undefined {
@@ -99,6 +100,7 @@ export function hostService(): Promise<HostService> {
   pending ??= (async () => {
     const [identity, db] = await Promise.all([openIdentity('host'), openHostDb()]);
     current = new HostService({ identity, db, control: run, controls: (id) => sessions.get(id)?.controls(), snapshot, audio: hostAudio, names, history,
+      recording: openHostRecording,
       ...(testLockIdle() ? { lockIdleMs: testLockIdle() } : {}) });
     for (const { id, name, input, up, lastDecodeAt, recovery } of sessions.values()) current.setReceiver({ id, name, input, up, lastDecodeAt, recovery });
     monitorHostHealth(current);

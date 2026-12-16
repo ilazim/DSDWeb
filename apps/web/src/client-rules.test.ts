@@ -153,6 +153,7 @@ describe('bandwidth filters', () => {
   test('low drops the spectrum and metrics, audio only drops the live view', () => {
     expect(modeView('low', operator)).toMatchObject({ live: true, metrics: false, spectrum: false, audio: true });
     expect(modeView('audio', operator)).toMatchObject({ live: false, metrics: false, spectrum: false, audio: true });
+    expect(modeView('text', [...operator, 'audio.record'])).toEqual({ live: true, metrics: false, spectrum: false, audio: false, history: true, record: false });
   });
   test('a mode never adds what the role lacks', () => {
     expect(modeView('full', ['live.view'])).toEqual({ live: true, metrics: true, spectrum: false, audio: false, history: false, record: false });

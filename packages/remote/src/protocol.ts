@@ -59,10 +59,10 @@ export type AudibleCall = z.infer<typeof audibleCall>;
 const errorBody = z.strictObject({ code: z.enum(errorCodes), message: text(200) });
 export const historyKinds = ['events', 'recordings'] as const;
 /** How much a client asks the host to send: everything, no spectrum and fewer metrics, or audio only. A client can only ask for less. */
-export const bandwidthModes = ['full', 'low', 'audio'] as const;
+export const bandwidthModes = ['full', 'low', 'audio', 'text'] as const;
 export type BandwidthMode = (typeof bandwidthModes)[number];
 const lowTopics: ReadonlySet<Topic> = new Set<Topic>(['status', 'system', 'call', 'event']);
-export const modeAllowsTopic = (mode: BandwidthMode, topic: Topic) => mode === 'full' || (mode === 'low' && lowTopics.has(topic));
+export const modeAllowsTopic = (mode: BandwidthMode, topic: Topic) => mode === 'full' || ((mode === 'low' || mode === 'text') && lowTopics.has(topic));
 export const modeAllowsSpectrum = (mode: BandwidthMode) => mode === 'full';
 const nameEntry = z.strictObject({ id: z.number().int().min(0).max(0xffffff), name: text(49) });
 export const maxSharedNames = 1000;
@@ -127,6 +127,8 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     id: requestId, kind: z.enum(historyKinds),
     items: z.array(z.record(z.string(), z.unknown())).max(limits.historyPage), next: z.number().int().min(0).optional(),
   }),
+  /** Sent only to subscribers of the recording view. Previously listed items and pending transfers are invalidated. */
+  message('recording_access', { allowed: z.boolean() }),
   message('error', { id: requestId.optional(), error: errorBody }),
   message('lock_state', { state: lockStateSchema }),
   message('pong', { t: z.number() }),

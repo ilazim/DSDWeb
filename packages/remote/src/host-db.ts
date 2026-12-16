@@ -54,17 +54,26 @@ export interface AuditRecord {
   detail?: string;
 }
 
+export interface MemberBan {
+  id: string;
+  clientKey: string;
+  userId?: string;
+  name: string;
+  at: number;
+}
+
 interface HostDb extends DBSchema {
   members: { key: string; value: MemberRecord };
   invites: { key: string; value: InviteRecord };
   audit: { key: number; value: AuditRecord };
   roles: { key: string; value: RoleRecord };
+  bans: { key: string; value: MemberBan };
 }
 
 export type HostDatabase = IDBPDatabase<HostDb>;
 
-/** The host's local store for LAN mode: members, invites, custom roles and the audit log. It never leaves this browser profile. */
-export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> => openDB<HostDb>(name, 2, {
+/** The host's local members, invites, bans, custom roles and audit log. They stay in this browser profile. */
+export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> => openDB<HostDb>(name, 3, {
   upgrade(db, oldVersion) {
     if (oldVersion < 1) {
       db.createObjectStore('members', { keyPath: 'clientKey' });
@@ -72,5 +81,6 @@ export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> =
       db.createObjectStore('audit', { keyPath: 'id', autoIncrement: true });
     }
     if (oldVersion < 2) db.createObjectStore('roles', { keyPath: 'id' });
+    if (oldVersion < 3) db.createObjectStore('bans', { keyPath: 'id' });
   },
 });
