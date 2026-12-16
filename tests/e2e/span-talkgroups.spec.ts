@@ -67,7 +67,7 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
       localStorage.setItem('dsdweb.rtl-settings', JSON.stringify({ frequencyHz: 600_000_000, ppm: 0, sampleRate: 1_152_000 }));
     });
     await mockRadioWorker(page);
-    await page.route('**/fixture-span.cu8', route => route.fulfill({ path: resolve('build/test-results/wav/dmr-span.cu8') }));
+    await page.route('**/fixture-span.cu8', route => route.fulfill({ path: resolve('build/test-results/wav/dmr-span-long.cu8') }));
     await page.reload();
     await pair(page, a.page, 'Listener', 'First span listener');
     await pair(page, b.page, 'Listener', 'Second span listener');
@@ -127,5 +127,9 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
     expect(ids[0]).not.toBe(ids[1]);
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     await Promise.all([a.page, b.page].map(client => expect(client.getByRole('table', { name: 'Calls', exact: true })).toHaveCount(0)));
+  } catch (error) {
+    const state = await Promise.allSettled([page, a.page, b.page].map(browserPage => browserPage.locator('body').innerText({ timeout: 1_000 })));
+    await info.attach('Receiver and listener state at failure', { body: JSON.stringify(state), contentType: 'application/json' });
+    throw error;
   } finally { await Promise.all([host.context.close(), a.context.close(), b.context.close()]); }
 });

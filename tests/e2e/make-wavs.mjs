@@ -19,4 +19,5 @@ export default function makeWavs() {
     assert.ok(wav.length > 44, `${fixture}: no discriminator samples`);
   }
   makeSpanFixture(directory);
+  makeSpanFixture(directory, { long: true });
 }
