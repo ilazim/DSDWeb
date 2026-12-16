@@ -28,9 +28,8 @@ async function observe(page: Page) {
       snapshots: { slot: number; tg_id: number; kind: number; enc: boolean; callId: string }[][];
       audible: { tg_id: number; callId: string }[];
     } };
-    const samples: { at: number; labels: string; rms: number }[] = [];
+    const samples: { labels: string; rms: number }[] = [];
     const timer = setInterval(() => samples.push({
-      at: Date.now(),
       labels: document.querySelector('[aria-label="Audio status"] dd')?.textContent ?? '',
       rms: dsdwebRemote.level(),
     }), 30);
@@ -82,6 +81,17 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
     await page.getByLabel('Input source').selectOption('rtl-sdr');
     await page.getByLabel('Decode mode').selectOption('dmr');
     await page.getByLabel('Simultaneous trunking').check();
+    // Check overlap on the host. Independent WebRTC jitter buffers need not play the same host tick together.
+    const overlap = await page.evaluateHandle(() => {
+      const observed = { bothActive: false, stop: () => observer.disconnect() };
+      const observer = new MutationObserver(() => {
+        const rows = document.querySelectorAll<HTMLTableRowElement>('section[aria-labelledby="receiver-title"] tr[data-live="true"]');
+        const targets = Array.from(rows, row => row.cells[2]?.textContent);
+        if (targets.includes('TG 101') && targets.includes('TG 102')) observed.bothActive = true;
+      });
+      observer.observe(document.querySelector('section[aria-labelledby="receiver-title"]')!, { subtree: true, childList: true, attributes: true, characterData: true });
+      return observed;
+    });
     await page.getByRole('button', { name: 'Connect' }).click();
     await Promise.all(([[a.page, 101], [b.page, 102]] as const).map(async ([client, tg]) => {
       const table = client.getByRole('table', { name: 'Calls', exact: true });
@@ -94,6 +104,8 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
     }));
     await Promise.all([first, second].map((handle, index) => expect.poll(() => handle.evaluate(({ samples }, tg) =>
       samples.some(sample => sample.labels === `TG ${tg}` && sample.rms > 0.005), 101 + index)).toBe(true)));
+    await expect.poll(() => overlap.evaluate(({ bothActive }) => bothActive)).toBe(true);
+    await overlap.evaluate(({ stop }) => stop());
     const results = await Promise.all([first, second].map(handle => handle.evaluate(({ samples, snapshots, audible, stop }) => {
       stop();
       return { samples, snapshots: snapshots.flat(), audible };
@@ -113,8 +125,6 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
       return callId;
     });
     expect(ids[0]).not.toBe(ids[1]);
-    expect(results[0].samples.some(a => a.labels === 'TG 101' && a.rms > 0.005 && results[1].samples.some(b =>
-      b.labels === 'TG 102' && b.rms > 0.005 && Math.abs(a.at - b.at) < 100))).toBe(true);
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     await Promise.all([a.page, b.page].map(client => expect(client.getByRole('table', { name: 'Calls', exact: true })).toHaveCount(0)));
   } finally { await Promise.all([host.context.close(), a.context.close(), b.context.close()]); }
