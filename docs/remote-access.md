@@ -56,7 +56,7 @@ Permissions are enforced by the host. Roles are sets of these:
 | `live.encryption` | Encryption metadata: who is talking on encrypted calls (talkgroup, radio ID and names, slot) plus algorithm and key ID. Without it a role only sees that an encrypted call is in progress. It does not allow listening. |
 | `audio.listen` | Receive audio |
 | `audio.talkgroups` | Audio limited to a list of talkgroups (on top of `audio.listen`) |
-| `audio.decrypted` | Decrypted audio of encrypted calls (decrypted on the host with its keys) |
+| `audio.decrypted` | Decrypted audio of encrypted calls (decrypted on the host with its keys). It lets a role hear them, not see who is talking: a role without Encryption metadata is only told, anonymously, that an encrypted call is on air and whether a key is applied. |
 | `audio.record` | Record received audio on the client device |
 | `history.events` | Events from before the client connected |
 | `history.recordings` | List, play and download the host's recordings |

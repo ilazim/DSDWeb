@@ -41,14 +41,17 @@ export function callPolicy(role: Role, selection?: ReceiveSelection, audio = fal
   return (call: CallIdentity): boolean => inScope(call) && call.enc !== null && !(call.enc && !decrypted);
 }
 
+/** Whether this role may be told who is talking on an encrypted call (and its algorithm and key id). `audio.decrypted` does not allow it. */
+export const revealsEncrypted = (role: Role) => hasPermission(role, 'live.encryption');
+
 /**
- * Whether a call may appear in a `call` frame for this role. An encrypted call is shown to a role with `audio.decrypted`
- * (as before) or with `live.encryption`; an unknown one (`enc` null) is never shown. Audio never uses this: it needs
- * `callPolicy`, so `live.encryption` reveals metadata and nothing else.
+ * Whether a call may appear, with its identifiers, in a `call` frame for this role. An encrypted call is shown only to a
+ * role with `live.encryption`; `audio.decrypted` lets a role hear it, and nothing more. An unknown one (`enc` null) is never
+ * shown. Audio never uses this: it needs `callPolicy`, so `live.encryption` reveals metadata and nothing else.
  */
 export function callVisibility(role: Role, selection?: ReceiveSelection, audio = false) {
   const inScope = callScope(role, selection, audio);
-  const reveals = hasPermission(role, 'audio.decrypted') || hasPermission(role, 'live.encryption');
+  const reveals = revealsEncrypted(role);
   return (call: CallIdentity): boolean => inScope(call) && call.enc !== null && (!call.enc || reveals);
 }
 

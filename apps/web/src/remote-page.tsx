@@ -32,10 +32,12 @@ const hex = (value: number, width = 1) => `0x${value.toString(16).toUpperCase().
 
 const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only'], ['text', 'Text only']] as const;
 
-function audibleLabel(playing: AudibleCall[], names: Record<number, string>) {
-  return playing.map((call) => call.kind === 'private'
+function audibleLabel(playing: AudibleCall[], names: Record<number, string>, encrypted = 0) {
+  // An encrypted call the role may hear but not be told about is named by nothing: only that one is playing.
+  const anonymous = encrypted > 0 ? [encrypted > 1 ? `${encrypted} encrypted calls` : 'Encrypted call'] : [];
+  return [...playing.map((call) => call.kind === 'private'
     ? call.tg_text || `Radio ${call.tg_id}`
-    : names[call.tg_id] || call.tg_text || `TG ${call.tg_id}`).join(', ') || 'Silence';
+    : names[call.tg_id] || call.tg_text || `TG ${call.tg_id}`), ...anonymous].join(', ') || 'Silence';
 }
 
 function EnableAudio() {
@@ -44,14 +46,14 @@ function EnableAudio() {
 }
 
 function AudioSection({ mobile = false }: { mobile?: boolean }) {
-  const { audio, stats, playing, names, recording, role } = useRemote();
+  const { audio, stats, playing, playingEncrypted, names, recording, role } = useRemote();
   const canRecord = role?.permissions.includes('audio.record');
   const status: [string, string][] = [
     ['Received', stats?.active ? `${stats.packetsReceived.toLocaleString()} packets` : 'Waiting for audio'],
     ['Concealed', stats?.active ? `${(stats.totalSamples ? stats.concealedSamples / stats.totalSamples * 100 : 0).toFixed(1)} % of samples` : '—'],
     ['Delay', stats?.active ? `${Math.round(stats.totalDelayMs)} ms` : '—'],
   ];
-  if (!mobile) status.unshift(['Audible', audibleLabel(playing, names)]);
+  if (!mobile) status.unshift(['Audible', audibleLabel(playing, names, playingEncrypted)]);
   return <section aria-labelledby="remote-audio-title">
     <Head title="Audio" id="remote-audio-title" />
     {!mobile && <EnableAudio />}
@@ -257,7 +259,7 @@ function CurrentCalls({ calls, names, showSource, quiet, hiddenEncrypted = 0 }: 
 }
 
 function View({ mobile }: { mobile: boolean }) {
-  const { role, live, mode, names, receivers, health, playing } = useRemote();
+  const { role, live, mode, names, receivers, health, playing, playingEncrypted } = useRemote();
   const permissions = role?.permissions ?? [];
   const targetReceiver = health && { receiver: health.receiver.id, selection: receivers?.selection ?? 0 };
   const receiverKey = targetReceiver && `${targetReceiver.receiver}:${targetReceiver.selection}`;
@@ -310,12 +312,17 @@ function View({ mobile }: { mobile: boolean }) {
   const callControls = (call: (typeof live.calls)[number]) => trunking && targetReceiver && call.state === 2 && call.kind === 2
     && call.tg_id > 0 && (call.slot === 0 || call.slot === 1)
     ? <RemoteCallControls key={`${receiverKey}:${call.tg_id}`} slot={call.slot} talkgroup={call.tg_id} target={targetReceiver} /> : null;
-  const hiddenEncrypted = unshownEncrypted(live.encryption, live.calls);
-  const quietLine = seeLive && <EncryptionStatus hidden={hiddenEncrypted}
-    reserve={!permissions.includes('live.encryption') && !permissions.includes('audio.decrypted')} />;
+  // Without Encryption metadata a role is told only that encrypted calls are on air, and whether a key is applied for what it hears.
+  // `audio.decrypted` lets it hear them, not learn who is on them. The counts come from `call` frames; in audio-only mode no call
+  // frames flow, so the host's anonymous audible count stands in for them.
+  const anonymousRole = !permissions.includes('live.encryption');
+  const fromAudio = mode === 'audio';
+  const hiddenEncrypted = !anonymousRole ? 0 : fromAudio ? playingEncrypted : unshownEncrypted(live.encryption, live.calls);
+  const greenEncrypted = !anonymousRole ? 0 : fromAudio ? playingEncrypted : live.encryption?.decrypted ?? 0;
+  const quietLine = anonymousRole && (seeLive || show.audio) && <EncryptionStatus hidden={hiddenEncrypted} decrypted={greenEncrypted} reserve />;
   const calls = <>
     <Head title="Calls" id="remote-calls-title" />
-    {mode !== 'audio' && quietLine}
+    {quietLine}
     {mode !== 'audio' && live.calls.length ? <table className="grid remote-calls" aria-label="Calls">
       <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>
       <tbody>{live.calls.map((call) => {
@@ -356,7 +363,7 @@ function View({ mobile }: { mobile: boolean }) {
         {readout}
         {show.audio && <EnableAudio />}
       </section>
-      {(seeLive || show.audio) && <CurrentCalls calls={seeLive ? active : playing} names={names} showSource={seeLive} quiet={quietLine} hiddenEncrypted={seeLive ? hiddenEncrypted : 0} />}
+      {(seeLive || show.audio) && <CurrentCalls calls={seeLive ? active : playing} names={names} showSource={seeLive} quiet={quietLine} hiddenEncrypted={hiddenEncrypted} />}
       <MobileDisclosure title="Controls" caption={modes.find(([id]) => id === mode)?.[1]}>
         {show.audio && <AudioSection mobile />}
         {talkgroups}
@@ -367,7 +374,7 @@ function View({ mobile }: { mobile: boolean }) {
           <Head title="Active call controls" id="remote-active-controls-title" />{actions}
         </section>}
       </MobileDisclosure>
-      {show.audio && seeLive && <Readout label="Audio status" items={[['Audible', audibleLabel(playing, names)]]} />}
+      {show.audio && seeLive && <Readout label="Audio status" items={[['Audible', audibleLabel(playing, names, playingEncrypted)]]} />}
       {lastHeard.length > 0 && <section aria-labelledby="remote-last-heard-title">
         <Head title="Last heard" id="remote-last-heard-title" />
         <ul className="lines">{lastHeard.map((call) => <li key={call.callId ?? call.slot}>

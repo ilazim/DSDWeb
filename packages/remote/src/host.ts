@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Channel, Link } from './channel';
 import type { CallInfo } from './audio/gate';
-import { callPolicy, effectiveSelection } from './call-policy';
+import { callPolicy, effectiveSelection, revealsEncrypted } from './call-policy';
 import { randomToken } from './encoding';
 import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum, remoteEventKey, type RadioNameLookup } from './filter';
 import { clientStatement, hostStatement, verifySignature, type Identity } from './identity';
@@ -217,12 +217,18 @@ export class HostConnection {
   publishAudible(delayMs: number, calls: readonly CallInfo[]): boolean {
     const role = this.#role;
     if (this.#state !== 'ready' || !role || !hasPermission(role, 'audio.listen')) return false;
-    const allowed = calls.filter(callPolicy(role, this.#receivePreferences.selection, true));
+    // An encrypted call is audible only once the host applied a key to it: one without that marker is never listed or counted.
+    const allowed = calls.filter(callPolicy(role, this.#receivePreferences.selection, true)).filter(({ enc, decrypted }) => !enc || decrypted === true);
     if (this.#mode === 'text') return false;
-    // An encrypted call is audible only once the host applied a key to it, so the marker is never set for a call without one.
-    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, limits.audibleCalls)
+    // `audio.decrypted` lets a role hear an encrypted call, not learn who is on it. Without Encryption metadata the call is not
+    // listed at all (no call id, slot, talkgroup, label or protocol): only how many are playing, as a bare count.
+    const named = revealsEncrypted(role);
+    const listed = named ? allowed : allowed.filter(({ enc }) => !enc);
+    const anonymous = named ? 0 : allowed.filter(({ enc }) => enc).length;
+    return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: listed.slice(0, limits.audibleCalls)
       .map(({ callId, slot, tg_id, tg_text, protocol_label, kind, enc, decrypted }) => ({ callId: callId?.slice(0, 128), slot, tg_id, tg_text, protocol_label, kind,
-        ...(enc && decrypted && { enc: true as const, decrypted: true as const }) })) });
+        ...(enc && decrypted && { enc: true as const, decrypted: true as const }) })),
+      ...(anonymous > 0 && { encrypted: Math.min(anonymous, limits.audibleCalls) }) });
   }
 
   /** After a role change or a change in the receiver list: a client on a receiver it may no longer use goes back to the default one. */

@@ -211,7 +211,7 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .enc-cell { display: flex; flex-wrap: wrap; align-items: center; gap: .25em .6em; margin-top: .3em; }
 .enc-detail { font-size: calc(11 * var(--ui-unit)); overflow-wrap: anywhere; }
 /* The quiet line keeps its height while idle, so a call starting or ending moves nothing below it. */
-.enc-status { display: flex; align-items: center; gap: .4em; min-height: 1.6em; margin-block: calc(4 * var(--ui-unit)); }
+.enc-status { display: flex; flex-wrap: wrap; align-items: center; gap: .25em .6em; min-height: calc(24 * var(--ui-unit)); margin-block: calc(4 * var(--ui-unit)); }
 .enc-status[data-active='true'] { color: var(--text); }
 .btn { display: inline-flex; align-items: center; justify-content: center; height: calc(24 * var(--ui-unit)); padding: 0 calc(12 * var(--ui-unit)); border: 1px solid var(--rule-strong); color: var(--text); font: 600 calc(10 * var(--ui-unit)) var(--sans); letter-spacing: .14em; text-transform: uppercase; background: none; }
 .btn:not(:disabled):hover { border-color: var(--accent); }

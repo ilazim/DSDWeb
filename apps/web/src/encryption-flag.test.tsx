@@ -50,6 +50,23 @@ test('the quiet line is a calm status, not an error, and never says anything can
   expect(text(screen.getByRole('status'))).toBe('Encrypted call in progress');
 });
 
+test('an anonymous green appears with the quiet line when a key is applied, with a count for several, and never names a call', () => {
+  const { container, rerender } = render(<EncryptionStatus hidden={1} decrypted={0} reserve />);
+  expect(container.querySelector('.enc-flag')).toBeNull();
+  rerender(<EncryptionStatus hidden={1} decrypted={1} reserve />);
+  const one = container.querySelector('.enc-flag')!;
+  expect(one.getAttribute('data-decrypted')).toBe('true');
+  expect(text(one.querySelector('span'))).toBe('Decrypted');
+  expect(text(screen.getByRole('status'))).toBe('Encrypted call in progress, decrypted');
+  rerender(<EncryptionStatus hidden={3} decrypted={2} reserve />);
+  expect(text(container.querySelector('.enc-flag span'))).toBe('Decrypted · 2');
+  expect(text(container)).toContain('3 encrypted calls in progress');
+  // More decrypted than present cannot be shown.
+  rerender(<EncryptionStatus hidden={1} decrypted={5} reserve />);
+  expect(text(container.querySelector('.enc-flag span'))).toBe('Decrypted');
+  expect(text(container)).not.toMatch(/TG|Slot|Radio|Algorithm|Key ID/);
+});
+
 test('the quiet line keeps its place while idle, so it appearing moves nothing', () => {
   const { container, rerender } = render(<EncryptionStatus hidden={0} reserve />);
   const line = container.querySelector('.enc-status')!;

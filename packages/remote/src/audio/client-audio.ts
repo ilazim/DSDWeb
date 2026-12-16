@@ -6,7 +6,7 @@ export interface AudioSession {
   readonly peer: RTCPeerConnection | undefined;
   onRtcOffer(listener: (sdp: string) => void): void;
   sendRtcAnswer(sdp: string): void;
-  onAudible(listener: (frame: { delayMs: number; calls: AudibleCall[] }) => void): void;
+  onAudible(listener: (frame: { delayMs: number; calls: AudibleCall[]; encrypted?: number }) => void): void;
   onClose(listener: (reason: string) => void): void;
 }
 
@@ -27,7 +27,12 @@ export interface AudioStats {
   totalDelayMs: number;
 }
 
-export interface Playing { calls: AudibleCall[]; delayMs: number }
+export interface Playing {
+  calls: AudibleCall[];
+  delayMs: number;
+  /** Encrypted calls with a key applied that are audible but not listed (the role has no Encryption metadata). A bare count. */
+  encrypted?: number;
+}
 
 export interface ClientAudioOptions {
   /** Defaults to a new AudioContext. Resume it from a user gesture (`resume()`). */
@@ -85,7 +90,7 @@ export class ClientAudio {
       for (const node of this.#taps) this.#source.connect(node);
     });
     session.onRtcOffer((sdp) => { void this.#answer(sdp); });
-    session.onAudible(({ delayMs, calls }) => this.#audible(delayMs, calls));
+    session.onAudible(({ delayMs, calls, encrypted }) => this.#audible(delayMs, calls, encrypted));
     session.onClose(() => this.close());
   }
 
@@ -164,11 +169,11 @@ export class ClientAudio {
 
   #applyGain() { this.#gain.gain.value = this.#muted ? 0 : this.#volume; }
 
-  #audible(delayMs: number, calls: AudibleCall[]) {
+  #audible(delayMs: number, calls: AudibleCall[], encrypted?: number) {
     this.#delayMs = delayMs;
     const show = () => {
       this.#timers.delete(timer);
-      this.#playing = { calls, delayMs };
+      this.#playing = { calls, delayMs, ...(encrypted ? { encrypted } : {}) };
       this.#listeners.forEach((listener) => listener(this.#playing));
     };
     const timer = setTimeout(show, Math.min(Math.max(this.#jitterMs, 0), 1000));

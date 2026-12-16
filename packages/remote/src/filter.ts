@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
-import { callKind, callPolicy, callScope, callVisibility, validTalkgroup, type CallIdentity } from './call-policy';
+import { callKind, callPolicy, callScope, callVisibility, revealsEncrypted, validTalkgroup, type CallIdentity } from './call-policy';
 import { hasPermission, talkgroupLimit, type Permission, type Role } from './permissions';
 import type { BandwidthMode, ReceiveSelection, Topic } from './protocol';
 
@@ -122,13 +122,19 @@ function filterSlots(role: Role, slots: unknown, allowed: ReadonlySet<string>, l
     });
 }
 
-function filterEventRow(role: Role, source: Obj, lookup?: RadioNameLookup, selection?: ReceiveSelection): Obj | undefined {
+/**
+ * `liveFrame` is set for rows pushed live. An encrypted row names its talkgroup, radios and aliases, so on the live stream it
+ * also needs Encryption metadata: `audio.decrypted` lets a role hear the call, not learn who is on it. History rows keep their
+ * earlier rule (`audio.decrypted`), which this change does not touch.
+ */
+function filterEventRow(role: Role, source: Obj, lookup?: RadioNameLookup, selection?: ReceiveSelection, liveFrame = false): Obj | undefined {
   const scoped = selection?.kind === 'only' || Boolean(talkgroupLimit(role));
   // Control and data rows can describe several calls, even when they carry a single numeric target.
   const voice = source.category === 2;
   if (scoped && (!voice || source.gi !== 0)) return undefined;
   if (scoped && (source.crc_invalid === 1 || source.crc_invalid === true)) return undefined;
   const enc = source.enc === true || source.enc === 1 ? true : source.enc === false || source.enc === 0 ? false : null;
+  if (liveFrame && enc && !revealsEncrypted(role)) return undefined;
   if (voice) {
     if (!validTalkgroup(source.target_id) || !callPolicy(role, selection)({ tg_id: source.target_id,
       kind: source.gi === 0 ? 'group' : source.gi === 1 ? 'private' : 'other', enc })) return undefined;
@@ -161,7 +167,7 @@ export function filterFrame(role: Role, topic: string, data: unknown, radioName?
     }
     case 'event': {
       if (!live || !isObject(data.row)) return undefined;
-      const row = filterEventRow(role, data.row, radioName, selection);
+      const row = filterEventRow(role, data.row, radioName, selection, true);
       return row ? { ...pick(data, eventFields), row } : undefined;
     }
     case 'positions':
@@ -171,7 +177,8 @@ export function filterFrame(role: Role, topic: string, data: unknown, radioName?
   }
   if (!live) return undefined;
   const clean = scrub(pick(data, allowed)) as Obj;
-  if (scoped || !hasPermission(role, 'audio.decrypted')) {
+  // The voice channel being followed says where an encrypted call is, so it needs both: to hear it and to be told about it.
+  if (scoped || !hasPermission(role, 'audio.decrypted') || !revealsEncrypted(role)) {
     delete clean.vc_freq_hz;
     delete clean.trunk_tuned;
   }

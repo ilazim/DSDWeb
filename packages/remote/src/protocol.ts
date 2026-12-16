@@ -164,6 +164,8 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   message('audible', {
     delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000),
     calls: z.array(audibleCall).max(limits.audibleCalls),
+    /** For a role without Encryption metadata: how many encrypted calls with a key applied are audible. Nothing identifies them. */
+    encrypted: z.number().int().min(1).max(limits.audibleCalls).optional(),
   }),
   /** The state of the receiver this client is served by. Sent on change and every few seconds, so the age of the last decode stays current. */
   message('health', {

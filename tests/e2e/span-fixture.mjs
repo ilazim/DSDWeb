@@ -12,12 +12,12 @@ export function makeSpanFixture(dir, { long = false, aesKey } = {}) {
   for (const file of ['dual.wav', 'single.wav']) rmSync(join(dir, file), { force: true });
   // A longer call gives cold voice workers time to start while the control channel and both calls are still on air.
   const voiceSeconds = long ? '7' : '3';
-  // With `aesKey` (64 hex digits, made by the caller for this run) every voice slot is AES-256 encrypted: the dual carrier's slots
-  // use key ids 7 and 8 and the single carrier key id 20, so a keyring can hold some of them and not the others.
+  // With `aesKey` (64 hex digits, made by the caller for this run) the dual carrier's two slots are AES-256 encrypted with key ids
+  // 7 and 8, so a keyring can hold one and not the other. The single carrier stays clear, so a clear call is on air with them.
   const encrypted = (kid) => aesKey ? ['--alg', 'aes256', '--key', aesKey, '--kid', String(kid)] : [];
   command('span');
   command('-t', voiceSeconds, '-o', 'dual.wav', '--s1', 'voice', '--s2', 'voice', '--pulse', 'rc', ...encrypted(7));
-  command('-t', voiceSeconds, '-o', 'single.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '102', '--src', '1003', ...encrypted(20));
+  command('-t', voiceSeconds, '-o', 'single.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '102', '--src', '1003');
 
   const factor = span.rateHz / 48_000;
   const samples = (long ? 8 : 4) * span.rateHz;
