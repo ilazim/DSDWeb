@@ -14,12 +14,21 @@ export class Resampler {
   process(bytes: Uint8Array, channels: 1 | 2): Float32Array {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const count = Math.floor(bytes.byteLength / (channels * 2));
+    return this.#interpolate(count, (i) => {
+      const left = view.getInt16(i * channels * 2, true);
+      return channels === 2 ? (left + view.getInt16(i * 4 + 2, true)) / 2 : left;
+    });
+  }
+
+  processMono(samples: Int16Array): Float32Array {
+    return this.#interpolate(samples.length, (i) => samples[i]!);
+  }
+
+  #interpolate(count: number, sampleAt: (i: number) => number): Float32Array {
     const out = new Float32Array(count * ratio);
     let previous = this.#previous;
     for (let i = 0; i < count; i++) {
-      let sample = view.getInt16(i * channels * 2, true);
-      if (channels === 2) sample = (sample + view.getInt16(i * 4 + 2, true)) / 2;
-      const current = sample / 32768;
+      const current = sampleAt(i) / 32768;
       const step = (current - previous) / ratio;
       for (let k = 1; k <= ratio; k++) out[i * ratio + k - 1] = previous + step * k;
       previous = current;
