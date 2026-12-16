@@ -176,6 +176,12 @@ importers:
         specifier: 6.2.9
         version: 6.2.9
 
+  packages/trunking:
+    dependencies:
+      '@dsdweb/shared':
+        specifier: workspace:*
+        version: link:../shared
+
 packages:
 
   '@babel/code-frame@7.29.17':
