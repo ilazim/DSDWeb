@@ -254,6 +254,7 @@ export class HostService {
     if (!this.#enabled) return reject('Sharing is off.');
     let offer: PairOffer;
     try { offer = await decodePairOffer(code, this.hostKey); } catch (error) { return reject(error instanceof Error ? error.message : 'Invalid pairing code.'); }
+    if (await this.members.isBanned(offer.clientKey)) return reject('This device is banned by the host.', offer.clientKey);
     const member = await this.members.get(offer.clientKey);
     let suggestedRole: string;
     let guestSeconds: number | undefined;
@@ -274,6 +275,7 @@ export class HostService {
   /** Adds the device as a member with `role` and returns the answer code to give back to it. */
   async approve(review: PairReview, role: string): Promise<string> {
     if (!this.#enabled) throw new Error('Sharing is off.');
+    if (await this.members.isBanned(review.clientKey)) throw new Error('This device is banned by the host.');
     const resolved = await this.roles.resolve(role);
     if (!resolved) throw new Error('Unknown role.');
     const invite = review.inviteId ? await this.invites.consume(review.inviteId, review.clientKey) : undefined;
@@ -286,7 +288,10 @@ export class HostService {
     // A guest invite ends the membership by itself; it never shortens one that has no end, and a known guest keeps their original end.
     const expiresAt = invite?.guestSeconds && (!before || before.expiresAt !== undefined)
       ? (before?.expiresAt ?? this.#now() + invite.guestSeconds * 1000) : before?.expiresAt;
-    const member = await this.members.put({ clientKey: review.clientKey, name: review.name, role, ...(expiresAt === undefined ? {} : { expiresAt }) });
+    const member = await this.members.put({ clientKey: review.clientKey, name: review.name, role, ...(expiresAt === undefined ? {} : { expiresAt }) }).catch((error: unknown) => {
+      void link.then((open) => open.close(), () => undefined);
+      throw error;
+    });
     this.#log({ type: before ? 'member_updated' : 'member_added', clientKey: member.clientKey, name: member.name, detail: [resolved.name, expiresAt ? 'guest' : ''].filter(Boolean).join(' · ') });
     for (const entry of this.#connections) if (entry.info.clientKey === member.clientKey) this.#applyRole(entry, resolved);
     this.#changed();
@@ -312,6 +317,7 @@ export class HostService {
       if (!from) return reject('The offer is not signed by a device.');
       const entry = (await directory().catch(() => [])).find((item) => item.clientKey === from.clientKey && (!from.userId || item.userId === from.userId));
       if (!entry || (entry.expiresAt !== undefined && entry.expiresAt <= this.#now())) return reject('This device is not a member of the server.');
+      if (await this.members.isBanned(entry.clientKey, entry.userId)) return reject('This account or device is banned by the host.');
       const role = entry.roleDef ?? (isBuiltinRoleId(entry.role) ? builtinRoles[entry.role] : undefined);
       if (!role) return reject('This device is not a member of the server.');
       const before = await this.members.get(from.clientKey);
@@ -562,6 +568,24 @@ export class HostService {
     const member = await this.members.get(clientKey);
     await this.members.remove(clientKey);
     this.#log({ type: 'member_removed', clientKey, ...(member ? { name: member.name } : {}) });
+    this.#changed();
+  }
+
+  async ban(clientKey: string): Promise<void> {
+    const { ban, affected } = await this.members.ban(clientKey);
+    for (const key of affected) {
+      this.#disconnect(key, 'banned');
+      for (const lock of this.#locks.values()) lock.drop(key);
+    }
+    this.#log({ type: 'member_banned', clientKey, name: ban.name, detail: ban.userId ? 'Account' : 'Device' });
+    this.#changed();
+  }
+
+  async unban(id: string): Promise<void> {
+    const ban = (await this.members.bans()).find((row) => row.id === id);
+    if (!ban) return;
+    await this.members.unban(id);
+    this.#log({ type: 'member_unbanned', clientKey: ban.clientKey, name: ban.name });
     this.#changed();
   }
 

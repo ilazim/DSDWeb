@@ -93,6 +93,46 @@ test('removing a member closes the connection at once and blocks a return', asyn
   expect((await service.audit.recent()).map((row) => row.type)).toContain('member_removed');
 });
 
+test('a ban disconnects the device and prevents it from being paired again until removed', async () => {
+  const { service, connection, clientId } = await setup('listener');
+  try {
+    const closed = vi.fn();
+    connection.onClose(closed);
+    await connection.connect();
+    await service.ban(clientId.publicKey);
+    expect(closed).toHaveBeenCalled();
+    expect(service.clients()).toEqual([]);
+    await expect(service.members.put({ clientKey: clientId.publicKey, name: 'New name', role: 'listener' })).rejects.toThrow('banned');
+    const [ban] = await service.members.bans();
+    expect(ban?.name).toBe('Phone');
+    await service.unban(ban!.id);
+    expect(await service.members.get(clientId.publicKey)).toBeUndefined();
+    await expect(service.members.put({ clientKey: clientId.publicKey, name: 'New name', role: 'listener' })).resolves.toMatchObject({ name: 'New name' });
+  } finally { service.setEnabled(false); }
+});
+
+test('an internet ban survives reopening the host database and applies to another device of the account', async () => {
+  const [identity, first, second] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
+  const dbName = `svc-${counter++}`;
+  const db = await openHostDb(dbName);
+  const command = async () => ({});
+  const owner = new HostService({ identity, db, command });
+  const account = { source: 'internet' as const, userId: 'test-account', role: 'listener' };
+  await owner.members.put({ ...account, clientKey: first.publicKey, name: 'Phone' });
+  await owner.members.put({ ...account, clientKey: second.publicKey, name: 'Tablet' });
+  await owner.ban(first.publicKey);
+  expect(await owner.members.list()).toEqual([]);
+  db.close();
+
+  const reopened = await openHostDb(dbName);
+  try {
+    const host = new HostService({ identity, db: reopened, command });
+    expect(await host.members.isBanned(second.publicKey, account.userId)).toBe(true);
+    await expect(host.members.put({ ...account, clientKey: second.publicKey, name: 'Tablet' })).rejects.toThrow('banned');
+    expect(await host.members.isBanned(second.publicKey, 'other-account')).toBe(false);
+  } finally { reopened.close(); }
+});
+
 test('turning sharing off disconnects everyone and refuses new links', async () => {
   const { service, connection } = await setup('listener');
   const closed = vi.fn();
