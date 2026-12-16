@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { expect, type Browser, type Page } from '@playwright/test';
+import { expect, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
 import { join, resolve } from 'node:path';
 
 const fixtures = resolve('third_party/dsd-neo/tests/fixtures/iq');
 
-export async function openApp(browser: Browser, url: string, remoteDebug = false, lockIdleMs?: number) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+export async function openApp(browser: Browser, url: string, remoteDebug = false, lockIdleMs?: number, options?: BrowserContextOptions) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options });
   await context.addInitScript(({ debug, idle }) => {
     localStorage.setItem('dsdweb.theme', 'dark');
     if (debug) localStorage.setItem('dsdweb.remote.debug', '1');
@@ -63,9 +63,18 @@ export async function replay(page: Page, fixture: string) {
   await expect(page.getByRole('status')).toHaveText('Decoding');
 }
 
+/** Opens the Share tab on its offline LAN pairing controls (the Internet mode is the default when the hosted project is configured). */
+export async function openShare(host: Page) {
+  await host.getByRole('tab', { name: 'Share' }).click();
+  // The panel opens its stores asynchronously: wait for it before deciding whether the mode switch exists.
+  await expect(host.getByLabel('Share this receiver')).toBeVisible();
+  const lan = host.getByRole('group', { name: 'Sharing mode' }).getByRole('button', { name: 'LAN' });
+  if (await lan.count()) await lan.click();
+}
+
 /** Walks the whole manual pairing through the UI: invite, offer, review, approve, answer, connect. */
 export async function pair(host: Page, client: Page, role: string, name: string) {
-  await host.getByRole('tab', { name: 'Share' }).click();
+  await openShare(host);
   await host.getByLabel('Share this receiver').check();
   await host.getByLabel('Invite role').selectOption({ label: role });
   await host.getByLabel('Receiver name').fill('Roof receiver');
@@ -78,9 +87,13 @@ export async function pair(host: Page, client: Page, role: string, name: string)
   expect(invite).toMatch(/^dsdweb-invite1\./);
   await expect(host.getByRole('img', { name: 'Invite QR code' })).toBeVisible();
 
-  await client.getByRole('tab', { name: 'Remote' }).click();
+  if (await client.getByRole('tab', { name: 'Remote' }).isVisible()) {
+    await client.getByRole('tab', { name: 'Remote' }).click();
+  }
+  const offline = client.getByRole('button', { name: 'Pair without internet' });
+  if (await offline.isVisible()) await offline.click();
   await client.getByLabel('Invite', { exact: true }).fill(invite);
-  await client.getByLabel('Device name').fill(name);
+  await client.getByLabel('Device name', { exact: true }).fill(name);
   await client.getByRole('button', { name: 'Create offer' }).click();
   const offer = await client.getByLabel('Offer code').inputValue();
   expect(offer).toMatch(/^dsdweb-pair1\./);

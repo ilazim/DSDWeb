@@ -13,6 +13,9 @@ export interface PeerOptions {
   timeoutMs?: number;
 }
 
+/** Discover a direct route when the browsers are on different networks. No TURN relay is configured. */
+export const internetRtcConfig: RTCConfiguration = { iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] };
+
 const newPeer = (options: PeerOptions) => options.createPeer?.(options.rtcConfig) ?? new RTCPeerConnection(options.rtcConfig);
 
 function gathered(pc: RTCPeerConnection, timeoutMs: number): Promise<void> {

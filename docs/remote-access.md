@@ -38,6 +38,13 @@ Client apps never decode:
 | History | Event history and recordings from the host's local store, paged on request | Reliable data channel |
 | Control | Requests with an ID; the host replies with the result and writes an audit entry | Reliable data channel |
 
+**Host recordings.** Arm recording in Monitor or on an extra receiver in the host dashboard. Clients with
+`history.recordings` can load pages, play a call or download its WAV from the selected receiver. The host applies
+the role's talkgroup limits and mutes and requires `audio.decrypted` for protected audio (including captures
+made with a key profile loaded). Legacy WAVs, client-made recordings and captures with ambiguous slot attribution
+are local only. WAVs stay in the host browser's OPFS; the client pulls one bounded chunk at a time over WebRTC.
+Role or receiver changes clear the recording view and cancel transfers. Files already downloaded remain with the client.
+
 ## Permissions
 
 Permissions are enforced by the host. Roles are sets of these:
@@ -134,7 +141,12 @@ and then from a host with a public IP address, which needs no relay.
 ## Extras
 
 - **Alerts:** per-user rules for emergency flags, talkgroups, radio IDs or text keywords, with sound and a system notification.
-- **Shared names:** clients see the host's talkgroup and radio names, read-only unless they have `control.lists`.
+- **Shared names:** clients see talkgroup names and the source radio name on the calls and events their role can view.
+  On the host, open **Share → Receivers → Radio names** after decoding a radio on an identified system. Select the
+  system and import or edit a dsd-neo source ID CSV (`id,name`, with optional ranges or digit patterns). Names are
+  display-only and scoped to the receiver and decoded system; rows without a known scope keep their decoded aliases.
+  The main receiver's lists are saved in this browser. Extra receivers and their lists last until the receiver is
+  removed or the tab closes.
 - **Bandwidth modes:** full, low (audio and events) or text only. Opus bitrate and spectrum rate adapt per client.
 - **Host dashboard:**
   - connected clients, with role, connection type (LAN, direct or relayed), bandwidth and latency;

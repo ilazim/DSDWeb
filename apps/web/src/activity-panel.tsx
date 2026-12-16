@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from 'react';
+import { defaultReceiverId } from '@dsdweb/remote';
 import { eventKey, useReceiver } from './receiver-store';
-import { Head } from './ui';
+import { useRadioNames } from './radio-names';
+import { eventSource, Head } from './ui';
 
 const categories = ['Other', 'Status', 'Voice', 'Data', 'Control', 'System'];
 
 export function ActivityPanel() {
   const events = useReceiver((state) => state.events);
+  const names = useRadioNames((state) => state.receivers.get(defaultReceiverId));
   const log = useReceiver((state) => state.log);
   const [filter, setFilter] = useState('all');
   const decoder = filter === 'decoder';
@@ -47,8 +50,8 @@ export function ActivityPanel() {
                 <td>{row.sysid_string || '—'}</td>
                 <td className="wrap">{row.event || row.internal || 'Decoder event'}</td>
                 <td className="wrap muted">{[
-                  row.src_str || (row.source_id ? `Source ${row.source_id}` : ''),
-                  row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.alias, row.text, row.gps,
+                  eventSource({ ...row, src_label: row.radio_scope ? names?.get(row.radio_scope)?.lookup(row.source_id) : undefined }),
+                  row.tgt_str || (row.target_id ? `Target ${row.target_id}` : ''), row.text, row.gps,
                 ].filter(Boolean).join(' · ')}</td>
               </tr>
             ))}

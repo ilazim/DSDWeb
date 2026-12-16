@@ -1,0 +1,165 @@
+From e5adcc1434859d44ac595caf5f083dc29425a776 Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:11:04 +0600
+Subject: [PATCH] api: carry the source radio scope on calls and events
+
+---
+ docs/api.md        |  6 ++++
+ src/api/api_feed.c | 81 ++++++++++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 85 insertions(+), 2 deletions(-)
+
+diff --git a/docs/api.md b/docs/api.md
+index cfd4f78..2a072d7 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -331,6 +331,12 @@ manufacturer's feature set ID, FID), `dmr_t3_model` (Tier III only: `0` Tiny to
+ Capacity Max), each `null` while not valid, and `site_text` when the decoder
+ built one; NXDN `ran`, `nxdn_sys`, `nxdn_site`.
+ 
++Call slots and event rows can carry a `radio_scope` for their numeric source.
++It names the reception of the row (e.g. `P25 BEE00-125`), and is omitted
++when a system cannot be identified or for P25 sources with a home identity.
++P25 NAC-only and DMR Capacity Plus scopes also require a tuned frequency.
++`call_epoch` is a string identifying the call on its slot for this decoder run.
++
+ `p25_neighbors` lists the decoder's P25 neighbor table, most recently heard
+ first. `wacn` and `lra` are `null` when no announcement of that site carried
+ them (abbreviated and frequency-only announcements do not); `cfva` is `?`
+diff --git a/src/api/api_feed.c b/src/api/api_feed.c
+index 9e18b95..1c85906 100644
+--- a/src/api/api_feed.c
++++ b/src/api/api_feed.c
+@@ -37,9 +37,7 @@
+ #include <dsd-neo/core/call_state.h>
+ #include <dsd-neo/core/crc_provenance.h>
+ #include <dsd-neo/core/events.h>
+-#ifdef __EMSCRIPTEN__
+ #include <dsd-neo/core/opts.h>
+-#endif
+ #include <dsd-neo/core/position.h>
+ #include <dsd-neo/core/receive_types.h>
+ #include <dsd-neo/core/access_code.h>
+@@ -47,6 +45,7 @@
+ #include <dsd-neo/core/safe_api.h>
+ #include <dsd-neo/core/state.h>
+ #include <dsd-neo/core/synctype_ids.h>
++#include <dsd-neo/core/tetra_publication.h>
+ #ifdef USE_RADIO
+ #include <dsd-neo/io/rtl_stream_c.h>
+ #endif
+@@ -579,6 +578,43 @@ encode_event_pos(dsd_json_writer* w, const dsd_event_pos* pos) {
+     (void)dsd_json_obj_end(w);
+ }
+ 
++/* Reuse the decoder's alias scopes. NAC alone is not a system identifier; qualify it by frequency. */
++static void
++encode_radio_scope(dsd_json_writer* w, const dsd_position_scope* scope, int64_t tuned_hz) {
++    char text[64];
++    switch (scope->kind) {
++        case DSD_POS_SCOPE_P25:
++            DSD_SNPRINTF(text, sizeof text, "P25 %05X-%03X", (unsigned)scope->a, (unsigned)scope->b);
++            break;
++        case DSD_POS_SCOPE_DMR:
++            if ((scope->a >> 8) == DSD_RXID_DMR_TRUNK_CAPACITY_PLUS) {
++                /* Capacity Plus has no network ID; site and colour code can repeat on another carrier. */
++                if (tuned_hz <= 0) {
++                    return;
++                }
++                DSD_SNPRINTF(text, sizeof text, "DMR %X-%X @ %lld Hz", (unsigned)scope->a, (unsigned)scope->b,
++                             (long long)tuned_hz);
++            } else {
++                DSD_SNPRINTF(text, sizeof text, "DMR %X-%X", (unsigned)scope->a, (unsigned)scope->b);
++            }
++            break;
++        case DSD_POS_SCOPE_NXDN:
++            DSD_SNPRINTF(text, sizeof text, "NXDN %X-%X", (unsigned)scope->a, (unsigned)scope->b);
++            break;
++        case DSD_POS_SCOPE_TETRA:
++            DSD_SNPRINTF(text, sizeof text, "TETRA %u-%u", (unsigned)scope->a, (unsigned)scope->b);
++            break;
++        case DSD_POS_SCOPE_P25_NAC:
++            if (tuned_hz <= 0) {
++                return;
++            }
++            DSD_SNPRINTF(text, sizeof text, "P25 NAC %03X @ %lld Hz", (unsigned)scope->a, (long long)tuned_hz);
++            break;
++        default: return;
++    }
++    (void)dsd_json_kv_str(w, "radio_scope", text);
++}
++
+ static void
+ encode_event_row(dsd_json_writer* w, const Event_History* e, int slot, uint64_t push, uint64_t instance) {
+     (void)dsd_json_key(w, "row");
+@@ -609,6 +645,9 @@ encode_event_row(dsd_json_writer* w, const Event_History* e, int slot, uint64_t
+     (void)dsd_json_kv_u64_str(w, "mi", e->mi);
+     (void)dsd_json_kv_u64(w, "svc", e->svc);
+     (void)dsd_json_kv_u64(w, "source_id", e->source_id);
++    if (e->source_id != 0U && e->src_home_key == 0U && !(DSD_SYNC_IS_TETRA(e->systype) && e->sys_id3 == 1U)) {
++        encode_radio_scope(w, &e->rx_scope.scope, e->rx_scope.tuned_hz);
++    }
+     (void)dsd_json_kv_u64(w, "target_id", e->target_id);
+     (void)dsd_json_kv_strn(w, "src_str", e->src_str, sizeof e->src_str);
+     (void)dsd_json_kv_strn(w, "tgt_str", e->tgt_str, sizeof e->tgt_str);
+@@ -729,6 +768,11 @@ row_fingerprint(const Event_History* e) {
+         e->sys_id4,
+         e->sys_id5,
+         e->source_id,
++        e->src_home_key,
++        e->rx_scope.scope.kind,
++        e->rx_scope.scope.a,
++        e->rx_scope.scope.b,
++        (uint64_t)e->rx_scope.tuned_hz,
+         e->target_id,
+         e->channel,
+         (uint64_t)e->freq_hz,
+@@ -1067,6 +1111,37 @@ positions_baseline(void) {
+     }
+ }
+ 
++static void
++encode_call_radio_scope(dsd_json_writer* w, const dsd_state* state, const dsd_call_snapshot* call) {
++    if (call->ota_source_id == 0U || call->source_home.valid || call->ended_tetra_direct) {
++        return;
++    }
++    /* Ended rows can already have lost carrier sync. The snapshot's last observation retains its own identity. */
++    const dsd_received_identity* id = call->ended_rx_id.family != DSD_RXID_FAMILY_NONE
++        ? &call->ended_rx_id : &call->reacquire_rx_id;
++    int64_t hz = call->frequency_hz;
++    if (call->phase == DSD_CALL_PHASE_ACTIVE) {
++        if (call->rx_gen != dsd_state_reception_generation(state) || call->rx_id_epoch != state->rx_id.epoch) {
++            return;
++        }
++        if (DSD_SYNC_IS_TETRA(call->protocol) && state->tetra_pub.mode >= DSD_TETRA_MODE_DMO_DIRECT
++            && state->tetra_pub.mode <= DSD_TETRA_MODE_DMO_REPEATER_GATEWAY) {
++            return;
++        }
++        id = &state->rx_id;
++        if (hz <= 0) {
++            hz = (int64_t)dsd_opts_tuned_freq_hz(g_live_opts);
++        }
++    }
++    if (id->family != dsd_rxid_family_for_sync(call->protocol)) {
++        return;
++    }
++    dsd_position_scope scope;
++    if (dsd_position_scope_from_rxid(id, 0, &scope)) {
++        encode_radio_scope(w, &scope, hz);
++    }
++}
++
+ static void
+ encode_slot_call(dsd_json_writer* w, const dsd_state* state, int slot, double now_m) {
+     dsd_app_slot_call view;
+@@ -1108,6 +1183,8 @@ encode_slot_call(dsd_json_writer* w, const dsd_state* state, int slot, double no
+         (void)dsd_json_kv_i64(w, "protocol", snap.protocol);
+         (void)dsd_json_kv_i64(w, "kind", snap.kind);
+         (void)dsd_json_kv_u64(w, "ota_source_id", snap.ota_source_id);
++        (void)dsd_json_kv_u64_str(w, "call_epoch", snap.epoch);
++        encode_call_radio_scope(w, state, &snap);
+     }
+     (void)dsd_json_obj_end(w);
+ }
+-- 
+2.56.1.windows.2
+

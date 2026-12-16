@@ -4,11 +4,13 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 export interface RemoteServerRow { id: string; name: string; host_key: string; owner_id?: string }
 export interface RemoteMemberRow { user_id: string; role_id: string; joined_at: string; expires_at: string | null }
 export interface RemoteDeviceRow { user_id: string; device_key: string; proof: string | null; claim: string | null }
-export interface RemoteRoleRow { id: string; name: string; permissions: string[]; talkgroups: number[] | null; muted_talkgroups: number[] | null; delay_seconds: number | null }
-export interface RemoteRoleInput { id: string; name: string; permissions: string[]; talkgroups?: number[]; mutedTalkgroups?: number[]; delaySeconds?: number }
+export interface RemoteRoleRow { id: string; name: string; permissions: string[]; talkgroups: number[] | null; muted_talkgroups: number[] | null; delay_seconds: number | null; receivers?: string[] | null }
+export interface RemoteRoleInput { id: string; name: string; permissions: string[]; talkgroups?: number[]; mutedTalkgroups?: number[]; delaySeconds?: number; receivers?: string[] }
 export interface RemoteInviteRow { id: string; role_id: string; expires_at: string; max_uses: number; use_count: number; guest: boolean; guest_seconds: number | null }
 export interface RemoteJoined { server_id: string; name: string; host_key: string; role_id: string; expires_at: string | null }
-export interface InviteOptions { role: string; hours: number; uses: number; guestMinutes?: number }
+export interface RemoteInviteGrantRow { id: string; device_key: string; role_id: string; expires_at: string | null }
+export interface RemoteInviteOffer { request_id: string; grant_id: string; device_key: string; description: string }
+export interface InviteOptions { role: string; hours: number; uses: number; guestMinutes?: number; inviteOnly?: boolean }
 /** What the host needs to decide who may connect: members, their devices with proofs, and the roles. */
 export interface RemoteDirectoryRows { serverId: string; members: RemoteMemberRow[]; devices: RemoteDeviceRow[]; roles: RemoteRoleRow[] }
 
@@ -46,6 +48,7 @@ export function createRemoteDirectory(client: SupabaseClient) {
         server_id: serverId, role_id: options.role, token_hash: hash,
         expires_at: new Date(Date.now() + options.hours * 3600_000).toISOString(), max_uses: options.uses,
         guest: options.guestMinutes !== undefined, guest_seconds: options.guestMinutes === undefined ? null : options.guestMinutes * 60,
+        ...(options.inviteOnly ? { invite_only: true } : {}),
       }));
       return token;
     },
@@ -54,6 +57,19 @@ export function createRemoteDirectory(client: SupabaseClient) {
         .eq('server_id', serverId).order('created_at', { ascending: false }).limit(50)) ?? [];
     },
     async deleteInvite(id: string): Promise<void> { check(await client.from('remote_invites').delete().eq('id', id)); },
+    async inviteGrants(serverId: string): Promise<RemoteInviteGrantRow[]> {
+      return check(await client.from('remote_invite_grants').select('id, device_key, role_id, expires_at').eq('server_id', serverId)
+        .is('revoked_at', null).or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`).order('joined_at').limit(50)) ?? [];
+    },
+    async revokeInviteDevice(serverId: string, grantId: string): Promise<void> {
+      check(await client.rpc('remote_revoke_invite_device', { receiver: serverId, grant_id: grantId }));
+    },
+    async takeInviteOffers(serverId: string): Promise<RemoteInviteOffer[]> {
+      return check(await client.rpc('remote_take_invite_offers', { receiver: serverId }));
+    },
+    async sendInviteAnswer(serverId: string, requestId: string, description: string): Promise<void> {
+      check(await client.rpc('remote_send_invite_answer', { receiver: serverId, request_id: requestId, description }));
+    },
     async members(serverId: string): Promise<RemoteMemberRow[]> {
       return check(await client.from('remote_members').select('user_id, role_id, joined_at, expires_at')
         .eq('server_id', serverId).order('joined_at')) ?? [];
@@ -62,7 +78,7 @@ export function createRemoteDirectory(client: SupabaseClient) {
       return check(await client.from('remote_devices').select('user_id, device_key, proof, claim').eq('server_id', serverId).limit(1000)) ?? [];
     },
     async roles(serverId: string): Promise<RemoteRoleRow[]> {
-      return check(await client.from('remote_roles').select('id, name, permissions, talkgroups, muted_talkgroups, delay_seconds').eq('server_id', serverId).order('id')) ?? [];
+      return check(await client.from('remote_roles').select('*').eq('server_id', serverId).order('id')) ?? [];
     },
     /** Everything the host needs in one go, read with the owner's session. */
     async rows(serverId: string): Promise<RemoteDirectoryRows> {
@@ -71,10 +87,16 @@ export function createRemoteDirectory(client: SupabaseClient) {
     },
     /** Creates or replaces a custom role. The database refuses the built-in ids and more than 25 roles. */
     async saveRole(serverId: string, role: RemoteRoleInput): Promise<void> {
-      check(await client.from('remote_roles').upsert({
+      const row = {
         server_id: serverId, id: role.id, name: role.name, permissions: role.permissions,
         talkgroups: role.talkgroups ?? null, muted_talkgroups: role.mutedTalkgroups ?? null, delay_seconds: role.delaySeconds ?? null,
-      }, { onConflict: 'server_id,id' }));
+      };
+      const table = client.from('remote_roles');
+      const result = await table.upsert({ ...row, receivers: role.receivers ?? null }, { onConflict: 'server_id,id' });
+      // Keep previous deployments usable for roles without a receiver list while the new column rolls out.
+      if (result.error?.code === 'PGRST204' && role.receivers === undefined) {
+        check(await table.upsert(row, { onConflict: 'server_id,id' }));
+      } else check(result);
     },
     async deleteRole(serverId: string, id: string): Promise<void> {
       check(await client.from('remote_roles').delete().eq('server_id', serverId).eq('id', id));
@@ -96,3 +118,20 @@ export function createRemoteDirectory(client: SupabaseClient) {
 }
 
 export type RemoteDirectory = ReturnType<typeof createRemoteDirectory>;
+
+/** A separate client sends the publishable key only, even when this browser also has a signed-in account. */
+export function createInviteAccess(client: SupabaseClient) {
+  return {
+    async claim(token: string, hostKey: string, deviceKey: string, credential: string): Promise<RemoteJoined> {
+      return check(await client.rpc('remote_claim_invite', {
+        invite_token: token, expected_host_key: hostKey, client_key: deviceKey, credential,
+      }));
+    },
+    async sendOffer(credential: string, requestId: string, description: string): Promise<void> {
+      check(await client.rpc('remote_send_invite_offer', { credential, request_id: requestId, description }));
+    },
+    async takeAnswer(credential: string, requestId: string): Promise<string | null> {
+      return check(await client.rpc('remote_take_invite_answer', { credential, request_id: requestId }));
+    },
+  };
+}

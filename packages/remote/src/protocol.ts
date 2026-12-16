@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
-import { maxDelaySeconds, permissions } from './permissions';
+import { maxDelaySeconds, permissions, receiverIdPattern } from './permissions';
 import { utf8Length } from './encoding';
 
 export const PROTOCOL_VERSION = 1;
@@ -59,10 +59,10 @@ export type AudibleCall = z.infer<typeof audibleCall>;
 const errorBody = z.strictObject({ code: z.enum(errorCodes), message: text(200) });
 export const historyKinds = ['events', 'recordings'] as const;
 /** How much a client asks the host to send: everything, no spectrum and fewer metrics, or audio only. A client can only ask for less. */
-export const bandwidthModes = ['full', 'low', 'audio'] as const;
+export const bandwidthModes = ['full', 'low', 'audio', 'text'] as const;
 export type BandwidthMode = (typeof bandwidthModes)[number];
 const lowTopics: ReadonlySet<Topic> = new Set<Topic>(['status', 'system', 'call', 'event']);
-export const modeAllowsTopic = (mode: BandwidthMode, topic: Topic) => mode === 'full' || (mode === 'low' && lowTopics.has(topic));
+export const modeAllowsTopic = (mode: BandwidthMode, topic: Topic) => mode === 'full' || ((mode === 'low' || mode === 'text') && lowTopics.has(topic));
 export const modeAllowsSpectrum = (mode: BandwidthMode) => mode === 'full';
 const nameEntry = z.strictObject({ id: z.number().int().min(0).max(0xffffff), name: text(49) });
 export const maxSharedNames = 1000;
@@ -74,21 +74,37 @@ export const lockStateSchema = z.strictObject({
   idleLeftMs: z.number().int().min(0).max(3_600_000).optional(),
 });
 export type LockStateMessage = z.infer<typeof lockStateSchema>;
-export const spectrumKinds = ['spectrum', 'waterfall', 'constellation'] as const;
+export const spectrumKinds = ['spectrum', 'waterfall', 'constellation', 'eye'] as const;
+/** What feeds a receiver, as the host reports it in the health line. */
+export const inputKinds = ['none', 'wav', 'iq', 'rtl-sdr', 'bridge', 'microphone'] as const;
+export type InputKind = (typeof inputKinds)[number];
+const usbRecoveryStates = ['retrying', 'failed'] as const;
+export type UsbRecovery = (typeof usbRecoveryStates)[number];
+const receiverId = z.string().regex(receiverIdPattern);
+const selection = z.number().int().nonnegative();
+const receiverTarget = z.strictObject({ receiver: receiverId, selection });
+export type ReceiverTarget = z.infer<typeof receiverTarget>;
+const receiverEntry = z.strictObject({ id: receiverId, name: text(64), input: z.enum(inputKinds), up: z.boolean() });
+export type ReceiverEntry = z.infer<typeof receiverEntry>;
+export const maxReceivers = 16;
 
 /** Sent by a client to the host. */
 export const clientMessageSchema = z.discriminatedUnion('type', [
   message('hello', { clientKey: publicKeySchema, nonce: nonceSchema, name: text(64).optional(), mode: z.enum(bandwidthModes).optional() }),
   message('auth', { signature: signatureSchema }),
-  message('request', { id: requestId, command: commandName, params: params.optional() }),
+  message('request', { id: requestId, command: commandName, params: params.optional(), target: receiverTarget.optional() }),
   message('history', {
     id: requestId, kind: z.enum(historyKinds),
     before: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(limits.historyPage),
   }),
-  message('lock', { id: requestId, action: z.enum(lockActions) }),
+  message('lock', { id: requestId, action: z.enum(lockActions), target: receiverTarget.optional() }),
   message('ping', { t: z.number() }),
   message('rtc', rtcBody('answer')),
   message('mode', { mode: z.enum(bandwidthModes) }),
+  /** Asks to be served by another receiver. The host decides; the reply is `ok` or `denied`. */
+  message('receiver', { id: requestId, receiver: receiverId }),
+  /** What the client measures on its side, for the host's dashboard. Numbers only, clamped by the schema. */
+  message('report', { concealedPct: z.number().min(0).max(100), delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000 + 10_000) }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
@@ -99,7 +115,9 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
   message('live', { topic: z.enum(topics), data: z.record(z.string(), z.unknown()) }),
   message('spectrum', {
     kind: z.enum(spectrumKinds), seq: z.number().int().min(0),
-    centerHz: z.number().optional(), spanHz: z.number().optional(), bins: base64url(1, 8192),
+    receiver: receiverId.optional(),
+    selection: selection.optional(),
+    centerHz: z.number().optional(), spanHz: z.number().optional(), samplesPerSymbol: z.number().int().min(0).max(1024).optional(), bins: base64url(1, 8192),
   }),
   z.discriminatedUnion('ok', [
     message('reply', { id: requestId, ok: z.literal(true), result: z.unknown().optional() }),
@@ -109,6 +127,8 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     id: requestId, kind: z.enum(historyKinds),
     items: z.array(z.record(z.string(), z.unknown())).max(limits.historyPage), next: z.number().int().min(0).optional(),
   }),
+  /** Sent only to subscribers of the recording view. Previously listed items and pending transfers are invalidated. */
+  message('recording_access', { allowed: z.boolean() }),
   message('error', { id: requestId.optional(), error: errorBody }),
   message('lock_state', { state: lockStateSchema }),
   message('pong', { t: z.number() }),
@@ -118,6 +138,21 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     delayMs: z.number().int().min(0).max(maxDelaySeconds * 1000),
     calls: z.array(audibleCall).max(8),
   }),
+  /** The state of the receiver this client is served by. Sent on change and every few seconds, so the age of the last decode stays current. */
+  message('health', {
+    receiver: z.strictObject({ id: receiverId, name: text(64) }),
+    up: z.boolean(), input: z.enum(inputKinds),
+    recovery: z.enum(usbRecoveryStates).optional(),
+    lastDecodeAgoMs: z.number().int().min(0).max(31 * 86_400_000).optional(),
+    /** The host tab is hidden and its timers are being throttled, so audio and data may stall. */
+    throttled: z.boolean().optional(),
+    controls: z.strictObject({
+      gainPpm: z.boolean().optional(),
+      session: z.strictObject({ armed: z.boolean(), busy: z.boolean(), iq: z.boolean(), mode: text(32).optional() }).optional(),
+    }).optional(),
+  }),
+  /** The current receiver and selection, ordered ahead of the new receiver's data on the reliable channel. */
+  message('receivers', { current: receiverId, selection: selection.optional(), list: z.array(receiverEntry).max(maxReceivers) }),
 ]);
 export type HostMessage = z.infer<typeof hostMessageSchema>;
 

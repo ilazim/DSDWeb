@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
 import type { HostDatabase, MemberRecord, RoleRecord } from './host-db';
-import { builtinRoles, maxDelaySeconds, permissions, type BuiltinRoleId, type Role } from './permissions';
+import { builtinRoles, maxDelaySeconds, permissions, receiverIdPattern, type BuiltinRoleId, type Role } from './permissions';
 
 export const roleIdPattern = /^[a-z][a-z0-9_-]{0,31}$/;
 export const maxCustomRoles = 20;
@@ -20,6 +20,8 @@ export const customRoleSchema = z.strictObject({
   talkgroups: z.array(z.number().int().min(0).max(0xffffff)).max(1024).refine(unique, 'duplicate talkgroup').optional(),
   mutedTalkgroups: z.array(z.number().int().min(0).max(0xffffff)).max(1024).refine(unique, 'duplicate talkgroup').optional(),
   delaySeconds: z.number().int().min(0).max(maxDelaySeconds).optional(),
+  /** Receivers (besides the default one) the role may choose. */
+  receivers: z.array(z.string().regex(receiverIdPattern)).max(16).refine(unique, 'duplicate receiver').optional(),
 });
 export type CustomRole = z.infer<typeof customRoleSchema>;
 
@@ -40,13 +42,14 @@ export function parseCustomRole(id: unknown, value: unknown): CustomRole {
 }
 
 /** A role from an account row (`remote_roles`): nulls mean absent. Returns undefined when it does not validate. */
-export function roleFromRow(row: { id: string; name: string; permissions: string[]; talkgroups?: number[] | null; muted_talkgroups?: number[] | null; delay_seconds?: number | null }): CustomRole | undefined {
+export function roleFromRow(row: { id: string; name: string; permissions: string[]; talkgroups?: number[] | null; muted_talkgroups?: number[] | null; delay_seconds?: number | null; receivers?: string[] | null }): CustomRole | undefined {
   try {
     return parseCustomRole(row.id, {
       name: row.name, permissions: row.permissions,
       ...(row.talkgroups ? { talkgroups: row.talkgroups } : {}),
       ...(row.muted_talkgroups?.length ? { mutedTalkgroups: row.muted_talkgroups } : {}),
       ...(row.delay_seconds ? { delaySeconds: row.delay_seconds } : {}),
+      ...(row.receivers ? { receivers: row.receivers } : {}),
     });
   } catch { return undefined; }
 }

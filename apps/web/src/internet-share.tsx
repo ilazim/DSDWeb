@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { buildDirectory, builtinRoles, RealtimeSignaling, roleFromRow, type CustomRole, type HostService, type PresenceEntry } from '@dsdweb/remote';
-import type { RemoteDeviceRow, RemoteInviteRow, RemoteMemberRow, RemoteRoleRow, RemoteServerRow } from '@dsdweb/sync';
+import { buildDirectory, builtinRoles, InviteSignaling, RealtimeSignaling, roleFromRow, type CustomRole, type HostService, type PresenceEntry } from '@dsdweb/remote';
+import type { RemoteDeviceRow, RemoteInviteGrantRow, RemoteInviteRow, RemoteMemberRow, RemoteRoleRow, RemoteServerRow } from '@dsdweb/sync';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { QrCode } from './qr-code';
 import { directory, inviteLink, realtimeClient, useAccountSession } from './remote-internet';
@@ -11,12 +11,13 @@ const when = (iso: string | null) => iso ? new Date(iso).toLocaleString() : 'nev
 const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const refreshMs = 10_000;
 
-/** Internet mode of the Share tab: registers this receiver under the account, makes invite links and answers members over Realtime. */
+/** Internet mode: the host signs in to register its receiver, issue invites and serve private signaling. */
 export function InternetShare({ service, revision }: { service: HostService; revision: number }) {
   const session = useAccountSession();
   const [server, setServer] = useState<RemoteServerRow>();
   const [name, setName] = useState('My receiver');
   const [members, setMembers] = useState<RemoteMemberRow[]>([]);
+  const [grants, setGrants] = useState<RemoteInviteGrantRow[]>([]);
   const [devices, setDevices] = useState<RemoteDeviceRow[]>([]);
   const [roles, setRoles] = useState<RemoteRoleRow[]>([]);
   const [invites, setInvites] = useState<RemoteInviteRow[]>([]);
@@ -27,6 +28,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
   const [guest, setGuest] = useState(false);
   const [guestMinutes, setGuestMinutes] = useState(60);
   const [link, setLink] = useState('');
+  const [key, setKey] = useState('');
   const [problem, setProblem] = useState('');
   const setup = useRunner();
   const making = useRunner();
@@ -45,8 +47,9 @@ export function InternetShare({ service, revision }: { service: HostService; rev
   const serverId = server?.id;
   const reload = useCallback(async () => {
     if (!directory || !serverId) return;
-    const [rows, nextInvites] = await Promise.all([directory.rows(serverId), directory.invites(serverId)]);
+    const [rows, nextInvites, nextGrants] = await Promise.all([directory.rows(serverId), directory.invites(serverId), directory.inviteGrants(serverId)]);
     setMembers(rows.members); setDevices(rows.devices); setRoles(rows.roles); setInvites(nextInvites);
+    setGrants(nextGrants);
     signaling.current?.setMembers(rows.members.map((member) => member.user_id));
   }, [serverId]);
   useEffect(() => { void reload().catch(() => undefined); }, [reload, revision]);
@@ -63,8 +66,18 @@ export function InternetShare({ service, revision }: { service: HostService; rev
   useEffect(() => {
     setOnline([]);
     signaling.current = undefined;
-    if (!directory || !serverId || !service.enabled) return;
-    let stop: (() => void) | undefined;
+    if (!directory || !serverId || !userId || !service.enabled) return;
+    const backend = directory;
+    const readDirectory = async () => {
+      const [rows, grants] = await Promise.all([backend.rows(serverId), backend.inviteGrants(serverId)]);
+      return buildDirectory({ ...rows, grants });
+    };
+    const mailbox = new InviteSignaling({ hostKey: service.hostKey, mailbox: {
+      takeOffers: () => backend.takeInviteOffers(serverId),
+      sendAnswer: (id, answer) => backend.sendInviteAnswer(serverId, id, answer),
+    }, onError: (failure) => setProblem(failure instanceof Error ? failure.message : String(failure)) });
+    const stopInvite = service.serveSignaling(mailbox, readDirectory);
+    let stopAccount: (() => void) | undefined;
     let current = true;
     setProblem('');
     void realtimeClient().then(async (client) => {
@@ -74,11 +87,11 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         onPresence: (entries) => setOnline(entries), onError: (failure) => setProblem(failure.message),
       });
       signaling.current = adapter;
-      stop = service.serveSignaling(adapter, async () => buildDirectory(await directory!.rows(serverId)));
+      stopAccount = service.serveSignaling(adapter, readDirectory);
       adapter.setMembers((await directory!.members(serverId)).map((member) => member.user_id));
-    }, (failure: unknown) => setProblem(failure instanceof Error ? failure.message : String(failure)));
-    return () => { current = false; stop?.(); signaling.current = undefined; setOnline([]); };
-  }, [serverId, hostName, service, service.enabled]);
+    }).catch((failure: unknown) => { if (current) setProblem(failure instanceof Error ? failure.message : String(failure)); });
+    return () => { current = false; stopAccount?.(); stopInvite(); signaling.current = undefined; setOnline([]); };
+  }, [serverId, hostName, userId, service, service.enabled]);
 
   if (!directory || !session) return <p className="note">Sign in from the status bar to share over the internet.</p>;
 
@@ -89,7 +102,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
   });
   const label = (id: string) => (builtinRoles as Record<string, { name: string }>)[id]?.name ?? custom.find((entry) => entry.id === id)?.role.name ?? id;
   const onlineKeys = new Set(online.filter((entry) => entry.kind === 'member' && entry.key).map((entry) => entry.key));
-  const hostOnline = online.some((entry) => entry.kind === 'host');
+  const connectedKeys = new Set(service.clientDetails().map((client) => client.clientKey));
 
   return <>
     {!server ? <form onSubmit={(event) => {
@@ -101,13 +114,14 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       <div className="btns single"><button className="btn" type="submit" disabled={setup.busy || !name.trim()}>Register this receiver</button></div>
       <Outcome message={setup.message} error={setup.error} />
     </form> : <>
-      <p className="note" aria-label="Internet status">{server.name} · {service.enabled ? (hostOnline ? 'Online for members' : 'Connecting…') : 'Turn sharing on to accept members.'}</p>
-      <Head title="Invite link" />
+      <p className="note" aria-label="Internet status">{server.name} · {service.enabled ? 'Sharing on' : 'Turn sharing on to accept members.'}</p>
+      <Head title="Invite key or link" />
       <form onSubmit={(event) => {
         event.preventDefault();
         void making.run(async () => {
-          const token = await directory!.createInvite(server.id, { role, hours, uses, ...(guest ? { guestMinutes } : {}) });
-          setLink(inviteLink(token));
+          const token = await directory!.createInvite(server.id, { role, hours, uses, inviteOnly: true, ...(guest ? { guestMinutes } : {}) });
+          setKey(`${token}.${service.hostKey}`);
+          setLink(inviteLink(token, service.hostKey));
           await reload();
         }, 'Invite link created. It is shown once.');
       }}>
@@ -122,9 +136,12 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       <Outcome message={making.message} error={making.error} />
       {link && <div className="invite">
         <textarea className="code" aria-label="Invite link" readOnly rows={3} value={link} onFocus={(event) => event.currentTarget.select()} />
-        <div className="btns single"><button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(link)}>Copy link</button></div>
+        <div className="btns">
+          <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(key)}>Copy invite key</button>
+          <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(link)}>Copy link</button>
+        </div>
         <QrCode text={link} label="Invite link QR code" />
-        <p className="note">The token is in the part of the link after #, which browsers do not send to any server. Only its hash is stored.</p>
+        <p className="note">The recipient can open the link, scan the QR code or paste the invite key. No account or approval is needed.</p>
       </div>}
 
       <Head title="Open invites" id="internet-invites-title">{invites.length}</Head>
@@ -133,9 +150,24 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         <tbody>{invites.map((row) => <tr key={row.id}>
           <td>{label(row.role_id)}{row.guest ? ` · guest ${Math.round((row.guest_seconds ?? 0) / 60)} min` : ''}</td><td>{row.use_count}/{row.max_uses}</td><td className="muted">{when(row.expires_at)}</td>
           <td><button type="button" className="btn small" aria-label={`Revoke ${label(row.role_id)} invite`}
-            onClick={() => void managing.run(async () => { await directory!.deleteInvite(row.id); await reload(); }, 'Invite revoked.')}>Revoke</button></td>
+            onClick={() => void managing.run(async () => { await directory!.deleteInvite(row.id); await reload(); await service.recheck(); }, 'Invite revoked.')}>Revoke</button></td>
         </tr>)}</tbody>
       </table> : <p className="empty-row">No open invites.</p>}
+
+      <Head title="Invite devices">{grants.length}</Head>
+      {grants.length ? <table className="grid" aria-label="Invite devices">
+        <thead><tr><th>Device</th><th>Role</th><th>Until</th><th /></tr></thead>
+        <tbody>{grants.map((grant) => <tr key={grant.id}>
+          <td className="muted">{short(grant.device_key)}{connectedKeys.has(grant.device_key) && <span className="ok"> ● online</span>}</td>
+          <td>{label(grant.role_id)}</td><td className="muted">{when(grant.expires_at)}</td>
+          <td><button type="button" className="btn small" aria-label={`Revoke invite device ${short(grant.device_key)}`} disabled={managing.busy}
+            onClick={() => void managing.run(async () => {
+              await directory!.revokeInviteDevice(server.id, grant.id);
+              await service.remove(grant.device_key);
+              await reload();
+            }, 'Invite device revoked.')}>Revoke</button></td>
+        </tr>)}</tbody>
+      </table> : <p className="empty-row">No invite devices yet.</p>}
 
       <Head title="Account members" id="internet-members-title">{members.length}</Head>
       {members.length ? <table className="grid" aria-label="Account members">
@@ -165,13 +197,13 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       </table> : <p className="empty-row">No account members yet.</p>}
       <Outcome message={managing.message} error={managing.error} />
 
-      <RolesEditor roles={custom}
+      <RolesEditor roles={custom} receivers={service.receivers()}
         onSave={async (id: string, value: CustomRole) => {
-          await directory!.saveRole(server.id, { id, name: value.name, permissions: value.permissions, talkgroups: value.talkgroups, mutedTalkgroups: value.mutedTalkgroups, delaySeconds: value.delaySeconds });
+          await directory!.saveRole(server.id, { id, ...value });
           await reload(); service.directoryChanged();
         }}
         onDelete={async (id: string) => {
-          if (members.some((member) => member.role_id === id) || invites.some((invite) => invite.role_id === id)) throw new Error('The role is still used by a member or an invite.');
+          if (members.some((member) => member.role_id === id) || invites.some((invite) => invite.role_id === id) || grants.some((grant) => grant.role_id === id)) throw new Error('The role is still used by a member or an invite.');
           await directory!.deleteRole(server.id, id);
           await reload();
         }} />

@@ -113,6 +113,13 @@ export class ClientAudio {
     return () => { this.#listeners.delete(listener); };
   }
 
+  /** Drops labels still waiting for the playout buffer when switching receivers. */
+  clearPlaying() {
+    for (const timer of this.#timers) clearTimeout(timer);
+    this.#timers.clear();
+    this.#playing = { calls: [], delayMs: this.#delayMs };
+  }
+
   /** RMS of the last 2048 samples as played, before volume and mute: 0 for silence. */
   level(): number {
     this.#analyser.getFloatTimeDomainData(this.#samples);
