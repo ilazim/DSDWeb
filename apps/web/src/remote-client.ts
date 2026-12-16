@@ -12,6 +12,7 @@ import {
   defaultRules, evaluateAlerts, evaluateEventAlerts, normalizeRules,
   type Alert, type AlertRules,
 } from './client-rules';
+import { encryptionCounts, type EncryptionCounts } from './encryption';
 
 export type RemotePhase = 'idle' | 'connecting' | 'connected' | 'closed';
 
@@ -19,6 +20,8 @@ export interface RemoteLive {
   status?: Record<string, any>;
   system?: Record<string, any>;
   calls: Record<string, any>[];
+  /** From the host's `call` frame: encrypted calls on the air in this client's scope. Counts only, no identity. */
+  encryption?: EncryptionCounts;
   events: Record<string, any>[];
   metrics?: Record<string, any>;
   quality?: Record<string, any>;
@@ -432,7 +435,7 @@ function receiveLive(topic: Topic, data: Record<string, any>) {
           }
         });
         const calls = (data.slots as Record<string, any>[]).filter((call) => call.state !== 1);
-        return { live: { ...live, calls }, observedGroups: observeGroups(observedGroups, calls) };
+        return { live: { ...live, calls, encryption: encryptionCounts(data) }, observedGroups: observeGroups(observedGroups, calls) };
       }
       case 'event': {
         if (!data.row) return {};

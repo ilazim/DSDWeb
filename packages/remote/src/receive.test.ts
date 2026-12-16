@@ -44,9 +44,12 @@ test('the first snapshot and audible label use signed preferences; role edits re
 test('call policy refuses private, unknown, and protected identities and projects event updates', () => {
   const selection = only(100).selection;
   const frame = { ...call, slots: [slot(100), slot(100, 3), slot(100, 0), slot(100, 2, true), slot(100, 2, null), slot(200)] };
-  expect(filterFrame(role, 'call', frame, undefined, selection)?.slots).toEqual([slot(100)]);
-  const scope = { ...role, permissions: [...role.permissions, 'audio.decrypted'] } satisfies Role;
-  expect(filterFrame(scope, 'call', frame, undefined, selection)?.slots).toEqual([slot(100), slot(100, 2, true)]);
+  // Operator holds Encryption metadata: it sees the encrypted call as metadata (red: no audio), never the unknown one.
+  expect(filterFrame(role, 'call', frame, undefined, selection)?.slots).toEqual([slot(100), { ...slot(100, 2, true), decrypted: false }]);
+  const plain = { ...role, permissions: role.permissions.filter((permission) => permission !== 'live.encryption') } satisfies Role;
+  expect(filterFrame(plain, 'call', frame, undefined, selection)?.slots).toEqual([slot(100)]);
+  const scope = { ...plain, permissions: [...plain.permissions, 'audio.decrypted'] } satisfies Role;
+  expect(filterFrame(scope, 'call', frame, undefined, selection)?.slots).toEqual([slot(100), { ...slot(100, 2, true), decrypted: false }]);
   const candidate = row(100, { event: 'another group appears in this compound description', tgt_str: 'another label' });
   const event = (value: unknown) => filterFrame(role, 'event', { type: 'event', update: true, row: value }, undefined, selection);
   expect(event(candidate)).toEqual({ type: 'event', update: true, row: { target_id: 100, category: 2, ring: 'r', slot: 0, push: 100 } });
@@ -100,9 +103,10 @@ test('a call that becomes protected while get is pending cannot leave from a sta
   await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
   host.publish('call', { ...call, slots: [slot(100, 2, true)] });
   complete({ what: 'call', data: call });
-  await expect(pending).resolves.toMatchObject({ what: 'call', data: { slots: [] } });
+  // Operator sees the call's metadata but never its audio: it is red.
+  await expect(pending).resolves.toMatchObject({ what: 'call', data: { slots: [{ enc: true, decrypted: false }] } });
   execute.mockResolvedValueOnce({ what: 'call', data: call });
-  await expect(client.request('get', { what: 'call' })).resolves.toMatchObject({ what: 'call', data: { slots: [] } });
+  await expect(client.request('get', { what: 'call' })).resolves.toMatchObject({ what: 'call', data: { slots: [{ enc: true, decrypted: false }] } });
   client.close();
 });
 

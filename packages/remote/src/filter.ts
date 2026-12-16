@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
-import { callKind, callPolicy, validTalkgroup } from './call-policy';
+import { callKind, callPolicy, callScope, callVisibility, validTalkgroup, type CallIdentity } from './call-policy';
 import { hasPermission, talkgroupLimit, type Permission, type Role } from './permissions';
-import type { ReceiveSelection, Topic } from './protocol';
+import type { BandwidthMode, ReceiveSelection, Topic } from './protocol';
 
 type Obj = Record<string, unknown>;
 const isObject = (value: unknown): value is Obj => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -70,15 +70,54 @@ function namedSource(row: Obj, source: Obj, idField: 'src_id' | 'source_id', loo
   return name ? { ...row, src_label: name } : row;
 }
 
-function filterSlots(role: Role, slots: unknown, allowed: ReadonlySet<string>, lookup?: RadioNameLookup, selection?: ReceiveSelection): Obj[] {
+const identity = (slot: Obj): CallIdentity => ({ tg_id: slot.tg_id as number, kind: callKind(slot.kind), enc: typeof slot.enc === 'boolean' ? slot.enc : null });
+const wholeNumber = (value: unknown, max: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max;
+
+/**
+ * Whether the host is delivering this encrypted call's audio to this client, so "decrypted" is true for it. It says a key is
+ * applied to the call, not that the audio is intelligible: the decoder cannot tell a wrong key from the right one.
+ * Everything else is false: no key (the host sets `decryptable` from the decoder's own verdict), a role without
+ * `audio.listen` or `audio.decrypted`, a call outside the role's talkgroups, mutes or receive selection, and text mode.
+ */
+function decryptedFor(role: Role, slot: Obj, selection: ReceiveSelection | undefined, mode: BandwidthMode | undefined): boolean {
+  return slot.decryptable === true && mode !== 'text' && hasPermission(role, 'audio.listen') && hasPermission(role, 'audio.decrypted')
+    && validTalkgroup(slot.tg_id) && callPolicy(role, selection, true)({ ...identity(slot), enc: true });
+}
+
+/** The encrypted calls on the air that are inside what this role and selection permit, and how many of them the client gets audio for. */
+function encryptionCounts(role: Role, slots: unknown, selection: ReceiveSelection | undefined, mode: BandwidthMode | undefined) {
+  const inScope = callScope(role, selection, !hasPermission(role, 'live.view'));
+  let encrypted = 0;
+  let decrypted = 0;
+  if (Array.isArray(slots)) {
+    for (const slot of slots.filter(isObject)) {
+      if (slot.state !== 2 || slot.enc !== true || !validTalkgroup(slot.tg_id) || !inScope(identity(slot))) continue;
+      encrypted++;
+      if (decryptedFor(role, slot, selection, mode)) decrypted++;
+    }
+  }
+  return { encrypted, decrypted };
+}
+
+function filterSlots(role: Role, slots: unknown, allowed: ReadonlySet<string>, lookup?: RadioNameLookup, selection?: ReceiveSelection,
+  mode?: BandwidthMode): Obj[] {
   if (!Array.isArray(slots)) return [];
-  const permits = callPolicy(role, selection, !hasPermission(role, 'live.view'));
+  const live = hasPermission(role, 'live.view');
+  const visible = callVisibility(role, selection, !live);
+  const metadata = live && hasPermission(role, 'live.encryption');
   return slots.filter(isObject)
-    .filter((slot) => slot.state !== 1 && validTalkgroup(slot.tg_id) && permits({ tg_id: slot.tg_id,
-      kind: callKind(slot.kind), enc: typeof slot.enc === 'boolean' ? slot.enc : null }))
+    .filter((slot) => slot.state !== 1 && validTalkgroup(slot.tg_id) && visible(identity(slot)))
     .map((slot) => {
       const out = namedSource(scrub(pick(slot, allowed)) as Obj, slot, 'src_id', lookup);
       if (out.callId === undefined && typeof slot.call_epoch === 'string') out.callId = `legacy:${slot.slot}:${slot.call_epoch}`;
+      if (slot.enc === true) {
+        out.enc = true;
+        out.decrypted = decryptedFor(role, slot, selection, mode);
+        // The decoder's own names for these two would be dropped by `scrub` (it matches the key id), and they are validated
+        // whole numbers, not key material. They go only to holders of Encryption metadata, with call details.
+        if (metadata && wholeNumber(slot.algid, 255)) out.enc_alg = slot.algid;
+        if (metadata && wholeNumber(slot.kid, 65535)) out.enc_kid = slot.kid;
+      }
       return out;
     });
 }
@@ -105,7 +144,8 @@ function allowedTarget(limit: ReadonlySet<number> | undefined, target: unknown) 
  * Decides what part of a telemetry frame may leave the host for a role. Returns undefined when nothing may.
  * Pure: the input is not modified.
  */
-export function filterFrame(role: Role, topic: string, data: unknown, radioName?: RadioNameLookup, selection?: ReceiveSelection): Obj | undefined {
+export function filterFrame(role: Role, topic: string, data: unknown, radioName?: RadioNameLookup, selection?: ReceiveSelection,
+  mode?: BandwidthMode): Obj | undefined {
   if (!isObject(data) || !Object.hasOwn(fields, topic)) return undefined;
   const live = hasPermission(role, 'live.view');
   const allowed = fields[topic as Topic];
@@ -113,7 +153,11 @@ export function filterFrame(role: Role, topic: string, data: unknown, radioName?
   switch (topic as Topic) {
     case 'call': {
       if (!live && !hasPermission(role, 'audio.listen')) return undefined;
-      return { ...pick(data, callFields), slots: filterSlots(role, data.slots, live ? slotFields : audioSlotFields, live ? radioName : undefined, selection) };
+      // `encrypted` and `decrypted` are counts of encrypted calls on the air inside this client's scope, with no identity in them.
+      // They are computed here, never copied from the engine frame, and omitted when nothing encrypted is on the air.
+      const counts = encryptionCounts(role, data.slots, selection, mode);
+      return { ...pick(data, callFields), slots: filterSlots(role, data.slots, live ? slotFields : audioSlotFields, live ? radioName : undefined, selection, mode),
+        ...(counts.encrypted > 0 && counts) };
     }
     case 'event': {
       if (!live || !isObject(data.row)) return undefined;
@@ -197,9 +241,10 @@ export function decideCommand(role: Role, command: string, params: unknown): Com
 }
 
 /** The reply of a `get` is filtered like the matching live topic. */
-export function filterGetResult(role: Role, result: unknown, radioName?: RadioNameLookup, selection?: ReceiveSelection, expectedTopic?: unknown): unknown {
+export function filterGetResult(role: Role, result: unknown, radioName?: RadioNameLookup, selection?: ReceiveSelection, expectedTopic?: unknown,
+  mode?: BandwidthMode): unknown {
   if (!isObject(result) || typeof result.what !== 'string') return undefined;
   if (expectedTopic !== undefined && expectedTopic !== result.what) return undefined;
-  const data = filterFrame(role, result.what, result.data, radioName, selection);
+  const data = filterFrame(role, result.what, result.data, radioName, selection, mode);
   return data ? { what: result.what, data } : undefined;
 }

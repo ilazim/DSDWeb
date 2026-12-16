@@ -12,6 +12,8 @@ import {
   setMode, setMuted, setRules, setVolume, startRecording, stopRecording, useRemote,
 } from './remote-client';
 import { RemoteCallControls, RemoteControls } from './remote-controls';
+import { EncryptionDetail, EncryptionFlag, EncryptionStatus } from './encryption-flag';
+import { unshownEncrypted } from './encryption';
 import { eventSource, Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
 
 function Connect({ opened }: { opened?: InternetInvite }) {
@@ -216,14 +218,19 @@ function MobileDisclosure({ title, caption, children }: { title: string; caption
 type MobileCall = Partial<Pick<CallSlot, 'slot' | 'tg_id' | 'tg_text' | 'protocol_label' | 'src_id' | 'src_text' | 'src_label'>> & {
   callId?: string;
   kind?: CallSlot['kind'] | AudibleCall['kind'];
+  enc?: boolean;
+  decrypted?: boolean;
+  enc_alg?: number;
+  enc_kid?: number;
 };
 
-function CurrentCalls({ calls, names, showSource }: {
-  calls: readonly MobileCall[]; names: Record<number, string>; showSource: boolean;
+function CurrentCalls({ calls, names, showSource, quiet, hiddenEncrypted = 0 }: {
+  calls: readonly MobileCall[]; names: Record<number, string>; showSource: boolean; quiet?: ReactNode; hiddenEncrypted?: number;
 }) {
   return <section aria-labelledby="current-calls-title">
     <Head title="Current calls" id="current-calls-title" />
-    {calls.length === 0 && <p className="empty-row">No current calls.</p>}
+    {quiet}
+    {calls.length === 0 && hiddenEncrypted === 0 && <p className="empty-row">No current calls.</p>}
     {calls.map((call, index) => {
       const privateCall = call.kind === 3 || call.kind === 'private';
       const groupName = (!privateCall && call.tg_id !== undefined ? names[call.tg_id] : undefined) || call.tg_text;
@@ -233,6 +240,7 @@ function CurrentCalls({ calls, names, showSource }: {
       const slot = call.slot === undefined ? 'Call' : `Slot ${call.slot + 1}`;
       return <article className="current-call" key={call.callId ?? call.slot ?? index} aria-label={slot}>
         <p className="current-call-meta">{slot}{call.protocol_label && ` · ${call.protocol_label}`}</p>
+        {call.enc === true && <div className="enc-cell"><EncryptionFlag decrypted={call.decrypted === true} /><EncryptionDetail call={call} /></div>}
         <dl>
           <div>
             <dt>{privateCall ? 'Destination radio' : 'Talkgroup'}</dt>
@@ -302,8 +310,12 @@ function View({ mobile }: { mobile: boolean }) {
   const callControls = (call: (typeof live.calls)[number]) => trunking && targetReceiver && call.state === 2 && call.kind === 2
     && call.tg_id > 0 && (call.slot === 0 || call.slot === 1)
     ? <RemoteCallControls key={`${receiverKey}:${call.tg_id}`} slot={call.slot} talkgroup={call.tg_id} target={targetReceiver} /> : null;
+  const hiddenEncrypted = unshownEncrypted(live.encryption, live.calls);
+  const quietLine = seeLive && <EncryptionStatus hidden={hiddenEncrypted}
+    reserve={!permissions.includes('live.encryption') && !permissions.includes('audio.decrypted')} />;
   const calls = <>
     <Head title="Calls" id="remote-calls-title" />
+    {mode !== 'audio' && quietLine}
     {mode !== 'audio' && live.calls.length ? <table className="grid remote-calls" aria-label="Calls">
       <thead><tr><th>Slot</th><th>Proto</th><th>Target</th><th>Source</th><th>Alias</th><th>State</th></tr></thead>
       <tbody>{live.calls.map((call) => {
@@ -312,11 +324,12 @@ function View({ mobile }: { mobile: boolean }) {
           <td>{String(slot).padStart(2, '0')}</td><td>{call.protocol_label || '—'}</td>
           <td>{target(call)}</td><td>{call.src_id || call.src_text || '—'}</td><td className="wrap">{call.src_label || '—'}</td>
           <td className={call.state === 2 ? 'ok' : 'muted'}>{call.state === 2 ? 'Receiving' : 'Last heard'}
+            {call.enc === true && <div className="enc-cell"><EncryptionFlag decrypted={call.decrypted === true} /><EncryptionDetail call={call} /></div>}
             {callControls(call)}
           </td>
         </tr>;
       })}</tbody>
-    </table> : <p className="empty-row">No calls yet.</p>}
+    </table> : hiddenEncrypted === 0 && <p className="empty-row">No calls yet.</p>}
   </>;
   const events = <>
     <Head title="Events" id="remote-events-title">{live.events.length}</Head>
@@ -343,7 +356,7 @@ function View({ mobile }: { mobile: boolean }) {
         {readout}
         {show.audio && <EnableAudio />}
       </section>
-      {(seeLive || show.audio) && <CurrentCalls calls={seeLive ? active : playing} names={names} showSource={seeLive} />}
+      {(seeLive || show.audio) && <CurrentCalls calls={seeLive ? active : playing} names={names} showSource={seeLive} quiet={quietLine} hiddenEncrypted={seeLive ? hiddenEncrypted : 0} />}
       <MobileDisclosure title="Controls" caption={modes.find(([id]) => id === mode)?.[1]}>
         {show.audio && <AudioSection mobile />}
         {talkgroups}

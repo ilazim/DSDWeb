@@ -27,6 +27,10 @@ export interface CallSlot {
   radio_scope?: string;
   call_epoch?: string;
   enc?: boolean;
+  /** Host-set, never from the decoder's call topic: the host is delivering this call's decrypted audio (a key is applied). */
+  decryptable?: boolean;
+  algid?: number;
+  kid?: number;
   emergency?: boolean;
   receive_kind?: number;
   receive_known?: boolean;

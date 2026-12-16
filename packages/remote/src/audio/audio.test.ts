@@ -343,6 +343,80 @@ test('mix averages contributors and priority picks the highest ranked permitted 
   audio.close();
 });
 
+describe('encrypted calls: red means no audio for anyone', () => {
+  const all = { selection: { kind: 'allAllowed' }, audioMode: 'mix' } as const;
+  const hears = role({ permissions: ['audio.listen', 'audio.decrypted'] });
+  const owner = builtinRoles.owner;
+  const loud = (writes: { frame: Float32Array }[]) => writes.some(({ frame }) => peak(frame) > 0);
+
+  test('a key applied (green) plays to a role with audio.decrypted and marks the call audible as encrypted and decrypted', () => {
+    const { audio, feed, listener, tick } = taggedHost();
+    const a = listener(all, 0, hears);
+    feed(100, 8192, { enc: true, decryptable: true });
+    tick(60);
+    expect(loud(a.writes)).toBe(true);
+    expect(a.entries.at(-1)).toEqual([expect.objectContaining({ tg_id: 100, enc: true, decrypted: true })]);
+    audio.close();
+  });
+
+  test('no key (red) reaches no client: not a role with audio.decrypted, not Owner, not a listener, and nothing is audible', () => {
+    const { audio, feed, listener, tick } = taggedHost();
+    const clients = [listener(all, 0, hears), listener(all, 0, owner), listener(all, 0), listener(all, 0, role({ permissions: ['audio.listen', 'audio.decrypted'], delaySeconds: 1 }))];
+    feed(100, 8192, { enc: true, decryptable: false });
+    feed(200, 8192, { enc: true });
+    tick(60);
+    tick(2000);
+    for (const client of clients) {
+      expect(loud(client.writes)).toBe(false);
+      expect(client.audible.every((tgs) => tgs.length === 0)).toBe(true);
+    }
+    audio.close();
+  });
+
+  test('two simultaneous calls in different states: only the keyed one is heard and audible', () => {
+    const { audio, feed, listener, tick } = taggedHost();
+    const a = listener(all, 0, hears);
+    feed(100, 8192, { enc: true, decryptable: true });
+    feed(200, 8192, { enc: true, decryptable: false });
+    feed(300, 8192);
+    tick(60);
+    expect(a.audible.at(-1)).toEqual([100, 300]);
+    expect(a.entries.at(-1)?.map((entry) => [entry.tg_id, entry.enc, entry.decrypted])).toEqual([[100, true, true], [300, false, undefined]]);
+    audio.close();
+  });
+
+  test('a clear call is not marked, and a role without audio.decrypted never hears even a keyed call', () => {
+    const { audio, feed, listener, tick } = taggedHost();
+    const plain = listener(all, 0);
+    feed(100, 8192, { enc: true, decryptable: true });
+    feed(300, 8192);
+    tick(60);
+    expect(plain.audible.at(-1)).toEqual([300]);
+    expect(plain.entries.at(-1)?.[0]).not.toHaveProperty('decrypted');
+    audio.close();
+  });
+
+  test('a wrong key still counts as a key: the host cannot tell, so the keyed call plays (the decoder yields noise)', () => {
+    const { audio, feed, listener, tick } = taggedHost();
+    const a = listener(all, 0, hears);
+    // The decoder reports decryptable for any key of the right width; what it produced for a wrong key is noise, and it is forwarded as audio.
+    feed(100, 12345, { enc: true, decryptable: true });
+    tick(60);
+    expect(loud(a.writes)).toBe(true);
+    audio.close();
+  });
+
+  test('legacy PCM never carries an encrypted call, keyed or not', () => {
+    const { audio, listener, tick } = taggedHost();
+    const a = listener({ selection: { kind: 'allAllowed' }, audioMode: 'priority' }, 0, hears);
+    audio.pushCall({ slots: [{ slot: 0, state: 2, kind: 2, tg_id: 100, call_epoch: '1', enc: true, decrypted: true, decryptable: true }] });
+    audio.pushPcm(new Uint8Array(new Int16Array(160).fill(8192).buffer), { sampleRate: 8000, channels: 1 });
+    tick(1000);
+    expect(loud(a.writes)).toBe(false);
+    audio.close();
+  });
+});
+
 test('legacy PCM does not release a queued call after its encryption classification changes', () => {
   const { audio, listener, tick } = taggedHost();
   const a = listener({ selection: { kind: 'only', ids: [100] }, audioMode: 'priority' }, 1);
@@ -370,19 +444,20 @@ function taggedHost() {
       audio.setTaggedSource({ lane, generation, callId, slot, tg, src: 123, enc: false, kind: 'group', streamAllowed: true, ...extra });
       audio.pushTaggedPcm(block);
     },
-    listener(preferences: ReceivePreferences, delaySeconds = 0) {
+    listener(preferences: ReceivePreferences, delaySeconds = 0, base: Role = builtinRoles.listener) {
       const { sink, writes } = fakeSink();
       sinks.push(sink);
       const audible: number[][] = [];
+      const entries: (readonly CallInfo[])[] = [];
       let update!: (preferences: ReceivePreferences) => void;
       const client: AudioClient = {
-        ready: true, peer: undefined, role: { ...builtinRoles.listener, delaySeconds }, receivePreferences: preferences,
+        ready: true, peer: undefined, role: { ...base, delaySeconds }, receivePreferences: preferences,
         onReady() {}, onClose() {}, onRoleChange() {}, onRtc() {}, sendRtc: () => false,
         onReceivePreferences(listener) { update = listener; },
-        publishAudible(_delay, calls) { audible.push(calls.map((entry) => entry.tg_id)); return true; },
+        publishAudible(_delay, calls) { audible.push(calls.map((entry) => entry.tg_id)); entries.push(calls); return true; },
       };
       audio.attach(client);
-      return { writes, audible, update };
+      return { writes, audible, entries, update };
     },
   };
 }

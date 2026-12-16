@@ -84,6 +84,27 @@ test('a stored role that no longer validates grants nothing, and a member with a
   expect(await resolveMemberRole({ ...record, role: 'desk', source: 'internet' }, roles)).toBeUndefined();
 });
 
+test('the local store needs no upgrade for Encryption metadata: built-ins come from code, custom roles are left as the owner saved them', async () => {
+  const name = `roles-upgrade-${counter++}`;
+  // A store as the previous release left it: a member on each built-in, a custom role that copies Operator, one that ticks nothing new.
+  const before = await openHostDb(name);
+  const copy = ['live.view', 'live.spectrum', 'audio.listen', 'history.events', 'history.recordings', 'control.tune', 'control.trunking'];
+  await new RolesStore(before).put('ops-copy', { name: 'Ops copy', permissions: copy });
+  await before.put('members', { clientKey: key('C'), name: 'o', role: 'owner', addedAt: 1 });
+  await before.put('members', { clientKey: key('D'), name: 'p', role: 'operator', addedAt: 1 });
+  before.close();
+
+  const roles = new RolesStore(await openHostDb(name));
+  for (const role of ['owner', 'operator'] as const) expect(await roles.resolve(role)).toMatchObject({ permissions: expect.arrayContaining(['live.encryption']) });
+  for (const id of ['listener', 'monitor', 'feed'] as const) expect((await roles.resolve(id))?.permissions).not.toContain('live.encryption');
+  // The owner's own copy of Operator is theirs: it does not gain the flag until they tick it.
+  expect((await roles.get('ops-copy'))?.permissions).toEqual(copy);
+  expect(await roles.put('ops-copy', { name: 'Ops copy', permissions: [...copy, 'live.encryption'] })).toMatchObject({ permissions: expect.arrayContaining(['live.encryption']) });
+  // No stored role can use a built-in id, so no stored Owner or Operator row can exist to be left behind.
+  await expect(roles.put('operator', { name: 'Operator', permissions: copy })).rejects.toThrow();
+  expect(builtinRoles.owner.permissions).toContain('live.encryption');
+});
+
 test('at most 20 custom roles', async () => {
   const roles = new RolesStore(await open());
   for (let index = 0; index < 20; index++) await roles.put(`r${index}`, { name: `R${index}`, permissions: [] });

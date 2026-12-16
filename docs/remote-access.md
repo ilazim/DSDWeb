@@ -53,6 +53,7 @@ Permissions are enforced by the host. Roles are sets of these:
 | --- | --- |
 | `live.view` | Current frequency, system identity, active calls and live events |
 | `live.spectrum` | Spectrum, waterfall, constellation, eye |
+| `live.encryption` | Encryption metadata: who is talking on encrypted calls (talkgroup, radio ID and names, slot) plus algorithm and key ID. Without it a role only sees that an encrypted call is in progress. It does not allow listening. |
 | `audio.listen` | Receive audio |
 | `audio.talkgroups` | Audio limited to a list of talkgroups (on top of `audio.listen`) |
 | `audio.decrypted` | Decrypted audio of encrypted calls (decrypted on the host with its keys) |

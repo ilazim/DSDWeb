@@ -54,6 +54,14 @@ export interface CallView {
   muted: boolean;
   record?: boolean;
   stream?: boolean;
+  /**
+   * The voice decoder applied a key to this call's frames. It says a key is applied, not that the audio is intelligible:
+   * a wrong key decrypts to noise. False for a clear call and until the decoder has reported on the call.
+   */
+  decryptable: boolean;
+  /** The call's ALG ID (0-255) and key id (0-65535) as the decoder reports them; identifiers only. */
+  algid: number | null;
+  kid: number | null;
   /** The selected list's priority for the talkgroup; 0 when unlisted. */
   priority: number;
   startedAtMs: number | null;

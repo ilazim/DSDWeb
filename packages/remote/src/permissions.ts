@@ -2,7 +2,7 @@
 import { z } from 'zod';
 
 export const permissions = [
-  'live.view', 'live.spectrum',
+  'live.view', 'live.spectrum', 'live.encryption',
   'audio.listen', 'audio.talkgroups', 'audio.decrypted', 'audio.record',
   'history.events', 'history.recordings',
   'control.tune', 'control.trunking', 'control.lists', 'control.session',
@@ -33,6 +33,7 @@ export type Role = z.infer<typeof roleSchema>;
 export const parseRole = (value: unknown): Role => roleSchema.parse(value);
 
 // `audio.talkgroups` is a limit, not a grant: with no list it allows nothing, so Owner must not carry it.
+// Owner is every other permission, so it picks up `live.encryption` (encryption metadata) without a list of its own.
 const allExceptDecrypted = permissions.filter((permission) => permission !== 'audio.decrypted' && permission !== 'audio.talkgroups');
 
 export type BuiltinRoleId = 'owner' | 'operator' | 'listener' | 'monitor' | 'feed';
@@ -45,7 +46,7 @@ export const builtinRoles: Readonly<Record<BuiltinRoleId, Readonly<Role>>> = {
   owner: { name: 'Owner', permissions: allExceptDecrypted },
   operator: {
     name: 'Operator',
-    permissions: ['live.view', 'live.spectrum', 'audio.listen', 'history.events', 'history.recordings', 'control.tune', 'control.trunking'],
+    permissions: ['live.view', 'live.spectrum', 'live.encryption', 'audio.listen', 'history.events', 'history.recordings', 'control.tune', 'control.trunking'],
   },
   listener: { name: 'Listener', permissions: ['live.view', 'audio.listen'] },
   monitor: { name: 'Monitor', permissions: ['live.view', 'live.spectrum'] },

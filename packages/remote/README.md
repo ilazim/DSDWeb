@@ -50,6 +50,7 @@ Error codes: `bad_message`, `unsupported_version`, `too_large`, `unauthorized`, 
 | --- | :-: | :-: | :-: | :-: | :-: |
 | `live.view` | ✓ | ✓ | ✓ | ✓ | |
 | `live.spectrum` | ✓ | ✓ | | ✓ | |
+| `live.encryption` | ✓ | ✓ | | | |
 | `audio.listen` | ✓ | ✓ | ✓ | | ✓ |
 | `audio.talkgroups` | | | | | ✓ |
 | `audio.decrypted` | | | | | |
@@ -77,6 +78,9 @@ or receiver list changes. A client loses access to a removed or newly disallowed
 - Calls, event rows and history items outside the role's talkgroups are removed. Positions carry no talkgroup, so limited roles get none.
 - Key material never leaves, for any role: any field whose name looks like key material is dropped at any depth, and no command can load, set or read keys.
 - Encrypted calls and recordings need `audio.decrypted`.
+- Every role that receives `call` frames learns, as `encrypted` and `decrypted` counts with no identity, that encrypted calls are on the air inside its talkgroup limits and receive selection (muted talkgroups are respected for audio-only roles). Only `enc === true` counts; an unknown call is never announced.
+- `live.encryption` ("Encryption metadata") adds the call itself for encrypted calls: the same slot fields a clear call shows, plus `enc_alg` (0-255) and `enc_kid` (0-65535) for roles with `live.view`. An audio-only holder gets only the audio slot fields, so never a radio ID or name. It does not allow listening.
+- Each encrypted call a role can see carries `decrypted`. It is true only when the decoder applied a key to the call's frames and this client's role, scope and bandwidth mode deliver its audio; otherwise it is false and no audio for that call reaches any client. It says a key is applied, not that the audio is intelligible: a wrong key decrypts to noise and is still green.
 - Spectrum needs `live.spectrum` and is dropped, not queued, when the channel is congested.
 - `decideCommand(role, command, params)` allows a command only if it is in the table, the role has its permission, and its params match exactly. Unknown commands, including `subscribe`, `list_commands` and anything key-related, are refused for every role.
 - A command reply is reduced to `cmd` and `status`; `get` replies are filtered like live frames. Failures say only `command failed`.

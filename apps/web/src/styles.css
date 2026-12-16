@@ -203,6 +203,16 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .check { display: flex; align-items: center; gap: calc(6 * var(--ui-unit)); min-height: calc(23 * var(--ui-unit)); }
 .check input { margin: 0; }
 .tag[data-warn='true'] { color: var(--warning); border-color: var(--warning); }
+/* Encryption flag: text, icon and border style say the state as well as colour, since --accent is red in the red themes. */
+.enc-flag { gap: .4em; height: auto; min-height: calc(17 * var(--ui-unit)); padding-block: .15em; max-width: 100%; white-space: normal; letter-spacing: .08em; line-height: 1.25; }
+.enc-flag[data-decrypted='true'] { color: var(--accent); border-color: var(--accent); border-style: solid; }
+.enc-flag[data-decrypted='false'] { color: var(--error); border-color: var(--error); border-style: dashed; }
+.enc-icon { flex: none; display: inline-block; vertical-align: -.125em; }
+.enc-cell { display: flex; flex-wrap: wrap; align-items: center; gap: .25em .6em; margin-top: .3em; }
+.enc-detail { font-size: calc(11 * var(--ui-unit)); overflow-wrap: anywhere; }
+/* The quiet line keeps its height while idle, so a call starting or ending moves nothing below it. */
+.enc-status { display: flex; align-items: center; gap: .4em; min-height: 1.6em; margin-block: calc(4 * var(--ui-unit)); }
+.enc-status[data-active='true'] { color: var(--text); }
 .btn { display: inline-flex; align-items: center; justify-content: center; height: calc(24 * var(--ui-unit)); padding: 0 calc(12 * var(--ui-unit)); border: 1px solid var(--rule-strong); color: var(--text); font: 600 calc(10 * var(--ui-unit)) var(--sans); letter-spacing: .14em; text-transform: uppercase; background: none; }
 .btn:not(:disabled):hover { border-color: var(--accent); }
 .btn.go { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }

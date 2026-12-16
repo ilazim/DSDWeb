@@ -105,7 +105,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
     apiReady: () => canDecode,
     voiceGeneration: () => voiceRing?.generation ?? 0,
     visualWrite,
-    voiceOutput: taggedPcm ? (slot, epoch, generation, tg, src, enc, reason, samplePos, pcm) => {
+    voiceOutput: taggedPcm ? (slot, epoch, generation, tg, src, enc, reason, samplePos, pcm, keyApplied = 0, algid = 0, keyId = 0) => {
       const callId = `${sessionId}:${generation}:${slot}:${epoch}`;
       const previous = calls.get(slot);
       if (!pcm) {
@@ -116,9 +116,12 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
       const event: VoiceCallEvent = {
         lane, generation, callId, slot: slot === 0 || slot === 1 ? slot : null,
         state: previous?.callId === callId ? 'update' : 'start', tg: tg || null, src: src || null,
-        enc: enc < 0 ? null : Boolean(enc), atMs: Date.now(),
+        enc: enc < 0 ? null : Boolean(enc), decryptable: enc > 0 && keyApplied === 1,
+        algid: enc > 0 && algid >= 0 && algid <= 255 ? algid : null, kid: enc > 0 && keyId >= 0 && keyId <= 65535 ? keyId : null,
+        atMs: Date.now(),
       };
-      if (event.state === 'start' || previous?.tg !== event.tg || previous.src !== event.src || previous.enc !== event.enc) {
+      if (event.state === 'start' || previous?.tg !== event.tg || previous.src !== event.src || previous.enc !== event.enc
+        || previous.decryptable !== event.decryptable || previous.algid !== event.algid || previous.kid !== event.kid) {
         calls.set(slot, event);
         worker.postMessage({ type: 'voice-call', event });
       }

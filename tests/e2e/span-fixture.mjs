@@ -6,15 +6,18 @@ import { join, resolve } from 'node:path';
 const span = { centerHz: 600_288_000, controlHz: 600_000_000, voiceHz: 600_150_000, secondHz: 600_400_000, rateHz: 1_152_000 };
 
 /** Synthesize the RTL tap with one DMR control carrier and two overlapping independent voice carriers. */
-export function makeSpanFixture(dir, { long = false } = {}) {
+export function makeSpanFixture(dir, { long = false, aesKey } = {}) {
   const generator = resolve('packages/engine/dist/test/dsd-web-dmr-fixture.cjs');
   const command = (...args) => execFileSync(process.execPath, [generator, ...args], { cwd: dir, timeout: 10_000 });
   for (const file of ['dual.wav', 'single.wav']) rmSync(join(dir, file), { force: true });
   // A longer call gives cold voice workers time to start while the control channel and both calls are still on air.
   const voiceSeconds = long ? '7' : '3';
+  // With `aesKey` (64 hex digits, made by the caller for this run) every voice slot is AES-256 encrypted: the dual carrier's slots
+  // use key ids 7 and 8 and the single carrier key id 20, so a keyring can hold some of them and not the others.
+  const encrypted = (kid) => aesKey ? ['--alg', 'aes256', '--key', aesKey, '--kid', String(kid)] : [];
   command('span');
-  command('-t', voiceSeconds, '-o', 'dual.wav', '--s1', 'voice', '--s2', 'voice', '--pulse', 'rc');
-  command('-t', voiceSeconds, '-o', 'single.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '102', '--src', '1003');
+  command('-t', voiceSeconds, '-o', 'dual.wav', '--s1', 'voice', '--s2', 'voice', '--pulse', 'rc', ...encrypted(7));
+  command('-t', voiceSeconds, '-o', 'single.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '102', '--src', '1003', ...encrypted(20));
 
   const factor = span.rateHz / 48_000;
   const samples = (long ? 8 : 4) * span.rateHz;
@@ -44,5 +47,5 @@ export function makeSpanFixture(dir, { long = false } = {}) {
   }
   add('dual.wav', span.voiceHz, span.rateHz / 2);
   add('single.wav', span.secondHz, span.rateHz / 2);
-  writeFileSync(join(dir, long ? 'dmr-span-long.cu8' : 'dmr-span.cu8'), Uint8Array.from(iq, value => Math.round(127.5 + 127.5 * value)));
+  writeFileSync(join(dir, `${aesKey ? 'enc-' : ''}${long ? 'dmr-span-long.cu8' : 'dmr-span.cu8'}`), Uint8Array.from(iq, value => Math.round(127.5 + 127.5 * value)));
 }

@@ -25,16 +25,19 @@ const spanIncompatibleCommands = new Set(['trunk_set', 'tg_hold_set', 'skip_slot
   'all_mutes_toggle', 'rtl_set_ppm', 'rtl_set_auto_ppm']);
 interface UsbSession { source: RtlSdrInput; mode: VoiceMode; attempts: number; span?: SpanDecodeOptions }
 
-function spanCall(call: CallView): ReceiverCall {
+/** `delivered`: the host actually streams this call's audio (a key is applied and its stream policy allows it). */
+function spanCall(call: CallView, delivered = call.decryptable): ReceiverCall {
   return { callId: call.decoderCallId ?? call.callId, slot: call.slot ?? 0, state: 2, protocol_label: call.protocol,
     tg_id: call.tg, src_id: call.src ?? 0, kind: call.kind === 'group' ? 2 : call.kind === 'private' ? 3 : undefined,
-    enc: call.enc ?? undefined, emergency: call.emergency };
+    enc: call.enc ?? undefined, emergency: call.emergency,
+    ...(call.enc === true && { decryptable: call.decryptable && delivered,
+      ...(call.algid !== null && { algid: call.algid }), ...(call.kid !== null && { kid: call.kid }) }) };
 }
 
 // The remote host adds these callbacks with tagged audio support. Older hosts still accept whole mixed blocks.
 interface TaggedReceiverFeed {
   setTaggedSource(source: Pick<TaggedPcmBlock, 'callId' | 'generation' | 'lane' | 'slot'>
-    & Pick<CallView, 'tg' | 'src' | 'enc' | 'kind' | 'priority'> & { streamAllowed: boolean; protocolLabel: string }): void;
+    & Pick<CallView, 'tg' | 'src' | 'enc' | 'kind' | 'priority' | 'decryptable'> & { streamAllowed: boolean; protocolLabel: string }): void;
   onTaggedPcm(block: TaggedPcmBlock): void;
   endTaggedSource(callId: string): void;
   revokeTaggedSource(callId: string): void;
@@ -331,7 +334,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
           if (event.type === 'lanes') {
             const active = event.lanes.flatMap(lane => lane.calls.filter(call => call.state === 'active'));
             // The tagged host preserves call IDs across carriers and applies its own telemetry policy.
-            const slots = tagged ? active.map(spanCall) : [];
+            const slots = tagged ? active.map(call => spanCall(call, streamAllowed(call))) : [];
             const signature = JSON.stringify(slots);
             if (signature !== lastCalls) {
               lastCalls = signature;
@@ -360,7 +363,8 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
             taggedCallIds.set(call.callId, block.callId);
             tagged.setTaggedSource({ callId: block.callId, generation: block.generation, lane: block.lane, slot: block.slot,
               tg: call.tg, src: call.src, enc: call.enc, kind: call.kind, priority: call.priority,
-              // Native tagged playout has already rejected protected frames without a usable key.
+              // The decoder's verdict that a key is applied to the call's frames. Without it the host forwards nothing.
+              decryptable: call.decryptable,
               protocolLabel: call.protocol, streamAllowed: true });
             tagged.onTaggedPcm(block);
           }

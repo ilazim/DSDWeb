@@ -41,6 +41,46 @@ test('radio labels follow the selected receiver in snapshots, get and event hist
   } finally { service.setEnabled(false); db.close(); }
 });
 
+test('the encrypted-call indicator is per receiver: a client on receiver B never learns of encrypted activity on receiver A', async () => {
+  const [identity, one, two] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
+  const db = await openHostDb('encrypted-indicator-receivers');
+  const encrypted = (seq: number) => ({ type: 'call', seq, slots: [{ slot: 0, state: 2, tg_id: 100, kind: 2, enc: true, decryptable: true, algid: 37, kid: 9 }] });
+  const service = new HostService({ db, identity, command: async () => ({}) });
+  service.setReceiver({ id: 'spare', name: 'Spare', input: 'iq', up: true });
+  service.setEnabled(true);
+  const seen = { main: [] as Record<string, unknown>[], spare: [] as Record<string, unknown>[] };
+  const connections: ClientConnection[] = [];
+  try {
+    // A Listener that may also switch receivers; it holds no Encryption metadata.
+    await service.roles.put('switcher', { name: 'Switcher', permissions: ['live.view', 'audio.listen', 'control.session'] });
+    for (const [device, where] of [[one, 'main'], [two, 'spare']] as const) {
+      const { host, client } = linkPair();
+      await service.members.put({ clientKey: device.publicKey, name: where, role: 'switcher' });
+      service.attach(host, device.publicKey);
+      const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+      connection.onLive(({ topic, data }) => { if (topic === 'call') seen[where].push(data); });
+      await connection.connect();
+      if (where === 'spare') await connection.chooseReceiver('spare');
+      connections.push(connection);
+    }
+    seen.main.length = 0;
+    seen.spare.length = 0;
+    service.publish('call', encrypted(1), 'main');
+    await vi.waitFor(() => expect(seen.main).toHaveLength(1));
+    expect(seen.main[0]).toMatchObject({ encrypted: 1, decrypted: 0 });
+    // The client on B received nothing at all for A's call, so no count either.
+    expect(seen.spare).toEqual([]);
+    service.publish('call', { type: 'call', seq: 2, slots: [] }, 'spare');
+    await vi.waitFor(() => expect(seen.spare).toHaveLength(1));
+    expect(seen.spare[0]).not.toHaveProperty('encrypted');
+    service.publish('call', encrypted(3), 'spare');
+    await vi.waitFor(() => expect(seen.spare).toHaveLength(2));
+    expect(seen.spare[1]).toMatchObject({ encrypted: 1 });
+    expect(seen.main).toHaveLength(1);
+    expect(JSON.stringify(seen)).not.toMatch(/algid|kid|enc_alg|enc_kid|\"tg_id\"/);
+  } finally { service.setEnabled(false); db.close(); }
+});
+
 test('a health frame carries receiver state without exposing USB errors', () => {
   const health = { ...envelope('health'), receiver: { id: 'main', name: 'Main receiver' }, input: 'iq', up: true, lastDecodeAgoMs: 250 } as const;
   expect(decodeHostMessage(encodeMessage(health))).toEqual({ ok: true, message: health });

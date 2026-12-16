@@ -15,7 +15,7 @@ const parseList = (text: string): number[] => {
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').replace(/-+$/, '').slice(0, 24);
 
 const describe: Record<Permission, string> = {
-  'live.view': 'Live view', 'live.spectrum': 'Spectrum', 'audio.listen': 'Listen', 'audio.talkgroups': 'Audio limited to talkgroups',
+  'live.view': 'Live view', 'live.spectrum': 'Spectrum', 'live.encryption': 'Encryption metadata', 'audio.listen': 'Listen', 'audio.talkgroups': 'Audio limited to talkgroups',
   'audio.decrypted': 'Decrypted audio', 'audio.record': 'Record audio', 'history.events': 'Event history', 'history.recordings': 'Recordings',
   'control.tune': 'Tune', 'control.trunking': 'Trunking', 'control.lists': 'Edit lists', 'control.session': 'Decoder session', 'members.manage': 'Manage members',
 };
@@ -101,7 +101,8 @@ export function RolesEditor({ roles, receivers, onSave, onDelete }: {
           <input type="checkbox" aria-label={describe[permission]} checked={draft.permissions.has(permission)} onChange={(event) => toggle(permission, event.target.checked)} /> {describe[permission]}
         </label>)}
       </fieldset>
-      {draft.permissions.has('audio.decrypted') && <p className="alert" role="note">Decrypted audio plays calls that are encrypted on air, decoded with this receiver's keys. Who may hear them is your responsibility, and laws differ by country.</p>}
+      {draft.permissions.has('audio.decrypted') && <p className="alert" role="note">Decrypted audio plays calls that are encrypted on air, decoded with this receiver's keys. Who may hear them is your responsibility, and laws differ by country. A green "Decrypted" flag means a key is applied to the call, not that the audio is intelligible: a wrong key plays as noise.</p>}
+      {draft.permissions.has('live.encryption') && <p className="alert" role="note">Encryption metadata reveals who is talking on encrypted calls (talkgroup, radio ID and names, slot) plus the algorithm and key ID. Without it a role only sees that an encrypted call is in progress. It does not allow listening, which needs Decrypted audio. Who may see this is your responsibility. A green "Decrypted" flag means a key is applied, not that the audio is intelligible.</p>}
       <Row label="Talkgroups"><input type="text" aria-label="Role talkgroups" value={draft.talkgroups} placeholder="e.g. 100, 200 (needed with audio limited to talkgroups)"
         onChange={(event) => setDraft({ ...draft, talkgroups: event.target.value })} /></Row>
       <Row label="Muted"><input type="text" aria-label="Role muted talkgroups" value={draft.muted} placeholder="never heard, still listed"
