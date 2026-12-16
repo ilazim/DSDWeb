@@ -145,7 +145,7 @@ test('host radio names appear on a permitted call and its event history', async 
     const source = (await clientCall.getByRole('cell').nth(3).textContent())?.trim();
     expect(source).toMatch(/^[1-9]\d*$/);
     await expect(host.getByRole('status')).toHaveText('Replay complete', { timeout: 30_000 });
-    await host.getByRole('tab', { name: 'Share' }).click();
+    await openShare(host);
     const names = host.getByRole('region', { name: 'Radio names' });
     await expect(names.getByLabel('Radio name system')).toHaveValue(/P25 /);
     const csv = `id,name\n${source},Engine 21\n`;
@@ -164,7 +164,7 @@ test('host radio names appear on a permitted call and its event history', async 
     await names.getByRole('button', { name: 'Save radio names' }).click();
     await expect(names.getByText('Saved radio names.')).toBeVisible();
     await host.reload();
-    await host.getByRole('tab', { name: 'Share' }).click();
+    await openShare(host);
     await expect(names.getByLabel('Radio names CSV')).toHaveValue(csv);
   } finally { await close(); }
 });

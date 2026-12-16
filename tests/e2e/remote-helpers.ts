@@ -66,6 +66,8 @@ export async function replay(page: Page, fixture: string) {
 /** Opens the Share tab on its offline LAN pairing controls (the Internet mode is the default when the hosted project is configured). */
 export async function openShare(host: Page) {
   await host.getByRole('tab', { name: 'Share' }).click();
+  // The panel opens its stores asynchronously: wait for it before deciding whether the mode switch exists.
+  await expect(host.getByLabel('Share this receiver')).toBeVisible();
   const lan = host.getByRole('group', { name: 'Sharing mode' }).getByRole('button', { name: 'LAN' });
   if (await lan.count()) await lan.click();
 }
