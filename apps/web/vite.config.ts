@@ -12,7 +12,8 @@ const headers = {
 
 export default defineConfig({
   plugins: [react(), tailwind(), viteStaticCopy({
-    targets: ['@dsdweb/engine/browser', '@dsdweb/engine/browser/wasm'].map((artifact) => ({
+    targets: ['@dsdweb/engine/browser', '@dsdweb/engine/browser/wasm',
+      '@dsdweb/engine/browser/voice', '@dsdweb/engine/browser/voice/wasm'].map((artifact) => ({
       src: normalizePath(fileURLToPath(import.meta.resolve(artifact))),
       dest: 'engine',
       rename: { stripBase: true },

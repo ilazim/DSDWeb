@@ -38,3 +38,10 @@ onPcm(bytes, format) { ... } })` taps the unmodified stdout stream even without
 an AudioContext, independently of ring drops, volume and mute. The low-level
 `loadEngine` still accepts a custom `stdout` callback and supports the CLI's WAV
 output to MEMFS. Per-call file delivery is a later slice.
+
+Use `onTaggedPcm` and `onVoiceCall` to consume attributed voice before stereo
+mixing. Each PCM block holds 160 mono samples at 8 kHz and identifies its lane,
+assignment generation, call and slot. Its `samplePos` currently counts playout
+samples within that call. The corresponding call event carries the decoder's
+talkgroup, source and encryption classification; the start precedes the first
+tagged frame and the end follows the last. `onPcm` remains the stdout tap.

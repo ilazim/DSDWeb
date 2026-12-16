@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+export type GrantProtocol = 'p25p1' | 'p25p2' | 'dmr' | 'nxdn' | 'other';
+
+export interface TypedGrant {
+  id: string;
+  site: string;
+  freqHz: number;
+  slot: 0 | 1 | null;
+  protocol: GrantProtocol;
+  kind: 'group' | 'private' | 'data' | 'other';
+  tg: number;
+  src: number | null;
+  enc: boolean | null;
+  emergency: boolean;
+  update: boolean;
+  atMs: number;
+}
+
+export interface VoiceCallEvent {
+  lane: string;
+  generation: number;
+  callId: string;
+  slot: 0 | 1 | null;
+  state: 'start' | 'update' | 'end';
+  tg: number | null;
+  src: number | null;
+  enc: boolean | null;
+  reason?: 'terminator' | 'timeout' | 'reset';
+  atMs: number;
+}
+
+export interface TaggedPcmBlock {
+  lane: string;
+  generation: number;
+  callId: string;
+  slot: 0 | 1 | null;
+  samples: Int16Array;
+  samplePos: number;
+}

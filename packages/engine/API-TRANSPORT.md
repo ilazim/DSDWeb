@@ -29,3 +29,18 @@ stopping during startup cancels the worker. See [Browser voice output](AUDIO.md)
 for playback and raw PCM capture.
 Deploy the generated `.mjs` and `.wasm` as static files: Emscripten uses the
 module's URL both to load the wasm and to launch its own pthread workers.
+
+Subscribe to `grant` for immediate typed grants while trunk following is off.
+The decoder resolves the frequency and slot before publishing; use
+`channelMapCsv` or `p25BandPlanCsv` when the received control channel doesn't
+provide its own mapping. `grant` is live-only, with no snapshot or backlog.
+
+For a voice lane, serve `dsd-neo-voice.mjs` and `dsd-neo-voice.wasm` alongside
+the standard engine. Start with `input: { kind: 'complex-ring', lane }` and a
+P25 or DMR mode. Call `await engine.resetVoice(generation, p25Seed)` before
+sending blocks; the optional Phase 2 seed packs WACN, SYSID and NAC into a
+44-bit number. The mode and optional `modulation` are fixed for that worker.
+Pass `engine.complexRing` to the single producer worker and use
+`openComplexRing(descriptor).write(block)` there. Each block contains 960
+centered CF32 I/Q pairs and its 48 kHz capture sample position. A full ring
+drops the incoming block and marks the next accepted block as discontinuous.
