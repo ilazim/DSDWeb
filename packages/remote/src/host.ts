@@ -168,7 +168,7 @@ export class HostConnection {
     const allowed = calls.filter(callPolicy(role, this.#receivePreferences.selection, true));
     if (this.#mode === 'text') return false;
     return this.#send({ ...envelope('audible'), delayMs: Math.round(delayMs), calls: allowed.slice(0, limits.audibleCalls)
-      .map(({ callId, slot, tg_id, tg_text, protocol_label }) => ({ callId: callId?.slice(0, 128), slot, tg_id, tg_text, protocol_label })) });
+      .map(({ callId, slot, tg_id, tg_text, protocol_label, kind }) => ({ callId: callId?.slice(0, 128), slot, tg_id, tg_text, protocol_label, kind })) });
   }
 
   /** After a role change or a change in the receiver list: a client on a receiver it may no longer use goes back to the default one. */
@@ -182,7 +182,6 @@ export class HostConnection {
       this.#receiverRevision++;
       this.#recordings.reset();
       this.#report = undefined;
-      this.sendReceivers();
       this.#restoreReceiverPreferences(role);
       this.#receiverListeners.forEach((listener) => listener(this.#receiver));
     } else this.sendReceivers();
@@ -233,7 +232,6 @@ export class HostConnection {
       this.#options.audit?.({ type: 'receiver', clientKey: this.#clientKey, receiver: id });
       // The client learns of the switch first, so it clears the old receiver's data before the new snapshot arrives.
       if (preferences) this.#preferencesByReceiver.set(id, preferences);
-      this.sendReceivers();
       this.#restoreReceiverPreferences(role);
       this.#receiverListeners.forEach((listener) => listener(id));
     } else this.sendReceivers();
@@ -245,6 +243,7 @@ export class HostConnection {
     this.#receiveRevision++;
     this.#visibleEvents.clear();
     this.#latestEvents.clear();
+    this.sendReceivers();
     this.#send({ ...envelope('receive_state'), receive: this.#receiveState(role) });
   }
 

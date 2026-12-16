@@ -241,7 +241,9 @@ function startAudio(session: ClientConnection) {
   audio = player;
   useRemote.setState({ audio: { volume: player.volume, muted: player.muted, state: player.state, hasTrack: false } });
   player.onPlaying(({ calls }) => {
-    if (audio === player) useRemote.setState({ playing: calls });
+    if (audio === player) useRemote.setState(({ observedGroups }) => ({
+      playing: calls, observedGroups: observeGroups(observedGroups, calls),
+    }));
   });
   void player.resume().catch(() => undefined);
   let reportedAt = 0;
@@ -422,6 +424,19 @@ export async function connectThrough(signaling: (identity: Identity) => Signalin
 
 const counts = { live: 0, spectrum: 0 };
 
+function observeGroups(previous: Record<number, string>, calls: readonly { kind?: unknown; tg_id?: number; tg_text?: string }[]) {
+  const groups = new Map(Object.entries(previous));
+  for (const call of calls) {
+    if ((call.kind !== 2 && call.kind !== 'group') || call.tg_id === undefined
+      || !Number.isInteger(call.tg_id) || call.tg_id < 0 || call.tg_id > 0xffffff) continue;
+    const id = String(call.tg_id);
+    const label = call.tg_text || groups.get(id) || '';
+    groups.delete(id);
+    groups.set(id, label);
+  }
+  return Object.fromEntries([...groups].slice(-1000));
+}
+
 function receiveLive(topic: Topic, data: Record<string, any>) {
   counts.live++;
   if (!modeAllowsTopic(useRemote.getState().mode, topic)) return;
@@ -449,15 +464,7 @@ function receiveLive(topic: Topic, data: Record<string, any>) {
           }
         });
         const calls = (data.slots as Record<string, any>[]).filter((call) => call.state !== 1);
-        const groups = new Map(Object.entries(observedGroups));
-        for (const call of calls) {
-          if ((call.kind !== 2 && call.kind !== 'group') || !Number.isInteger(call.tg_id) || call.tg_id < 0 || call.tg_id > 0xffffff) continue;
-          const id = String(call.tg_id);
-          const label = call.tg_text || groups.get(id) || '';
-          groups.delete(id);
-          groups.set(id, label);
-        }
-        return { live: { ...live, calls }, observedGroups: Object.fromEntries([...groups].slice(-1000)) };
+        return { live: { ...live, calls }, observedGroups: observeGroups(observedGroups, calls) };
       }
       case 'event': {
         if (!data.row) return {};

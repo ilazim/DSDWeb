@@ -94,7 +94,8 @@ const modes = [['full', 'Full'], ['low', 'Low'], ['audio', 'Audio only'], ['text
 function AudioSection() {
   const { audio, stats, playing, names, recording, role } = useRemote();
   const canRecord = role?.permissions.includes('audio.record');
-  const heard = playing.map((call) => names[call.tg_id] ?? call.tg_text ?? `TG ${call.tg_id}`).join(', ');
+  const heard = playing.map((call) => call.kind === 'private' ? (call.tg_text || `Radio ${call.tg_id}`)
+    : (names[call.tg_id] || call.tg_text || `TG ${call.tg_id}`)).join(', ');
   return <section aria-labelledby="remote-audio-title">
     <Head title="Audio" id="remote-audio-title" />
     {audio?.state === 'suspended' && <div className="btns single"><button type="button" className="btn go" onClick={() => void resumeAudio()}>Enable audio</button></div>}
@@ -216,7 +217,7 @@ function History() {
       <tbody>{items.map((row, index) => <tr key={remoteEventKey(row) ?? index}>
         <td className="muted">{row.event_time ? new Date(row.event_time * 1000).toLocaleTimeString() : '—'}</td>
         <td className="wrap">{row.event || 'Decoder event'}</td>
-        <td className="wrap muted">{[eventSource(row), row.tgt_str, row.text].filter(Boolean).join(' · ') || '—'}</td>
+        <td className="wrap muted">{[eventSource(row), row.tgt_str || (typeof row.target_id === 'number' ? `Target ${row.target_id}` : ''), row.text].filter(Boolean).join(' · ') || '—'}</td>
       </tr>)}</tbody>
     </table> : <p className="empty-row">No earlier events.</p>)}
     {loaded && next !== undefined && <div className="btns single"><button type="button" className="btn" disabled={loading} onClick={() => void loadHistory(true)}>Older events</button></div>}
@@ -255,7 +256,11 @@ function View() {
   const show = modeView(mode, permissions);
   const seeLive = show.live;
   const snr = live.metrics?.snr_db;
-  const target = (call: Record<string, any>) => call.tg_id ? (names[call.tg_id] ? `${names[call.tg_id]} (${call.tg_id})` : `TG ${call.tg_id}`) : call.tg_text || '—';
+  const target = (call: Record<string, any>) => {
+    if (typeof call.tg_id !== 'number') return call.tg_text || '—';
+    if (call.kind === 3 || call.kind === 'private') return call.tg_text || `Radio ${call.tg_id}`;
+    return names[call.tg_id] ? `${names[call.tg_id]} (${call.tg_id})` : `TG ${call.tg_id}`;
+  };
   const system = live.system;
   const identity = system?.identity as Record<string, number | string | null | undefined> | undefined;
   const frequency = (system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz) as number | undefined;

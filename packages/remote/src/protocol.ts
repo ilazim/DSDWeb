@@ -68,6 +68,7 @@ const rtcBody = <K extends 'offer' | 'answer'>(kind: K) => ({ kind: z.literal(ki
 /** What is audible right now, in step with the audio: only calls the role was allowed to hear. */
 const audibleCall = z.strictObject({
   callId: text(128).optional(),
+  kind: z.enum(['group', 'private', 'data', 'other']).optional(),
   slot: z.number().int().min(0).max(7),
   tg_id: z.number().int().min(0).max(0xffffff),
   tg_text: text(64).optional(),

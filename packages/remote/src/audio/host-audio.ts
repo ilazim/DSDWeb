@@ -180,7 +180,7 @@ export class HostAudio {
     const now = this.#now();
     pipe.origin ??= { samplePos: block.samplePos, at: now };
     let at = pipe.origin.at + Math.round((block.samplePos - pipe.origin.samplePos) / taggedSamples) * frameMs;
-    // Re-anchor after an idle capture gap or clock drift that outran the alignment window.
+    // Re-anchor after an idle capture gap that outran the alignment window.
     if (!pipe.frames.size && pipe.lastCaptureAt !== undefined && now - pipe.lastCaptureAt > maxAlignmentLeadMs) {
       pipe.origin = { samplePos: block.samplePos, at: now };
       at = now;
