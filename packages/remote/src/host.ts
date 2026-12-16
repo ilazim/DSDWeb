@@ -248,8 +248,8 @@ export class HostConnection {
     let text: string;
     try { text = encodeMessage(message); } catch { return false; }
     if (channel.bufferedAmount > maxBuffered) { this.close('client too slow'); return false; }
-    channel.send(text);
-    return true;
+    try { channel.send(text); return true; }
+    catch { this.close('could not send'); return false; }
   }
 
   #error(code: ErrorCode, message: string, id?: string) {
