@@ -94,6 +94,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   const [visuals, setVisuals] = useState<VisualReader>();
   const [live, setLive] = useState<MicrophoneInput | RtlSdrInput | BridgeInput>();
   const liveInput = useRef<typeof live>(undefined);
+  const [diagnosticRadio, setDiagnosticRadio] = useState<RtlSdrInput>();
   const closing = useRef(Promise.resolve());
   const usbSession = useRef<UsbSession>(undefined);
   const retryTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -415,6 +416,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       // The previous USB worker has closed. Reopen the same grant with its latest settings.
       source = session.source.reopen();
       session.source = liveInput.current = source;
+      setDiagnosticRadio(source);
       await decode(source, session.mode, current, undefined, session.span);
       if (current === revision.current && liveInput.current === source) setLive(source);
     } catch (error) {
@@ -457,6 +459,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     hostAudio.resetInput(id);
     setAudioError('');
     setVisuals(undefined);
+    setDiagnosticRadio(undefined);
     try {
       if (!globalThis.crossOriginIsolated) throw new Error('The decoder needs cross-origin isolation (COOP and COEP headers).');
       const check = () => {
@@ -479,6 +482,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       if (current !== revision.current) { await source?.close(); return; }
       liveInput.current = source;
       setLive(source);
+      if (source?.kind === 'rtl-sdr') setDiagnosticRadio(source);
       check();
       const input = source ?? await read();
       if (current !== revision.current) return;
@@ -632,7 +636,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     return reply;
   }
 
-  return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource }, audio: engine.audio, audioError, visuals, live, command: receiverCommand,
+  return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource }, audio: engine.audio, audioError, visuals, live, diagnosticRadio, command: receiverCommand,
     spanPlayback: { mode: selectedPlayback, setMode(next: PlaybackMode) { playbackMode.current = next; setSelectedPlayback(next); } },
     spanControls: {
       hold(tg: number | null) { spanSession.current?.lanes?.setPolicy({ hold: tg }); },
