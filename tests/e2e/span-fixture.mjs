@@ -3,10 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const span = { centerHz: 600_288_000, controlHz: 600_000_000, voiceHz: 600_150_000, secondHz: 600_400_000, rateHz: 1_152_000 };
+const span = { centerHz: 600_288_000, controlHz: 600_000_000, voiceHz: 600_150_000, secondHz: 600_400_000,
+  nextHz: 600_325_000, rateHz: 1_152_000 };
 
 /** Synthesize the RTL tap with one DMR control carrier and two overlapping independent voice carriers. */
-export function makeSpanFixture(dir, { long = false, aesKey } = {}) {
+export function makeSpanFixture(dir, { long = false, aesKey, next = false } = {}) {
   const generator = resolve('packages/engine/dist/test/dsd-web-dmr-fixture.cjs');
   const command = (...args) => execFileSync(process.execPath, [generator, ...args], { cwd: dir, timeout: 10_000 });
   for (const file of ['dual.wav', 'single.wav']) rmSync(join(dir, file), { force: true });
@@ -20,7 +21,7 @@ export function makeSpanFixture(dir, { long = false, aesKey } = {}) {
   command('-t', voiceSeconds, '-o', 'single.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '102', '--src', '1003');
 
   const factor = span.rateHz / 48_000;
-  const samples = (long ? 8 : 4) * span.rateHz;
+  const samples = (next ? 9 : long ? 8 : 4) * span.rateHz;
   const iq = new Float32Array(samples * 2);
   function add(name, frequency, at) {
     const wav = readFileSync(join(dir, name));
@@ -47,5 +48,14 @@ export function makeSpanFixture(dir, { long = false, aesKey } = {}) {
   }
   add('dual.wav', span.voiceHz, span.rateHz / 2);
   add('single.wav', span.secondHz, span.rateHz / 2);
-  writeFileSync(join(dir, `${aesKey ? 'enc-' : ''}${long ? 'dmr-span-long.cu8' : 'dmr-span.cu8'}`), Uint8Array.from(iq, value => Math.round(127.5 + 127.5 * value)));
+  if (next) {
+    // The first overlapping calls terminate before the next control grants begin on a third carrier.
+    command('span-next');
+    rmSync(join(dir, 'next.wav'), { force: true });
+    command('-t', '3', '-o', 'next.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '103', '--src', '1004');
+    add('control.wav', span.controlHz, 5 * span.rateHz);
+    add('next.wav', span.nextHz, 5 * span.rateHz);
+  }
+  const name = next ? 'dmr-span-next.cu8' : long ? 'dmr-span-long.cu8' : 'dmr-span.cu8';
+  writeFileSync(join(dir, `${aesKey ? 'enc-' : ''}${name}`), Uint8Array.from(iq, value => Math.round(127.5 + 127.5 * value)));
 }

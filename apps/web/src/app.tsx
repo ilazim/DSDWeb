@@ -52,7 +52,7 @@ export function App() {
   const { theme, setTheme, applyRemote, resolved } = useTheme();
   const [plots, setPlots] = usePlotsSetting();
   const { start, stop, decode, audio, audioError, spanControls, spanPlayback, visuals, live, command,
-    recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
+    diagnosticRadio, recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
   const system = useReceiver((state) => state.system);
@@ -126,7 +126,7 @@ export function App() {
           <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} recovering={recovering}
             live={live} onStart={start} onStop={stop} onInfo={setInfo} decode={decode} />
           <AudioPanel audio={audio} error={audioError} spanPlayback={busy && spanLanes ? spanPlayback : undefined} />
-          {radio && <RadioLink input={radio} />}
+          {diagnosticRadio && <RadioLink input={diagnosticRadio} active={radio === diagnosticRadio} />}
         </aside>
         <main className="center">
           {error && <p className="alert banner" role="alert">{error}</p>}

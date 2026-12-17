@@ -16,6 +16,15 @@ export function Readout({ label, items }: { label?: string; items: [string, Reac
   </dl>;
 }
 
+export function downloadJson(name: string, value: unknown) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export const mhz = (hz?: number | null, digits = 6) => hz ? (hz / 1e6).toFixed(digits) : '—';
 
 export function eventSource(row: Partial<Pick<ApiEventRow, 'source_id' | 'src_str' | 'src_label' | 'alias'>>) {

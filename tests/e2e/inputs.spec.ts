@@ -33,5 +33,12 @@ test('fake WebUSB streams I/Q and reopens on a retune control-write failure', as
     await info.attach('radio', { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
     expect(result.error).toBeUndefined();
     expect(result.exit).toEqual({ code: 0, stopped: true });
+    expect(result.controlDiagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ operation: 'retune', outcome: 'applied', retries: 1, reopens: 1, stages: expect.arrayContaining([
+        expect.objectContaining({ stage: 'tune', attempt: 0, fault: 'pipe-error' }),
+        expect.objectContaining({ stage: 'restore-settings', attempt: 1 }),
+        expect.objectContaining({ stage: 'reset-buffer', attempt: 1 }),
+      ]) }),
+    ]));
   }
 });

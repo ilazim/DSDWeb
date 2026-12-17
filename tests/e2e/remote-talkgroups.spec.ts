@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
-import { expectConnected, openApp, openShare, pair, remoteControls, replay } from './remote-helpers';
+import { expectConnected, forceTransportFailure, openApp, openShare, pair, remoteControls, replay } from './remote-helpers';
 
 const picker = (page: Page) => page.getByRole('region', { name: 'Talkgroups' });
 const calls = (page: Page) => page.getByRole('region', { name: 'Current calls' });
@@ -77,6 +77,15 @@ test('two clients receive different replay talkgroups, edit in place, and restor
     await expect(picker(a.page).getByRole('button', { name: 'Apply receive preferences' })).toBeDisabled();
     await expect(picker(a.page).getByLabel('Selected talkgroups')).toHaveCount(0);
     await expect(calls(a.page).getByText('No current calls.')).toBeVisible();
+
+    // A new transport must carry both saved filters before the next audio arrives.
+    await forceTransportFailure(b.page);
+    await expect(b.page.getByText(/Reconnecting to Roof receiver/)).toBeVisible();
+    await expectConnected(b.page, host.page);
+    const controls = remoteControls(b.page);
+    if (!await picker(b.page).isVisible()) await controls.click();
+    await resume(b.page);
+    await replayFor(host.page, b.page, a.page, 'dmr_voice_synth', 100, 'dmr');
 
     // The saved access resumes by itself after a reload; there is nothing to click.
     await b.page.reload();

@@ -144,6 +144,38 @@ describe('receiver span lifecycle', () => {
     expect(h.connectDecoder.mock.calls.at(-1)).toEqual(['lane-2', 850_100_000, 3, 1, h.voices[1].complexRing]);
   });
 
+  it('does not fail a new carrier when the retired assignment acknowledges with an error', async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.setPolicy({ hangtimeMs: 0 });
+    h.tune();
+    h.feed();
+    await vi.advanceTimersByTimeAsync(1);
+    const decoder = h.voices[0];
+    const retired = send(decoder.options);
+    retired();
+    send(decoder.options, { state: 'end' });
+    await vi.advanceTimersByTimeAsync(1);
+
+    let rejectReset!: (error: Error) => void;
+    decoder.resetVoice.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReset = reject; }));
+    h.feed(grant({ freqHz: 850_200_000, tg: 200 }));
+    await vi.advanceTimersByTimeAsync(1);
+    h.setPolicy({ hold: 300 });
+    h.feed(grant({ freqHz: 850_300_000, tg: 300 }));
+    rejectReset(new Error('Retired voice assignment failed'));
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(h.onError).not.toHaveBeenCalled();
+    expect(h.voices).toHaveLength(1);
+    expect(h.connectDecoder.mock.calls.map(args => args.slice(0, 4))).toEqual([
+      ['lane-1', 850_100_000, 2, 1], ['lane-1', 850_300_000, 2, 3],
+    ]);
+    retired();
+    send(decoder.options, { generation: 3, tg: 300, callId: 'new-carrier' })();
+    expect(h.onPcm.mock.calls.map(([, call]) => call.tg)).toEqual([100, 300]);
+  });
+
   it('passes the selected control decoder’s matching P25 identity to its Phase 2 voice lane', async () => {
     const h = setup();
     h.tune();

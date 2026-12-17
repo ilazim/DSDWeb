@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { mockRadioWorker } from './fake-radio';
 import type {} from './worker-page';
 
-test('selected RTL-SDR control grants drive two WASM voice lanes without retuning and preserve both TDMA slots', async ({ page }, info) => {
+test('RTL-SDR grants drive concurrent WASM voice lanes and reuse a released lane for a distinct carrier', async ({ page }, info) => {
   await page.goto('/tests/e2e/worker.html');
   await page.waitForFunction(() => typeof window.playReceiverSpan === 'function');
   const result = await page.evaluate(() => window.playReceiverSpan());
@@ -15,6 +15,7 @@ test('selected RTL-SDR control grants drive two WASM voice lanes without retunin
     expect.objectContaining({ freqHz: 600_150_000, slot: 0, tg: 100, src: 1001 }),
     expect.objectContaining({ freqHz: 600_150_000, slot: 1, tg: 101, src: 1002 }),
     expect.objectContaining({ freqHz: 600_400_000, slot: 0, tg: 102, src: 1003 }),
+    expect.objectContaining({ freqHz: 600_325_000, slot: 0, tg: 103, src: 1004 }),
   ]));
   const first = [100, 101, 102].map(tg => result.audio.find(call => call.tg === tg)!);
   expect(first[0].lane).toBe(first[1].lane);
@@ -24,6 +25,13 @@ test('selected RTL-SDR control grants drive two WASM voice lanes without retunin
   const overlapEnd = Math.min(...first.map(call => call.lastSamplePos));
   expect(overlapEnd).toBeGreaterThan(overlap);
   expect(result.grants.some(grant => grant.samplePos > overlap && grant.samplePos < overlapEnd)).toBe(true);
+  expect(result.ended).toEqual(expect.arrayContaining([100, 101, 102]));
+  const next = result.audio.find(call => call.tg === 103)!;
+  const previous = first.find(call => call.lane === next.lane)!;
+  expect(previous).toBeDefined();
+  expect(next.generation).toBeGreaterThan(previous.generation);
+  expect(next.decoderCallId).not.toBe(previous.decoderCallId);
+  expect(next.samplePos).toBeGreaterThan(Math.max(...first.map(call => call.lastSamplePos)));
   for (const hz of [600_000_000, 600_150_000, 600_400_000]) {
     expect(result.peakFrequencies.some(peak => Math.abs(peak - hz) < 12_500)).toBe(true);
   }

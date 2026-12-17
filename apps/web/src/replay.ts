@@ -94,6 +94,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   const [visuals, setVisuals] = useState<VisualReader>();
   const [live, setLive] = useState<MicrophoneInput | RtlSdrInput | BridgeInput>();
   const liveInput = useRef<typeof live>(undefined);
+  const [diagnosticRadio, setDiagnosticRadio] = useState<RtlSdrInput>();
   const closing = useRef(Promise.resolve());
   const usbSession = useRef<UsbSession>(undefined);
   const retryTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -269,6 +270,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       const tagged = hasTaggedAudio(feed) ? feed : undefined;
       const taggedCallIds = new Map<string, string>();
       let lastCalls = '[]';
+      let voiceActive = false;
       function streamAllowed(call: CallView) {
         if (call.stream === false) return false;
         if (!tagged) return call.kind === 'group' && call.enc === false;
@@ -282,8 +284,8 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       }
       span.abort.signal.addEventListener('abort', clearTagged, { once: true });
       let legacyContributors: string | undefined;
-      const audio = createSpanAudio({ pick: (calls, playback) => span.lanes?.audible(calls, playback) ?? [], output(samples, calls) {
-        engine.playExternalPcm(samples);
+      const audio = createSpanAudio({ pick: (calls, playback) => span.lanes?.audible(calls, playback) ?? [], output(samples, calls, missingPcm) {
+        engine.playExternalPcm(samples, missingPcm);
         // The legacy transport gates an indivisible mixed block. Hand it only known clear group audio
         // with its exact contributors, until listeners can filter tagged sources individually.
         if (tagged) return;
@@ -333,6 +335,8 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
           if (event.type === 'callEnd' && event.reason !== 'terminator' && event.reason !== 'timeout') audio.remove(event.call.callId);
           if (event.type === 'lanes') {
             const active = event.lanes.flatMap(lane => lane.calls.filter(call => call.state === 'active'));
+            voiceActive = active.some(call => !call.muted);
+            engine.setExternalVoiceActive(voiceActive);
             // The tagged host preserves call IDs across carriers and applies its own telemetry policy.
             const slots = tagged ? active.map(call => spanCall(call, streamAllowed(call))) : [];
             const signature = JSON.stringify(slots);
@@ -382,7 +386,10 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       await lanes.setSpectrum(plotsNow.current);
       if (current !== revision.current) return;
       await engine.start({ ...options, externalAudio: true, modulation, channelMapCsv: map ? channelCsv(map) : undefined });
-      if (spanSession.current === span) span.playout = setInterval(() => audio.tick(playbackMode.current), 20);
+      if (spanSession.current === span) {
+        engine.setExternalVoiceActive(voiceActive);
+        span.playout = setInterval(() => audio.tick(playbackMode.current, voiceActive), 20);
+      }
     } else {
       setVisuals(reader);
       await engine.start({ ...options, onPcm: (bytes, format) => { recorder.pcm(bytes, format); feed.onPcm(bytes, format); }, policy: sessionPolicy() });
@@ -415,6 +422,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       // The previous USB worker has closed. Reopen the same grant with its latest settings.
       source = session.source.reopen();
       session.source = liveInput.current = source;
+      setDiagnosticRadio(source);
       await decode(source, session.mode, current, undefined, session.span);
       if (current === revision.current && liveInput.current === source) setLive(source);
     } catch (error) {
@@ -457,6 +465,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     hostAudio.resetInput(id);
     setAudioError('');
     setVisuals(undefined);
+    setDiagnosticRadio(undefined);
     try {
       if (!globalThis.crossOriginIsolated) throw new Error('The decoder needs cross-origin isolation (COOP and COEP headers).');
       const check = () => {
@@ -479,6 +488,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       if (current !== revision.current) { await source?.close(); return; }
       liveInput.current = source;
       setLive(source);
+      if (source?.kind === 'rtl-sdr') setDiagnosticRadio(source);
       check();
       const input = source ?? await read();
       if (current !== revision.current) return;
@@ -632,7 +642,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     return reply;
   }
 
-  return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource }, audio: engine.audio, audioError, visuals, live, command: receiverCommand,
+  return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource }, audio: engine.audio, audioError, visuals, live, diagnosticRadio, command: receiverCommand,
     spanPlayback: { mode: selectedPlayback, setMode(next: PlaybackMode) { playbackMode.current = next; setSelectedPlayback(next); } },
     spanControls: {
       hold(tg: number | null) { spanSession.current?.lanes?.setPolicy({ hold: tg }); },

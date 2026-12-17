@@ -1,18 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
-import { expectConnected, openApp, openShare, pair } from './remote-helpers';
+import { expectConnected, forceTransportFailure, openApp, openShare, pair } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
-
-const forceTransportFailure = (page: Page) => page.evaluate(() => {
-  const peers = (window as Window & { __peers?: RTCPeerConnection[] }).__peers;
-  const current = peers?.filter((peer) => peer.connectionState === 'connected').at(-1);
-  if (!current) throw new Error('No connected peer');
-  // Signal a client-side loss before the host sees the old peer close.
-  Object.defineProperty(current, 'connectionState', { configurable: true, value: 'failed' });
-  current.dispatchEvent(new Event('connectionstatechange'));
-});
 
 const signalNetwork = (page: Page, online: boolean) => page.evaluate((online) => {
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: online });

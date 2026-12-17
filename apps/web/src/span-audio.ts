@@ -6,6 +6,7 @@ const frameSamples = 160;
 const frameMs = 20;
 const jitterMs = 160;
 const maxAheadFrames = 50;
+const tailFrames = 6;
 type Input = Pick<TaggedPcmBlock, 'samplePos' | 'samples'>;
 type Contribution = { call: CallView; samples: Int16Array; time: number };
 
@@ -13,7 +14,7 @@ type Contribution = { call: CallView; samples: Int16Array; time: number };
 export function createSpanAudio({ now = () => performance.now(), pick, output }: {
   now?: () => number;
   pick(calls: readonly CallView[], mode: PlaybackMode): readonly CallView[];
-  output(samples: Int16Array, calls: readonly CallView[]): void;
+  output(samples: Int16Array, calls: readonly CallView[], missingPcm?: boolean): void;
 }) {
   const frames = new Map<number, Map<string, Contribution>>();
   let firstFrame: number | undefined;
@@ -35,9 +36,10 @@ export function createSpanAudio({ now = () => performance.now(), pick, output }:
       if (block.samples.length !== frameSamples || !Number.isSafeInteger(block.samplePos) || block.samplePos < 0) return;
       const time = now();
       const frame = Math.round(block.samplePos / frameSamples);
-      if (firstFrame === undefined || (!frames.size && frame > nextFrame + maxAheadFrames)) {
-        firstFrame = nextFrame = frame;
-        latestFrame = frame;
+      // An idle gap can move the wall-clock playout cursor past a newly warmed lane's
+      // first PCM. Re-anchor once there is no audio left to align on the old timeline.
+      if (firstFrame === undefined || (!frames.size && (frame > nextFrame + maxAheadFrames || nextFrame > latestFrame + tailFrames))) {
+        firstFrame = nextFrame = latestFrame = frame;
         firstAt = time + jitterMs;
       }
       if (frame < nextFrame || frame > nextFrame + maxAheadFrames) return;
@@ -46,7 +48,7 @@ export function createSpanAudio({ now = () => performance.now(), pick, output }:
       group.set(call.callId, { call, samples: block.samples, time });
       frames.set(frame, group);
     },
-    tick(mode: PlaybackMode) {
+    tick(mode: PlaybackMode, voiceActive = false) {
       if (firstFrame === undefined) return;
       const time = now();
       const due = firstFrame + Math.floor((time - firstAt) / frameMs);
@@ -59,7 +61,7 @@ export function createSpanAudio({ now = () => performance.now(), pick, output }:
         const group = frames.get(nextFrame);
         frames.delete(nextFrame);
         if (!group?.size) {
-          if (nextFrame <= latestFrame + 6) output(new Int16Array(frameSamples), []);
+          if (nextFrame <= latestFrame + tailFrames) output(new Int16Array(frameSamples), [], voiceActive);
           continue;
         }
         const eligible = [...group.values()].filter(frame => time - frame.time <= 2 * jitterMs).map(({ call }) => call);

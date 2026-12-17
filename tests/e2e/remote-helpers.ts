@@ -38,6 +38,15 @@ export async function openApp(browser: Browser, url: string, remoteDebug = false
 const peerStates = (page: Page) => page.evaluate(() => ((window as unknown as { __peers?: RTCPeerConnection[] }).__peers ?? [])
   .map((peer) => `connection=${peer.connectionState} ice=${peer.iceConnectionState} gathering=${peer.iceGatheringState} signaling=${peer.signalingState}`));
 
+export const forceTransportFailure = (page: Page) => page.evaluate(() => {
+  const peers = (window as Window & { __peers?: RTCPeerConnection[] }).__peers;
+  const current = peers?.filter(peer => peer.connectionState === 'connected').at(-1);
+  if (!current) throw new Error('No connected peer');
+  // Signal a client-side loss before the host sees the old peer close.
+  Object.defineProperty(current, 'connectionState', { configurable: true, value: 'failed' });
+  current.dispatchEvent(new Event('connectionstatechange'));
+});
+
 /**
  * Waits for the client to be connected: first the WebRTC connection itself, then the signed handshake showing on screen.
  * On failure the peer connection and ICE states of both pages are logged, so a slow runner can be told from a broken connection.

@@ -327,6 +327,29 @@ test('editing selection during alignment or delay permanently removes ineligible
   }
 });
 
+test('a reconnect during overlap hears only newly captured PCM allowed by its saved selection', () => {
+  const { audio, feed, listener, tick } = taggedHost();
+  const saved: ReceivePreferences = { selection: { kind: 'only', ids: [100] }, audioMode: 'mix' };
+  const old = listener(saved);
+  const other = listener({ selection: { kind: 'only', ids: [200] }, audioMode: 'priority' });
+  feed(100, 8192);
+  feed(200, -16384);
+  tick(20);
+  old.detach();
+  const resumed = listener(saved);
+  feed(100, 4096, {}, 160);
+  feed(200, -8192, {}, 160);
+  tick(60);
+  expect(resumed.writes.at(-1)?.frame.at(-1)).toBe(0);
+  expect(other.writes.at(-1)?.frame.at(-1)).toBe(-0.5);
+  tick(80);
+  expect(resumed.writes.at(-1)?.frame.at(-1)).toBe(0.125);
+  expect(other.writes.at(-1)?.frame.at(-1)).toBe(-0.25);
+  expect(resumed.audible).toEqual([[100]]);
+  expect(other.audible).toEqual([[200]]);
+  audio.close();
+});
+
 test('mix averages contributors and priority picks the highest ranked permitted source', () => {
   const { audio, feed, listener, tick } = taggedHost();
   const a = listener({ selection: { kind: 'allAllowed' }, audioMode: 'mix' });
@@ -437,9 +460,9 @@ function taggedHost() {
   return {
     audio,
     tick(at: number) { now = at; audio.tick(); },
-    feed(tg: number, value: number, extra: Partial<TaggedAudioSource> = {}) {
+    feed(tg: number, value: number, extra: Partial<TaggedAudioSource> = {}, samplePos = 0) {
       const block: TaggedPcmBlock = { lane: `lane-${tg}`, generation: 1, callId: String(tg), slot: 0,
-        samplePos: 0, samples: new Int16Array(160).fill(value) };
+        samplePos, samples: new Int16Array(160).fill(value) };
       const { lane, generation, callId, slot } = block;
       audio.setTaggedSource({ lane, generation, callId, slot, tg, src: 123, enc: false, kind: 'group', streamAllowed: true, ...extra });
       audio.pushTaggedPcm(block);
@@ -456,8 +479,8 @@ function taggedHost() {
         onReceivePreferences(listener) { update = listener; },
         publishAudible(_delay, calls) { audible.push(calls.map((entry) => entry.tg_id)); entries.push(calls); return true; },
       };
-      audio.attach(client);
-      return { writes, audible, entries, update };
+      const detach = audio.attach(client);
+      return { writes, audible, entries, update, detach };
     },
   };
 }

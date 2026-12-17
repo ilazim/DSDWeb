@@ -6,7 +6,8 @@
 
 int
 main(int argc, char** argv) {
-    const int span = argc == 2 && strcmp(argv[1], "span") == 0;
+    const int next = argc == 2 && strcmp(argv[1], "span-next") == 0;
+    const int span = next || (argc == 2 && strcmp(argv[1], "span") == 0);
     if (!span && (argc != 2 || strcmp(argv[1], "control") != 0)) {
         return dmr_voice_fixture_main(argc, argv);
     }
@@ -27,9 +28,9 @@ main(int argc, char** argv) {
             /* One Tier III site grants both slots of LPCN 3 and slot 1 of LPCN 5. */
             const int call = i % 3;
             bytes = tier3;
-            tier3[3] = (uint8_t)((call == 2 ? 5 : 3) << 4 | (call == 1 ? 8 : 0));
-            tier3[6] = (uint8_t)(100 + call);
-            tier3[9] = (uint8_t)(0xe9 + call);
+            tier3[3] = next ? 7 << 4 : (uint8_t)((call == 2 ? 5 : 3) << 4 | (call == 1 ? 8 : 0));
+            tier3[6] = next ? 103 : (uint8_t)(100 + call);
+            tier3[9] = next ? 0xec : (uint8_t)(0xe9 + call);
         }
         uint8_t bits[96];
         bytes_to_bits(bytes, 12, bits);

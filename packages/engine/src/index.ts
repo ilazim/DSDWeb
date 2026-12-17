@@ -4,7 +4,7 @@ import { voiceModes, type VoiceMode } from './voice-modes';
 export { voiceModes, type VoiceMode } from './voice-modes';
 export { createEngine } from './client';
 export type { EngineClient, EngineClientOptions, EngineExit, StartOptions, EngineInput } from './client';
-export type { EngineAudio, EngineAudioStats } from './audio';
+export type { EngineAudio, EngineAudioGap, EngineAudioStats } from './audio';
 export type { RadioKey } from '@dsdweb/shared';
 export type { TaggedPcmBlock, TypedGrant, VoiceCallEvent } from '@dsdweb/shared';
 export { openComplexRing, type ComplexBlock, type ComplexRing } from './complex-ring';

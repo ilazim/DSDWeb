@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { loadEngine, wavDecodeArgs } from './index';
 import type { FromWorker, ToWorker } from './worker-messages';
-import { channelsFor, pcmHeader, writePcm } from './pcm-ring';
+import { beginPcmVoiceTracking, channelsFor, pcmHeader, setPcmVoice, writePcm } from './pcm-ring';
 import { createVisualWriter } from './visuals';
 import { inbandArgs } from './inband-args';
 import { policyArgs } from './policy-args';
@@ -72,6 +72,8 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
   const visualWrite = hasIq && visualBuffer ? createVisualWriter(visualBuffer) : undefined;
   const lane = input.kind === 'complex-ring' ? input.lane : 'receiver';
   let voiceRing: ReturnType<typeof openComplexRing> | undefined;
+  const trackedAudio = mode === 'dmr' ? audioRing : undefined;
+  const audibleSlots = new Set<number>();
   const sessionId = taggedPcm ? crypto.randomUUID() : '';
   const calls = new Map<number, VoiceCallEvent>();
   function endCall(slot: number, reason: VoiceCallEvent['reason']) {
@@ -105,7 +107,13 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
     apiReady: () => canDecode,
     voiceGeneration: () => voiceRing?.generation ?? 0,
     visualWrite,
-    voiceOutput: taggedPcm ? (slot, epoch, generation, tg, src, enc, reason, samplePos, pcm, keyApplied = 0, algid = 0, keyId = 0) => {
+    voiceOutput: taggedPcm || trackedAudio ? (slot, epoch, generation, tg, src, enc, reason, samplePos, pcm, keyApplied = 0, algid = 0, keyId = 0) => {
+      if (trackedAudio) {
+        if (pcm) { beginPcmVoiceTracking(trackedAudio); audibleSlots.add(slot); }
+        else audibleSlots.delete(slot);
+        setPcmVoice(trackedAudio, audibleSlots.size > 0);
+      }
+      if (!taggedPcm) return;
       const callId = `${sessionId}:${generation}:${slot}:${epoch}`;
       const previous = calls.get(slot);
       if (!pcm) {
@@ -130,7 +138,7 @@ async function run({ input, mode, moduleUrl, replayRate, audioRing, capturePcm, 
         [samples.buffer]);
     } : undefined,
   });
-  if (taggedPcm) engine._dsd_web_voice_output_enable();
+  if (taggedPcm || trackedAudio) engine._dsd_web_voice_output_enable();
   engine.FS.mkdir('/work');
   engine.FS.chdir('/work');
   const args = wavDecodeArgs(mode, '/work/input.wav');
