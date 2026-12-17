@@ -36,7 +36,13 @@ export interface EngineAudio {
   /** How full the playback ring is, 0 to 1 (0 with no session). Reading it costs two atomic loads. */
   readonly ringFill: number;
   /** Call-aware local playback timings; contains no call or receiver identifiers. */
-  diagnostics(): { stats: EngineAudioStats; gaps: readonly EngineAudioGap[]; missingPcmFrames: number };
+  diagnostics(): {
+    stats: EngineAudioStats;
+    gaps: readonly EngineAudioGap[];
+    missingPcmFrames: number;
+    /** Output-rate frames included in stats.underrunFrames by the estimate without voice tracking. */
+    estimatedUnderrunFrames: number;
+  };
 }
 
 const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
@@ -124,7 +130,8 @@ export function createAudio(isActive: () => boolean) {
       };
     },
     diagnostics() {
-      return { stats: audio.stats, gaps: structuredClone(gaps),
+      const estimatedUnderrunFrames = ring ? Atomics.load(ring.header, pcmHeader.estimatedUnderrun) >>> 0 : 0;
+      return { stats: audio.stats, gaps: structuredClone(gaps), estimatedUnderrunFrames,
         missingPcmFrames: ring ? Atomics.load(ring.header, pcmHeader.missingPcm) >>> 0 : 0 };
     },
   };

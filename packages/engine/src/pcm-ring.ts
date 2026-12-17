@@ -7,7 +7,7 @@ const initialIdle = 2;
 
 // Kept in sync with audio.worklet.js. Cursors and counters wrap modulo 2^32.
 export const pcmHeader = { read: 0, write: 1, ended: 2, overrun: 3, underrun: 4, played: 5, drained: 6,
-  voice: 7, lastWriteMs: 8, missingPcm: 9, voiceStartWrite: 10, voiceChangedMs: 11 } as const;
+  voice: 7, lastWriteMs: 8, missingPcm: 9, voiceStartWrite: 10, voiceChangedMs: 11, estimatedUnderrun: 12 } as const;
 export type PcmChannels = 1 | 2;
 export const channelsFor = (mode: VoiceMode): PcmChannels => voiceModes[mode].channels;
 

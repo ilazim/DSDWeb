@@ -36,8 +36,10 @@ the audio nodes without closing the caller's context.
 
 The Monitor's **Playback timing JSON** (also `engine.audio.diagnostics()`) gives
 recent completed gap intervals with wall-clock times, last PCM write, the last
-voice transition and queued 8 kHz frames at gap onset. `missingPcmFrames` counts
-8 kHz silence inserted by fixed-span alignment during active voice separately
+voice transition and queued 8 kHz frames at gap onset. `estimatedUnderrunFrames`
+counts the part of `stats.underrunFrames` attributed to gaps without a known
+voice boundary, including before the first verified DMR voice.
+`missingPcmFrames` counts 8 kHz silence inserted by fixed-span alignment during active voice separately
 from worklet underruns. The **USB timing JSON** uses the same wall clock and
 records USB control stages, durations and retry outcomes. Neither export includes
 frequencies, call identifiers or PCM.

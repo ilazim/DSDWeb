@@ -10,6 +10,7 @@ const VOICE = 7;
 const LAST_WRITE_MS = 8;
 const VOICE_START_WRITE = 10;
 const VOICE_CHANGED_MS = 11;
+const ESTIMATED_UNDERRUN = 12;
 const INITIAL_IDLE = 2;
 // Keep the old estimate for sources that have no voice-boundary signal.
 const IDLE_SECONDS = 3;
@@ -61,7 +62,10 @@ class DsdPcmPlayer extends AudioWorkletProcessor {
     const gap = this.gap;
     this.gap = null;
     if (gap.kind === 'untracked') {
-      if (gap.frames <= IDLE_SECONDS * sampleRate) Atomics.add(header, UNDERRUN, gap.frames);
+      if (gap.frames <= IDLE_SECONDS * sampleRate) {
+        Atomics.add(header, UNDERRUN, gap.frames);
+        Atomics.add(header, ESTIMATED_UNDERRUN, gap.frames);
+      }
       return;
     }
     this.port.postMessage({ run: this.run, gap: { ...gap, endedAtMs: Date.now() } });
