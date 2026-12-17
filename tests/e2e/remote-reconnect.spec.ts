@@ -326,11 +326,16 @@ test('a No expiry internet invite stays parked offline, never stops locally, and
     await forceTransportFailure(client.page);
     const offline = client.page.getByText(`This device is offline. Waiting to reconnect to ${name}.`);
     await expect(offline).toBeVisible();
-    await client.page.clock.fastForward(400 * 86_400_000);
+    // Advance the client wall clock while parked, then restore it before WebRTC reconnects.
+    // Playwright's fastForward truncates large deltas and also advances timers relative to the host.
+    const now = await client.page.evaluate(() => Date.now());
+    await client.page.clock.setSystemTime(now + 400 * 86_400_000);
+    await client.page.evaluate(() => document.dispatchEvent(new Event('resume')));
     await expect(offline).toBeVisible();
     await expect(client.page.getByRole('alert')).toHaveCount(0);
     expect(offers).toBe(1);
 
+    await client.page.clock.setSystemTime(now);
     await signalNetwork(client.page, true);
     await expectConnected(client.page, host.page);
     expect(offers).toBe(2);
