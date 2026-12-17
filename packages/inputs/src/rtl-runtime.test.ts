@@ -133,6 +133,60 @@ it('taps unchanged USB bytes with applied rate and physical centre, independentl
 });
 
 describe('rtl_tcp frequency correction (0x05)', () => {
+  it('programs the startup PPM once and does not rewrite it before a retune', async () => {
+    const correction = 46;
+    let writes = 0;
+    const h = harness({ ppm: correction, autoPpm: true }, radio => {
+      const apply = radio.setFrequencyCorrection;
+      radio.setFrequencyCorrection = async value => {
+        if (++writes === 2 && value === correction) throw new DOMException('controlTransferOut transfer error', 'NetworkError');
+        await apply(value);
+      };
+    });
+    try {
+      await until(() => h.messages.some(message => message.type === 'control-diagnostic' && message.diagnostic.operation === 'initial-tune'));
+      await h.settle(5, correction);
+      await h.settle(5, correction);
+      await h.settle(1, 390_811_123);
+      expect(h.applied).toEqual([correction]);
+      expect(h.messages).toContainEqual(expect.objectContaining({ type: 'control-diagnostic', diagnostic: expect.objectContaining({
+        operation: 'retune', retries: 0, reopens: 0, outcome: 'applied',
+      }) }));
+      await h.settle(5, correction + 1);
+      expect(h.applied).toEqual([correction, correction + 1]);
+      expect(h.lastPpm()).toBe(correction + 1);
+      await h.send('ppm', correction + 1);
+      await h.settle(5, correction + 2);
+      expect(h.applied).toEqual([correction, correction + 1]);
+    } finally { await h.stop(); }
+  });
+
+  it('reapplies a changed PPM after a retryable control-transfer fault', async () => {
+    let failed = false;
+    const h = harness({ ppm: 46, autoPpm: true }, radio => {
+      const apply = radio.setFrequencyCorrection;
+      radio.setFrequencyCorrection = async value => {
+        if (value === 47 && !failed) {
+          failed = true;
+          throw new DOMException('controlTransferOut transfer error', 'NetworkError');
+        }
+        await apply(value);
+      };
+    });
+    try {
+      await until(() => h.messages.some(message => message.type === 'control-diagnostic' && message.diagnostic.operation === 'initial-tune'));
+      await h.settle(5, 46);
+      h.push(5, 47);
+      await until(() => h.lastPpm() === 47);
+      await h.settle(5, 47);
+      expect(h.applied).toEqual([46, 46, 47]);
+      expect(h.lastPpm()).toBe(47);
+      expect(h.messages).toContainEqual(expect.objectContaining({ type: 'control-diagnostic', diagnostic: expect.objectContaining({
+        operation: 'ppm', retries: 1, reopens: 1, outcome: 'applied',
+      }) }));
+    } finally { await h.stop(); }
+  });
+
   it('applies decoder corrections and reports them in status', async () => {
     const h = harness({ ppm: 40 });
     await h.settle(5, 41);

@@ -68,6 +68,8 @@ export async function runRadio(
   let gain = 0;
   let manual = false;
   let ppm = start.ppm ?? 0;
+  // The requested startup value is not yet known to be programmed on this USB handle.
+  let appliedPpm: number | undefined;
   let bias = false;
   let agc = false;
   let direct = 0;
@@ -111,6 +113,10 @@ export async function runRadio(
   }
 
   async function applyPpm(radio: NonNullable<typeof handle>['radio'], value: number) {
+    // The decoder resends PPM before programming a capture retune. WebRTLSDR's
+    // setter reprograms the demodulator, rate and old tuner center even for the
+    // same value, before the following command moves to the actual new center.
+    appliedPpm = undefined;
     await radio.setFrequencyCorrection(value);
     if (tap) {
       // WebRTLSDR reprograms both values internally on PPM changes but discards their returns.
@@ -119,10 +125,11 @@ export async function runRadio(
       if (status.requestedFrequencyHz) status.frequencyHz = await radio.setCenterFrequency(status.requestedFrequencyHz);
     }
     await resetBuffer(radio);
-    ppm = status.ppm = value;
+    appliedPpm = ppm = status.ppm = value;
   }
 
   async function reopen() {
+    appliedPpm = undefined;
     if (tap) resetCapture();
     if (device.opened) await device.close(); // The failed control pipe is not safe for tuner power-down writes.
     handle = await open(device, controlFailed);
@@ -142,6 +149,7 @@ export async function runRadio(
       status.frequencyHz = await handle.radio.setCenterFrequency(status.requestedFrequencyHz);
       await handle.radio.resetBuffer();
     }
+    appliedPpm = ppm;
   }
 
   async function runControl(operation: ControlOperation, apply: (stage: RunStage) => Promise<void>) {
@@ -246,6 +254,12 @@ export async function runRadio(
       let command;
       while (transport.running && (command = transport.command())) {
         const { code, value } = command;
+        // Skip redundant writes before draining in-flight samples. Never use the
+        // requested startup default as proof that a correction reached the handle.
+        if (code === 5 && value === appliedPpm) {
+          post({ type: 'status', status: { ...status } });
+          continue;
+        }
         const operation = code === 1 && !status.requestedFrequencyHz ? 'initial-tune' : rtlCommands[code];
         if (!operation) { await drain(); continue; }
         await runControl(operation, async stage => {
@@ -264,6 +278,12 @@ export async function runRadio(
           if (!transport.running) break;
           auto = Boolean(setting.value);
           if (auto) overrides.delete('ppm');
+          post({ type: 'applied', id: setting.id });
+          continue;
+        }
+        if (setting.key === 'ppm' && Number(setting.value) === appliedPpm) {
+          auto = false;
+          overrides.add('ppm');
           post({ type: 'applied', id: setting.id });
           continue;
         }
