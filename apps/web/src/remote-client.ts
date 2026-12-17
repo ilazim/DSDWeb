@@ -623,8 +623,12 @@ function watchConnection(next: ClientConnection, current: ConnectionRun) {
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   let confirmed = false;
   let lastProbeAt = 0;
-  const lost = () => connectionEnded(current, new RemoteError('closed', 'Connection lost.'));
+  // A late timer or WebRTC event from the old peer must not close a reconnect for the same invite.
+  const lost = () => {
+    if (connection === next) connectionEnded(current, new RemoteError('closed', 'Connection lost.'));
+  };
   const probe = () => {
+    if (connection !== next) return;
     clearTimeout(heartbeat);
     try { assertAccess(current); }
     catch (error) { connectionEnded(current, error); return; }
@@ -636,6 +640,7 @@ function watchConnection(next: ClientConnection, current: ConnectionRun) {
         else lost();
       }, 7000);
       next.ping(() => {
+        if (connection !== next) return;
         if (confirmed && current.attempt) {
           current.attempt = 0;
           current.schedule = undefined;
