@@ -364,6 +364,8 @@ test('parked internet access stops locally at its effective expiry', async ({ br
   let offers = 0;
   client.context.on('request', (request) => { if (request.url().endsWith('/rpc/remote_send_invite_offer')) offers++; });
   try {
+    // Install before claiming access, so the expiration timer is created on the virtual clock.
+    await client.page.clock.install();
     await host.page.getByRole('tab', { name: 'Share' }).click();
     await host.page.getByLabel('Internet receiver name').fill(name);
     await host.page.getByRole('button', { name: 'Register this receiver' }).click();
@@ -379,7 +381,6 @@ test('parked internet access stops locally at its effective expiry', async ({ br
     const { expires_at } = await (await claimed).json() as { expires_at: string };
     expect(Number.isFinite(Date.parse(expires_at))).toBe(true);
     await expectConnected(client.page, host.page);
-    await client.page.clock.install();
     await signalNetwork(client.page, false);
     await forceTransportFailure(client.page);
     await expect(client.page.getByText(/This device is offline/)).toBeVisible();
