@@ -16,6 +16,7 @@ export interface RemoteInviteGrantRow {
   invite_id?: string; invite_name?: string | null;
 }
 export interface RemoteInviteOffer { request_id: string; grant_id: string; device_key: string; description: string }
+export interface RemoteRelayCredentials { urls: [string, string]; username: string; credential: string }
 export interface InviteOptions {
   role: string;
   /** Null explicitly selects No expiry for an invite-only key. */
@@ -175,6 +176,9 @@ export function createDeviceHost(client: SupabaseClient, credential: string, hos
         async sendInviteAnswer(id: string, description: string): Promise<void> {
           check(await client.rpc('remote_host_send_answer', { ...scope, request_id: id, description }));
         },
+        async relayCredentials(grantId: string, signal: AbortSignal): Promise<RemoteRelayCredentials | null> {
+          return check(await client.rpc('remote_host_relay_credentials', { ...scope, grant_id: grantId }).abortSignal(signal));
+        },
         async saveRole(role: RemoteRoleInput): Promise<void> {
           check(await client.rpc('remote_host_save_role', { ...scope, role: {
             id: role.id, name: role.name, permissions: role.permissions, talkgroups: role.talkgroups,
@@ -224,6 +228,9 @@ export function createInviteAccess(client: SupabaseClient) {
     async presence(credential: string, signal?: AbortSignal): Promise<boolean | null> {
       const request = client.rpc('remote_invite_presence', { credential });
       return checkMailbox(await (signal ? request.abortSignal(signal) : request));
+    },
+    async relayCredentials(receiver: string, credential: string, signal: AbortSignal): Promise<RemoteRelayCredentials | null> {
+      return check(await client.rpc('remote_invite_relay_credentials', { receiver, credential }).abortSignal(signal));
     },
   };
 }

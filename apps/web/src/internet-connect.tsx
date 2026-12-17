@@ -7,6 +7,7 @@ import {
   clearPendingJoin, directory, internetHostKey, inviteAccess, onJoinLink, parseJoinLink, pendingJoin, realtimeClient,
   rememberInternetHost, setPendingJoin, useAccountSession, type InternetInvite,
 } from './remote-internet';
+import { optionalRelay } from './remote-relay';
 import { Head, Outcome, Row, useRunner } from './ui';
 
 const nameKey = 'dsdweb.remote.device-name';
@@ -42,7 +43,8 @@ function savedInternetReceiver(access: SavedInviteAccess, name: string, resume =
   const expiresAt = receiver.expires_at === null ? undefined : Date.parse(receiver.expires_at);
   return connectThrough(signaling, { host: hostKey, label: receiver.name }, name, {
     identityName: identityName(access.key), resume,
-    access: { target: `invite:${access.key}`, signaling, expiresAt, onConnected: () => rememberInternetHost(receiver.server_id, hostKey) },
+    access: { target: `invite:${access.key}`, signaling, expiresAt, onConnected: () => rememberInternetHost(receiver.server_id, hostKey),
+      relay: (signal) => optionalRelay((bounded) => backend.relayCredentials(receiver.server_id, credential, bounded), signal) },
   });
 }
 

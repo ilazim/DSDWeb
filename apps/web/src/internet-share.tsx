@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { buildDirectory, builtinRoles, InviteSignaling, RealtimeSignaling, roleFromRow, type CustomRole, type HostService, type PresenceEntry } from '@dsdweb/remote';
+import { buildDirectory, builtinRoles, grantIdFromDirectory, InviteSignaling, RealtimeSignaling, roleFromRow, type CustomRole, type HostService, type PresenceEntry } from '@dsdweb/remote';
 import type { DeviceHost, RemoteHostState, RemoteServerRow } from '@dsdweb/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { initialInviteFields, InviteFields } from './invite-fields';
 import { QrCode } from './qr-code';
 import { directory, enableLocalReceiver, inviteLink, localHost, realtimeClient, registerLocalReceiver, useAccountSession } from './remote-internet';
+import { optionalRelay } from './remote-relay';
 import { RolesEditor, roleOptions, type RoleEntry } from './roles-editor';
 import { Head, Outcome, Row, useRunner } from './ui';
 
@@ -12,7 +13,8 @@ const when = (iso: string | null) => iso ? new Date(iso).toLocaleString() : 'nev
 const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const refreshMs = 10_000;
 
-type ReceiverAccess = ReturnType<DeviceHost['forReceiver']>;
+type DeviceReceiverAccess = ReturnType<DeviceHost['forReceiver']>;
+type ReceiverAccess = Omit<DeviceReceiverAccess, 'relayCredentials'> & Partial<Pick<DeviceReceiverAccess, 'relayCredentials'>>;
 
 function legacyAccess(serverId: string): ReceiverAccess {
   const backend = directory!;
@@ -120,7 +122,11 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       },
       sendAnswer: (id, answer) => backend.sendInviteAnswer(id, answer),
     }, onError: (failure) => setProblem(errorText(failure)) });
-    const stopInvite = service.serveSignaling(mailbox, readDirectory);
+    const getRelay = backend.relayCredentials;
+    const stopInvite = service.serveSignaling(mailbox, readDirectory, getRelay && (async ({ userId }, signal) => {
+      const grantId = grantIdFromDirectory(userId);
+      return grantId ? optionalRelay((bounded) => getRelay(grantId, bounded), signal) : undefined;
+    }));
     let stopAccount: (() => void) | undefined;
     setProblem('');
     if (legacyRealtime) void realtimeClient().then(async (client) => {

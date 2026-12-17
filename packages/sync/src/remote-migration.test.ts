@@ -422,7 +422,6 @@ test('the Encryption metadata migration widens the check and upgrades only untou
   const names = readdirSync(new URL('../../../supabase/migrations/', import.meta.url)).filter((file) => file.endsWith('.sql')).sort();
   const migration = '20261219000600_remote_encryption_metadata.sql';
   expect(names).toContain(migration);
-  expect(names.at(-1)).toBe(migration);
   const db = new PGlite();
   try {
     await db.exec(`create role anon; create role authenticated; create schema auth; create schema realtime;
