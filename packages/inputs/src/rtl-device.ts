@@ -21,6 +21,18 @@ export function retryableControlError(error: unknown) {
     || /(?:\b(?:error(?: code)?|code)\s*[:=]?\s*|^)-9\b|NetworkError.*controlTransferOut.*transfer error/i.test(describeUsbError(error));
 }
 
+export type UsbControlFault = 'stall' | 'babble' | 'network-error' | 'pipe-error' | 'other';
+export type UsbControlFailure = { direction: 'in' | 'out'; fault: UsbControlFault; retry: 'transfer' | 'driver' | 'none' };
+
+export function usbControlFault(error: unknown): UsbControlFault {
+  const description = describeUsbError(error);
+  if (/(?:^|\bstatus=)stall\b/i.test(description)) return 'stall';
+  if (/(?:^|\bstatus=)babble\b/i.test(description)) return 'babble';
+  if (/\bNetworkError\b/.test(description)) return 'network-error';
+  if (retryableControlError(error)) return 'pipe-error';
+  return 'other';
+}
+
 export interface OpenRadio {
   radio: Pick<RTL2832U, 'setSampleRate' | 'setFrequencyCorrection' | 'setGain' | 'setCenterFrequency'
     | 'setDirectSamplingMethod' | 'enableBiasTee' | 'resetBuffer' | 'close'>;
@@ -28,7 +40,7 @@ export interface OpenRadio {
   setDigitalAgc(on: boolean): Promise<void>;
 }
 
-export async function openRadio(device: USBDevice): Promise<OpenRadio> {
+export async function openRadio(device: USBDevice, onControlFailure?: (failure: UsbControlFailure) => void): Promise<OpenRadio> {
   // Short register transactions are safe to retry. A failed retune can still need a full handle reopen.
   const wrapped = new Proxy(device, {
     get(target, name) {
@@ -37,10 +49,19 @@ export async function openRadio(device: USBDevice): Promise<OpenRadio> {
         return typeof method === 'function' ? method.bind(target) : method;
       }
       return async (...args: unknown[]) => {
+        const direction = name === 'controlTransferIn' ? 'in' : 'out';
         for (let attempt = 0; ; attempt++) {
-          try { return await method.apply(target, args); }
-          catch (error) {
-            if (!(error instanceof Error) || error.name !== 'NetworkError' || attempt >= 4) throw error;
+          try {
+            const result = await method.apply(target, args) as USBInTransferResult | USBOutTransferResult;
+            if (result.status !== 'ok') {
+              // WebRTLSDR retries stall results itself; the wrapper only retries thrown NetworkErrors.
+              onControlFailure?.({ direction, fault: usbControlFault(result.status), retry: result.status === 'stall' ? 'driver' : 'none' });
+            }
+            return result;
+          } catch (error) {
+            const retry = error instanceof Error && error.name === 'NetworkError' && attempt < 4;
+            onControlFailure?.({ direction, fault: usbControlFault(error), retry: retry ? 'transfer' : 'none' });
+            if (!retry) throw error;
             await sleep(5 * (attempt + 1));
           }
         }

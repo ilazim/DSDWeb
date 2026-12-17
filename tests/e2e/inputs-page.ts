@@ -51,7 +51,7 @@ async function startRadio(hardware = false) {
     log.push(line.replace(/\x1b\[[0-9;]*m/g, ''));
     if (log.length > 80) log.shift();
   });
-  const snapshot = () => ({ radio: radio.status, error: radio.error, exit, p25Frames, log: [...log] });
+  const snapshot = () => ({ radio: radio.status, controlDiagnostics: radio.controlDiagnostics, error: radio.error, exit, p25Frames, log: [...log] });
   const stop = async () => { await engine.stop(); await radio.close(); return snapshot(); };
   window.liveRadio = { snapshot, tune: hz => radio.setFrequency(hz), stop, async changeSettings() {
     await radio.setGain(null);
@@ -72,7 +72,8 @@ declare global {
     microphoneReplay: typeof microphoneReplay;
     startRadio: typeof startRadio;
     liveRadio: {
-      snapshot(): { radio: RtlSdrInput['status']; error?: string; exit?: EngineExit; p25Frames: number; log: string[] };
+      snapshot(): { radio: RtlSdrInput['status']; controlDiagnostics: RtlSdrInput['controlDiagnostics'];
+        error?: string; exit?: EngineExit; p25Frames: number; log: string[] };
       tune(hz: number): Promise<void>;
       changeSettings(): Promise<void>;
       stop(): Promise<ReturnType<Window['liveRadio']['snapshot']>>;

@@ -2,7 +2,7 @@
 import { type MicrophoneInput, type RtlSdrInput, type RtlSdrSettings } from '@dsdweb/inputs';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { validSetting } from './radio-settings';
-import { Head, Readout, Row, mhz } from './ui';
+import { downloadJson, Head, Readout, Row, mhz } from './ui';
 
 export function MicrophoneControls({ input, inverted, setInverted }: {
   input?: MicrophoneInput; inverted: boolean; setInverted(value: boolean): void;
@@ -107,18 +107,22 @@ export function useRadioStatus(input: RtlSdrInput | undefined, interval = 200) {
 }
 
 /** USB link counters for the running receiver. */
-export function RadioLink({ input }: { input: RtlSdrInput }) {
-  const { status, settings } = useRadioStatus(input);
-  if (!status || !settings) return null;
+export function RadioLink({ input, active }: { input: RtlSdrInput; active: boolean }) {
+  const running = useRadioStatus(active ? input : undefined);
+  const status = active ? running.status : undefined;
+  const settings = active ? running.settings : undefined;
+  if (active && (!status || !settings)) return null;
   return <>
-    <Head title="Link" />
-    <Readout label="RTL-SDR status" items={[
+    <Head title="Link">
+      <button type="button" className="btn small" onClick={() => downloadJson('dsdweb-usb-timing.json', input.controlDiagnostics)}>USB timing JSON</button>
+    </Head>
+    {status && settings && <Readout label="RTL-SDR status" items={[
       ['Requested channel', `${mhz(settings.frequencyHz)} MHz`],
       ['Requested center', status.requestedFrequencyHz ? `${mhz(status.requestedFrequencyHz)} MHz` : '—'],
       ['Tuned center', status.frequencyHz ? `${mhz(status.frequencyHz)} MHz` : '—'],
       ['Bytes read', status.bytesRead.toLocaleString()],
       ['Bytes dropped', status.droppedBytes.toLocaleString()],
       ['Reopens', status.recoveries],
-    ]} />
+    ]} />}
   </>;
 }

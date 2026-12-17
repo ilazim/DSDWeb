@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { InputRing } from '@dsdweb/shared';
 import { ringWriter, type RingDescriptor } from '@dsdweb/channelizer/ring';
-import { createBulkReader, describeUsbError, openRadio, retryableControlError, sleep } from './rtl-device';
+import { createBulkReader, describeUsbError, openRadio, retryableControlError, sleep, usbControlFault,
+  type UsbControlFailure, type UsbControlFault } from './rtl-device';
 import { rtlTransport } from './rtl-transport';
 
 export interface RtlStatus {
@@ -14,9 +15,27 @@ export interface RtlStatus {
   ppm: number;
 }
 
+type ControlOperation = 'initial-tune' | 'retune' | 'sample-rate' | 'gain' | 'ppm' | 'agc' | 'direct-sampling' | 'bias-tee';
+type ControlStage = 'drain' | 'tune' | 'reset-buffer' | 'apply-settings' | 'reopen' | 'restore-settings';
+type RunStage = (name: ControlStage, action: () => Promise<void>) => Promise<void>;
+type StageTiming = { stage: ControlStage; attempt: number; offsetMs: number; durationMs: number; fault?: UsbControlFault;
+  transferFailures?: (UsbControlFailure & { count: number })[] };
+
+/** Local timings only: no tune targets, serial numbers, register payloads or raw error strings. */
+export interface RtlControlDiagnostic {
+  operation: ControlOperation;
+  startedAtMs: number;
+  durationMs: number;
+  outcome: 'applied' | 'failed' | 'cancelled';
+  retries: number;
+  reopens: number;
+  stages: StageTiming[];
+}
+
 export type RtlMessage = { type: 'ready' } | { type: 'closed' }
   | { type: 'applied'; id: number; error?: string }
-  | { type: 'status'; status: RtlStatus } | { type: 'error'; message: string };
+  | { type: 'status'; status: RtlStatus } | { type: 'error'; message: string }
+  | { type: 'control-diagnostic'; diagnostic: RtlControlDiagnostic };
 
 export interface RtlSetting { id: number; key: 'gainDb' | 'ppm' | 'biasTee' | 'autoPpm'; value: number | null | boolean }
 
@@ -27,6 +46,10 @@ export interface RtlWorkerStart extends InputRing {
   ppm?: number;
   rawTap?: RingDescriptor<'cu8'>;
 }
+
+const rtlCommands: Partial<Record<number, ControlOperation>> = {
+  1: 'retune', 2: 'sample-rate', 3: 'gain', 4: 'gain', 5: 'ppm', 8: 'agc', 9: 'direct-sampling', 14: 'bias-tee',
+};
 
 export async function runRadio(
   start: RtlWorkerStart, device: USBDevice, post: (message: RtlMessage) => void, open = openRadio,
@@ -53,6 +76,15 @@ export async function runRadio(
   // worker-side controls until the session ends.
   // While auto-PPM is on, the decoder's 0x05 commands are its measurements and always apply.
   const overrides = new Set<RtlSetting['key']>();
+  let transferFailures: StageTiming['transferFailures'];
+
+  function controlFailed(failure: UsbControlFailure) {
+    if (!transferFailures) return;
+    const previous = transferFailures.find(item => item.direction === failure.direction && item.fault === failure.fault
+      && item.retry === failure.retry);
+    if (previous) previous.count++;
+    else transferFailures.push({ ...failure, count: 1 });
+  }
 
   function resetCapture() {
     epoch++;
@@ -93,7 +125,11 @@ export async function runRadio(
   async function reopen() {
     if (tap) resetCapture();
     if (device.opened) await device.close(); // The failed control pipe is not safe for tuner power-down writes.
-    handle = await open(device);
+    handle = await open(device, controlFailed);
+  }
+
+  async function restoreSettings(retune: boolean) {
+    if (!handle) throw new Error('RTL-SDR is not open');
     if (tap) await handle.radio.setFrequencyCorrection(ppm);
     if (requestedRate) status.sampleRate = await handle.radio.setSampleRate(requestedRate);
     if (!tap) await handle.radio.setFrequencyCorrection(ppm);
@@ -102,90 +138,126 @@ export async function runRadio(
     await handle.setDigitalAgc(agc);
     if (bias) await handle.radio.enableBiasTee(true);
     status.recoveries++;
+    if (!retune && status.requestedFrequencyHz) {
+      status.frequencyHz = await handle.radio.setCenterFrequency(status.requestedFrequencyHz);
+      await handle.radio.resetBuffer();
+    }
   }
 
-  async function withRecovery(apply: (radio: NonNullable<typeof handle>) => Promise<void>, retune = false) {
-    for (let attempt = 0; transport.running; attempt++) {
-      try {
-        if (attempt) {
-          await reopen();
-          if (!retune && status.requestedFrequencyHz) {
-            status.frequencyHz = await handle!.radio.setCenterFrequency(status.requestedFrequencyHz);
-            await handle!.radio.resetBuffer();
-          }
-        }
-        await apply(handle!);
-        return;
-      } catch (error) {
-        if (!retryableControlError(error) || attempt >= 3) throw error;
-        await sleep(150);
+  async function runControl(operation: ControlOperation, apply: (stage: RunStage) => Promise<void>) {
+    const startTime = performance.now();
+    const stages: StageTiming[] = [];
+    let outcome: RtlControlDiagnostic['outcome'] = 'cancelled';
+    let attempt = 0;
+    let reopens = 0;
+    async function stage(name: ControlStage, action: () => Promise<void>) {
+      const began = performance.now();
+      const timing: StageTiming = { stage: name, attempt, offsetMs: Math.round(began - startTime), durationMs: 0 };
+      transferFailures = [];
+      try { await action(); }
+      catch (error) { timing.fault = usbControlFault(error); throw error; }
+      finally {
+        timing.durationMs = Math.round(performance.now() - began);
+        if (transferFailures.length) timing.transferFailures = transferFailures;
+        transferFailures = undefined;
+        stages.push(timing);
       }
+    }
+
+    try {
+      // Drain all submitted bulk transfers before any writes to tuner/demodulator registers.
+      await stage('drain', drain);
+      while (transport.running) {
+        try {
+          if (attempt) {
+            await stage('reopen', reopen);
+            reopens++;
+            await stage('restore-settings', () => restoreSettings(operation === 'retune' || operation === 'initial-tune'));
+          }
+          await apply(stage);
+          outcome = 'applied';
+          return;
+        } catch (error) {
+          if (!retryableControlError(error) || attempt >= 3) throw error;
+          await sleep(150);
+          if (!transport.running) return;
+          attempt++;
+        }
+      }
+    } catch (error) {
+      outcome = 'failed';
+      throw error;
+    } finally {
+      post({ type: 'control-diagnostic', diagnostic: { operation, startedAtMs: Math.round(performance.timeOrigin + startTime),
+        durationMs: Math.round(performance.now() - startTime), outcome, retries: attempt, reopens, stages } });
+    }
+  }
+
+  async function applyCommand(code: number, value: number) {
+    const { radio, setDigitalAgc } = handle!;
+    switch (code) {
+      case 2:
+        if (value !== requestedRate) {
+          status.sampleRate = await radio.setSampleRate(value);
+          await resetBuffer(radio);
+          requestedRate = value;
+        }
+        break;
+      case 3:
+        if (overrides.has('gainDb')) break;
+        await radio.setGain(value !== 0 ? gain : null);
+        manual = value !== 0;
+        break;
+      case 4:
+        if (overrides.has('gainDb')) break;
+        if (manual) await radio.setGain(value / 10);
+        gain = value / 10;
+        break;
+      case 5:
+        if (!auto && overrides.has('ppm')) break;
+        await applyPpm(radio, value);
+        break;
+      case 8:
+        await setDigitalAgc(value !== 0);
+        agc = value !== 0;
+        break;
+      case 9:
+        await radio.setDirectSamplingMethod(value);
+        if (tap && status.requestedFrequencyHz && value !== direct) {
+          status.frequencyHz = await radio.setCenterFrequency(status.requestedFrequencyHz);
+        }
+        await resetBuffer(radio);
+        direct = value;
+        break;
+      case 14:
+        if (overrides.has('biasTee')) break;
+        if (bias !== (value !== 0)) await radio.enableBiasTee(value !== 0);
+        bias = value !== 0;
+        break;
     }
   }
 
   try {
-    handle = await open(device);
+    handle = await open(device, controlFailed);
     transport.write(new Uint8Array([82, 84, 76, 48, 0, 0, 0, handle.tuner === 'R828D' ? 6 : 5, 0, 0, 0, 29]));
     if (!transport.ready(start.sampleRate)) return;
     post({ type: 'ready' });
     while (transport.running) {
       let command;
       while (transport.running && (command = transport.command())) {
-        // Drain all submitted transfers before writes to tuner/demodulator registers.
-        await drain();
-        if (!transport.running) break;
         const { code, value } = command;
-        await withRecovery(async ({ radio, setDigitalAgc }) => {
-          switch (code) {
-            case 1:
-              status.frequencyHz = await radio.setCenterFrequency(value);
-              await resetBuffer(radio);
-              status.requestedFrequencyHz = value;
-              break;
-            case 2:
-              if (value !== requestedRate) {
-                status.sampleRate = await radio.setSampleRate(value);
-                await resetBuffer(radio);
-                requestedRate = value;
-              }
-              break;
-            case 3:
-              if (overrides.has('gainDb')) break;
-              await radio.setGain(value !== 0 ? gain : null);
-              manual = value !== 0;
-              break;
-            case 4:
-              if (overrides.has('gainDb')) break;
-              if (manual) await radio.setGain(value / 10);
-              gain = value / 10;
-              break;
-            case 5:
-              if (!auto && overrides.has('ppm')) break;
-              await applyPpm(radio, value);
-              break;
-            case 8:
-              await setDigitalAgc(value !== 0);
-              agc = value !== 0;
-              break;
-            case 9:
-              await radio.setDirectSamplingMethod(value);
-              if (tap && status.requestedFrequencyHz && value !== direct) {
-                status.frequencyHz = await radio.setCenterFrequency(status.requestedFrequencyHz);
-              }
-              await resetBuffer(radio);
-              direct = value;
-              break;
-            case 14:
-              if (overrides.has('biasTee')) break;
-              if (bias !== (value !== 0)) await radio.enableBiasTee(value !== 0);
-              bias = value !== 0;
-              break;
-          }
-        }, code === 1);
+        const operation = code === 1 && !status.requestedFrequencyHz ? 'initial-tune' : rtlCommands[code];
+        if (!operation) continue;
+        await runControl(operation, async stage => {
+          if (code !== 1) return stage('apply-settings', () => applyCommand(code, value));
+          const { radio } = handle!;
+          await stage('tune', async () => { status.frequencyHz = await radio.setCenterFrequency(value); });
+          await stage('reset-buffer', () => resetBuffer(radio));
+          status.requestedFrequencyHz = value;
+        });
         if (code === 1 || code === 2 || code === 5) post({ type: 'status', status: { ...status } });
       }
       for (const setting of settings.splice(0)) {
-        await drain();
         if (!transport.running) break;
         if (setting.key === 'autoPpm') {
           auto = Boolean(setting.value);
@@ -194,7 +266,9 @@ export async function runRadio(
           continue;
         }
         try {
-          await withRecovery(async ({ radio }) => {
+          const operation = setting.key === 'gainDb' ? 'gain' : setting.key === 'biasTee' ? 'bias-tee' : 'ppm';
+          await runControl(operation, stage => stage('apply-settings', async () => {
+            const { radio } = handle!;
             if (setting.key === 'gainDb') {
               const value = setting.value as number | null;
               await radio.setGain(value);
@@ -207,7 +281,8 @@ export async function runRadio(
               await radio.enableBiasTee(Boolean(setting.value));
               bias = Boolean(setting.value);
             }
-          });
+          }));
+          if (!transport.running) break;
           overrides.add(setting.key);
           post({ type: 'applied', id: setting.id });
         } catch (error) {

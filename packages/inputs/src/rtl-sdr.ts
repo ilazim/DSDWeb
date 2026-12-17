@@ -2,12 +2,13 @@
 import type { InputRing, RtlSdrSettings, RtlSdrSource } from '@dsdweb/shared';
 import { closeRing, type RingDescriptor } from '@dsdweb/channelizer/ring';
 import { rtlFilter, usbApi } from './rtl-device';
-import type { RtlMessage, RtlSetting, RtlStatus, RtlWorkerStart } from './rtl-runtime';
+import type { RtlControlDiagnostic, RtlMessage, RtlSetting, RtlStatus, RtlWorkerStart } from './rtl-runtime';
 import { rtlTransport } from './rtl-transport';
 
 const defaults: RtlSdrSettings = { frequencyHz: 100_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: 1_024_000, autoPpm: false };
 const usbOwners = new Set<string | null>();
 const closeTimeout = 3000;
+const maxControlDiagnostics = 256;
 
 function check(settings: RtlSdrSettings) {
   const { frequencyHz, gainDb, ppm, sampleRate } = settings;
@@ -28,6 +29,7 @@ export class RtlSdrInput implements RtlSdrSource {
   #command?: (name: string, value: number) => Promise<void>;
   #closed = Promise.resolve();
   #status?: RtlStatus;
+  #controlDiagnostics: RtlControlDiagnostic[] = [];
   #error?: string;
   #nextId = 0;
   #pending = new Map<number, (error?: string) => void>();
@@ -52,10 +54,16 @@ export class RtlSdrInput implements RtlSdrSource {
 
   get settings(): Readonly<RtlSdrSettings> { return { ...this.#settings }; }
   get status(): Readonly<RtlStatus> | undefined { return this.#status && { ...this.#status }; }
+  /** A bounded, sanitized USB operation history for the current receiver run. */
+  get controlDiagnostics(): readonly RtlControlDiagnostic[] { return structuredClone(this.#controlDiagnostics); }
   get error() { return this.#error; }
 
   /** Reuse the selected USB grant and current settings with a fresh attachment. */
-  reopen() { return new RtlSdrInput(this.device, this.#settings, this.workerFactory); }
+  reopen() {
+    const input = new RtlSdrInput(this.device, this.#settings, this.workerFactory);
+    input.#controlDiagnostics = this.#controlDiagnostics;
+    return input;
+  }
 
   onError(handler: (message: string) => void) {
     this.#errors.add(handler);
@@ -162,8 +170,13 @@ export class RtlSdrInput implements RtlSdrSource {
         for (const handler of [...this.#errors]) handler(message);
       };
       worker.onmessage = ({ data }: MessageEvent<RtlMessage>) => {
+        if (this.#worker !== worker) return;
         if (data.type === 'ready') resolve();
         if (data.type === 'status') this.#status = data.status;
+        if (data.type === 'control-diagnostic') {
+          this.#controlDiagnostics.push(data.diagnostic);
+          if (this.#controlDiagnostics.length > maxControlDiagnostics) this.#controlDiagnostics.shift();
+        }
         if (data.type === 'applied') this.#pending.get(data.id)?.(data.error);
         if (data.type === 'error') fail(data.message);
         if (data.type === 'closed') finish();
