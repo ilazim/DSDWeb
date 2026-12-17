@@ -135,7 +135,8 @@ async function playWorkerAudio(fixture: string, mode: VoiceMode, sampleRate: num
     engine.audio.muted = true;
     const mutedGain = gain.gain.value;
     engine.audio.muted = false;
-    return { stats, bytes, format, rendered, sourcePeak, exit, playedAtExit, mutedGain, restoredGain: gain.gain.value };
+    return { stats, gaps: engine.audio.diagnostics().gaps, bytes, format, rendered, sourcePeak, exit, playedAtExit,
+      mutedGain, restoredGain: gain.gain.value };
   } finally {
     unexit();
     capture?.disconnect();
