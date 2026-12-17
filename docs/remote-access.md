@@ -4,7 +4,7 @@ This document describes receiver sharing in the web app and the roadmap for othe
 
 ## Goal
 
-A DSDWeb instance with a radio (the **host**) can be shared with registered users (**clients**). Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. When no direct route exists, they go through a TURN relay on a separate VM, never through the DSDWeb web servers. The DSDWeb site only serves the app and helps the two sides find each other.
+A DSDWeb instance with a radio (the **host**) can be shared by invite with other devices (**clients**). Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. For an approved receiver with no direct route, a self-hosted TURN relay can carry the encrypted traffic. The DSDWeb site only serves the app and helps the two sides find each other.
 
 Client apps never decode:
 - an Android app, first built with Capacitor and later rewritten natively in Kotlin;
