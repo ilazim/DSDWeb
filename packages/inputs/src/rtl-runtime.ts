@@ -247,7 +247,7 @@ export async function runRadio(
       while (transport.running && (command = transport.command())) {
         const { code, value } = command;
         const operation = code === 1 && !status.requestedFrequencyHz ? 'initial-tune' : rtlCommands[code];
-        if (!operation) continue;
+        if (!operation) { await drain(); continue; }
         await runControl(operation, async stage => {
           if (code !== 1) return stage('apply-settings', () => applyCommand(code, value));
           const { radio } = handle!;
@@ -260,6 +260,8 @@ export async function runRadio(
       for (const setting of settings.splice(0)) {
         if (!transport.running) break;
         if (setting.key === 'autoPpm') {
+          await drain();
+          if (!transport.running) break;
           auto = Boolean(setting.value);
           if (auto) overrides.delete('ppm');
           post({ type: 'applied', id: setting.id });
