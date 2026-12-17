@@ -51,6 +51,7 @@ export function makeSpanFixture(dir, { long = false, aesKey, next = false } = {}
   if (next) {
     // The first overlapping calls terminate before the next control grants begin on a third carrier.
     command('span-next');
+    rmSync(join(dir, 'next.wav'), { force: true });
     command('-t', '3', '-o', 'next.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '103', '--src', '1004');
     add('control.wav', span.controlHz, 5 * span.rateHz);
     add('next.wav', span.nextHz, 5 * span.rateHz);
