@@ -3,7 +3,7 @@ import type { EngineAudio } from '@dsdweb/engine';
 import type { PlaybackMode } from '@dsdweb/trunking';
 import * as Switch from '@radix-ui/react-switch';
 import { useEffect, useState } from 'react';
-import { Head, Readout, Row } from './ui';
+import { downloadJson, Head, Readout, Row } from './ui';
 
 export function AudioPanel({ audio, error, spanPlayback }: { audio: EngineAudio; error: string;
   spanPlayback?: { mode: PlaybackMode; setMode(mode: PlaybackMode): void } }) {
@@ -21,7 +21,9 @@ export function AudioPanel({ audio, error, spanPlayback }: { audio: EngineAudio;
 
   return (
     <section aria-labelledby="audio-title">
-      <Head title="Audio" id="audio-title" />
+      <Head title="Audio" id="audio-title">
+        <button type="button" className="btn small" onClick={() => downloadJson('dsdweb-playback-timing.json', audio.diagnostics())}>Playback timing JSON</button>
+      </Head>
       {error && <p className="alert" role="alert">{error}</p>}
       <Row label="Volume">
         <span className="flex items-center gap-2">

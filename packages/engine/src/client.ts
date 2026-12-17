@@ -4,7 +4,7 @@ import type { VoiceMode } from './index';
 import type { EngineInput, FromWorker, ToWorker } from './worker-messages';
 import type { DecodePolicy } from './policy-args';
 import { createAudio, type EngineAudio } from './audio';
-import { channelsFor, pcmHeader, pcmRate, writePcm, type PcmChannels, type PcmRing } from './pcm-ring';
+import { channelsFor, pcmHeader, pcmRate, setPcmVoice, writePcm, type PcmChannels, type PcmRing } from './pcm-ring';
 import { openComplexRing, type ComplexRing } from './complex-ring';
 
 export type { EngineInput } from './worker-messages';
@@ -65,7 +65,9 @@ export interface EngineClient {
   /** Available during an active complex-ring session. */
   readonly complexRing: ComplexRing | undefined;
   /** Play mono s16le PCM for a session started with externalAudio. */
-  playExternalPcm(samples: Int16Array): void;
+  playExternalPcm(samples: Int16Array, missingPcm?: boolean): void;
+  /** Tell external playout whether there is an eligible call, including between PCM deliveries. */
+  setExternalVoiceActive(active: boolean): void;
   /** Flush the previous assignment and wait for the new generation's decoder state. */
   resetVoice(generation: number, p25Seed?: number): Promise<void>;
   start(options: StartOptions): Promise<ApiWelcome>;
@@ -166,7 +168,8 @@ export function createEngine(options: EngineClientOptions): EngineClient {
           : new URL('dsd-neo-voice.mjs', moduleUrl).href;
       }
       worker = options.workerFactory?.() ?? new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
-      try { audioRing = beginAudio(externalAudio ? 1 : channelsFor(startOptions.mode), externalAudio); } catch (error) { worker.terminate(); throw error; }
+      try { audioRing = beginAudio(externalAudio ? 1 : channelsFor(startOptions.mode), externalAudio); }
+      catch (error) { worker.terminate(); throw error; }
     } catch (error) {
       return Promise.reject(error);
     }
@@ -343,10 +346,14 @@ export function createEngine(options: EngineClientOptions): EngineClient {
     audio,
     start,
     get complexRing() { return active?.complexRing; },
-    playExternalPcm(samples) {
-      if (active?.externalAudioRing && active.running && !active.stopping) {
-        writePcm(active.externalAudioRing, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength));
-      }
+    playExternalPcm(samples, missingPcm = false) {
+      const ring = active?.externalAudioRing;
+      if (!ring || !active?.running || active.stopping) return;
+      if (missingPcm) Atomics.add(ring.header, pcmHeader.missingPcm, samples.length);
+      writePcm(ring, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength));
+    },
+    setExternalVoiceActive(voiceActive) {
+      if (active?.externalAudioRing) setPcmVoice(active.externalAudioRing, voiceActive);
     },
     async resetVoice(generation, p25Seed) {
       const session = active;

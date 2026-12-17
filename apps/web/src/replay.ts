@@ -270,6 +270,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       const tagged = hasTaggedAudio(feed) ? feed : undefined;
       const taggedCallIds = new Map<string, string>();
       let lastCalls = '[]';
+      let voiceActive = false;
       function streamAllowed(call: CallView) {
         if (call.stream === false) return false;
         if (!tagged) return call.kind === 'group' && call.enc === false;
@@ -283,8 +284,8 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       }
       span.abort.signal.addEventListener('abort', clearTagged, { once: true });
       let legacyContributors: string | undefined;
-      const audio = createSpanAudio({ pick: (calls, playback) => span.lanes?.audible(calls, playback) ?? [], output(samples, calls) {
-        engine.playExternalPcm(samples);
+      const audio = createSpanAudio({ pick: (calls, playback) => span.lanes?.audible(calls, playback) ?? [], output(samples, calls, missingPcm) {
+        engine.playExternalPcm(samples, missingPcm);
         // The legacy transport gates an indivisible mixed block. Hand it only known clear group audio
         // with its exact contributors, until listeners can filter tagged sources individually.
         if (tagged) return;
@@ -334,6 +335,8 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
           if (event.type === 'callEnd' && event.reason !== 'terminator' && event.reason !== 'timeout') audio.remove(event.call.callId);
           if (event.type === 'lanes') {
             const active = event.lanes.flatMap(lane => lane.calls.filter(call => call.state === 'active'));
+            voiceActive = active.some(call => !call.muted);
+            engine.setExternalVoiceActive(voiceActive);
             // The tagged host preserves call IDs across carriers and applies its own telemetry policy.
             const slots = tagged ? active.map(call => spanCall(call, streamAllowed(call))) : [];
             const signature = JSON.stringify(slots);
@@ -383,7 +386,10 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       await lanes.setSpectrum(plotsNow.current);
       if (current !== revision.current) return;
       await engine.start({ ...options, externalAudio: true, modulation, channelMapCsv: map ? channelCsv(map) : undefined });
-      if (spanSession.current === span) span.playout = setInterval(() => audio.tick(playbackMode.current), 20);
+      if (spanSession.current === span) {
+        engine.setExternalVoiceActive(voiceActive);
+        span.playout = setInterval(() => audio.tick(playbackMode.current, voiceActive), 20);
+      }
     } else {
       setVisuals(reader);
       await engine.start({ ...options, onPcm: (bytes, format) => { recorder.pcm(bytes, format); feed.onPcm(bytes, format); }, policy: sessionPolicy() });

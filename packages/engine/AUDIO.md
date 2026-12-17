@@ -19,18 +19,28 @@ engine.audio.muted = false;
 await engine.start({ input: { kind: 'iq', data, sidecar }, mode: 'dmr', replayRate: 'realtime' });
 ```
 
-The worklet linearly resamples to the context rate. It waits for 900 ms of
-decoded PCM (or EOF on short clips) to absorb bursts and brief breaks in voice
-output, then emits silence when starved. The shared ring holds just over
-eight seconds at 8 kHz; an overrun drops the oldest frames. `engine.audio.stats`
-reports frames written and dropped at 8 kHz, and frames played and undersupplied
-at the context rate. Initial buffering and silence after the last sample do not
-count as underruns. Neither does idle time between calls on a trunked or live
-session, when the decoder writes no PCM: an underrun is only starvation inside a
-stream, counted when PCM resumes after a break of up to 3 seconds. Longer
-silences are treated as idle. `drained` indicates the final PCM has played; decoder exit
-can arrive first. Starting again replaces the ring; `detach()` disconnects the
-audio nodes without closing the caller's context.
+The worklet linearly resamples to the context rate. To absorb bursts, it waits
+for 900 ms of decoded PCM (120 ms for fixed-span playout), the end of a tracked
+voice call, or EOF. The shared ring holds just over eight seconds at 8 kHz; an
+overrun drops the oldest frames. `engine.audio.stats` reports frames written and
+dropped at 8 kHz, and frames played and undersupplied at the context rate.
+
+DMR stdout playback follows audible voice boundaries from the decoder; fixed-span
+playback follows eligible calls from the lane scheduler. After that burst starts
+playing, the worklet counts empty-buffer time during active voice. Initial
+buffering, short or long inter-call pauses, and EOF do not count. Sources without
+a call-boundary signal retain the previous estimate: gaps up to three seconds
+are counted if PCM resumes. `drained` indicates the final PCM has played; decoder
+exit can arrive first. Starting again replaces the ring; `detach()` disconnects
+the audio nodes without closing the caller's context.
+
+The Monitor's **Playback timing JSON** (also `engine.audio.diagnostics()`) gives
+recent completed gap intervals with wall-clock times, last PCM write, the last
+voice transition and queued 8 kHz frames at gap onset. `missingPcmFrames` counts
+8 kHz silence inserted by fixed-span alignment during active voice separately
+from worklet underruns. The **USB timing JSON** uses the same wall clock and
+records USB control stages, durations and retry outcomes. Neither export includes
+frequencies, call identifiers or PCM.
 
 Use realtime I/Q replay for paced playback. WAV input is decoded as fast as
 possible, so a long WAV can overrun the playback ring. `start({ ...options,

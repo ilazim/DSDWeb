@@ -6,11 +6,24 @@ export interface EngineAudioStats {
   writtenFrames: number;
   /** Oldest decoder-rate frames dropped by the producer. */
   overrunFrames: number;
-  /** Output-rate silent frames inserted on starvation after priming, excluding startup and EOF. */
+  /** Output-rate frames lost to starvation after priming; see AUDIO.md for sources without voice tracking. */
   underrunFrames: number;
   /** Output-rate frames rendered from PCM, including any silence in the source itself. */
   playedFrames: number;
   drained: boolean;
+}
+
+export interface EngineAudioGap {
+  kind: 'idle' | 'voice-startup' | 'voice-underrun';
+  startedAtMs: number;
+  endedAtMs: number;
+  lastPcmAtMs: number | null;
+  voiceChangedAtMs: number | null;
+  /** Queued 8 kHz frames when silence began. */
+  bufferedFrames: number;
+  /** Silent output frames at the context rate. */
+  frames: number;
+  sampleRate: number;
 }
 
 export interface EngineAudio {
@@ -22,6 +35,8 @@ export interface EngineAudio {
   readonly stats: EngineAudioStats;
   /** How full the playback ring is, 0 to 1 (0 with no session). Reading it costs two atomic loads. */
   readonly ringFill: number;
+  /** Call-aware local playback timings; contains no call or receiver identifiers. */
+  diagnostics(): { stats: EngineAudioStats; gaps: readonly EngineAudioGap[]; missingPcmFrames: number };
 }
 
 const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
@@ -34,6 +49,8 @@ export function createAudio(isActive: () => boolean) {
   let volume = 1;
   let muted = false;
   let attachment = 0;
+  let run = 0;
+  const gaps: EngineAudioGap[] = [];
 
   function disconnect() {
     if (!graph) return;
@@ -69,6 +86,11 @@ export function createAudio(isActive: () => boolean) {
       const gain = context.createGain();
       disconnect();
       graph = { context, player, gain };
+      player.port.onmessage = ({ data }: MessageEvent<{ run: number; gap: EngineAudioGap }>) => {
+        if (graph?.player !== player || data.run !== run) return;
+        gaps.push(data.gap);
+        if (gaps.length > 256) gaps.shift();
+      };
       updateGain();
       player.connect(gain).connect(context.destination);
       return gain;
@@ -101,13 +123,19 @@ export function createAudio(isActive: () => boolean) {
         drained: Boolean(load(pcmHeader.drained)),
       };
     },
+    diagnostics() {
+      return { stats: audio.stats, gaps: structuredClone(gaps),
+        missingPcmFrames: ring ? Atomics.load(ring.header, pcmHeader.missingPcm) >>> 0 : 0 };
+    },
   };
 
   return {
     audio,
     begin(channels: PcmChannels, external = false) {
-      ring = graph ? createPcmRing(channels) : undefined;
-      if (ring) graph?.player.port.postMessage({ ring, sourceRate: pcmRate, prebuffer: external ? pcmRate * 0.12 : prebufferFrames });
+      run++;
+      gaps.length = 0;
+      ring = graph ? createPcmRing(channels, external) : undefined;
+      if (ring) graph?.player.port.postMessage({ run, ring, sourceRate: pcmRate, prebuffer: external ? pcmRate * 0.12 : prebufferFrames });
       return ring;
     },
   };
