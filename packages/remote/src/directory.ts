@@ -24,7 +24,9 @@ export interface DirectoryRows {
   grants?: { id: string; device_key: string; role_id: string; expires_at: string | null; invite_id?: string; invite_name?: string | null }[];
 }
 
-export const inviteGrantId = (grantId: string) => `invite:${grantId}`;
+const inviteGrantPrefix = 'invite:';
+export const inviteGrantId = (grantId: string) => `${inviteGrantPrefix}${grantId}`;
+export const grantIdFromDirectory = (userId: string) => userId.startsWith(inviteGrantPrefix) ? userId.slice(inviteGrantPrefix.length) : undefined;
 
 /**
  * Turns the account rows into what the host acts on. A device is listed only if its key proof verifies for exactly one account,

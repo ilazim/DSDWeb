@@ -143,6 +143,7 @@ type Signaling = (identity: Identity) => SignalingAdapter | Promise<SignalingAda
 export interface ReconnectAccess {
   target: ReconnectTarget;
   signaling: Signaling;
+  relay?: (signal: AbortSignal) => Promise<RTCIceServer | undefined>;
   expiresAt?: number;
   onConnected?: () => void;
 }
@@ -521,7 +522,10 @@ async function attemptConnection(current: ConnectionRun, signaling: Signaling) {
     signal.throwIfAborted();
     const adapter = await signaling(identity);
     signal.throwIfAborted();
-    const pending = await createClientOffer({ rtcConfig: current.server.endpoint ? undefined : internetRtcConfig });
+    const relayServer = current.server.endpoint ? undefined : await current.access?.relay?.(signal);
+    signal.throwIfAborted();
+    assertAccess(current);
+    const pending = await createClientOffer({ rtcConfig: current.server.endpoint ? undefined : internetRtcConfig, relayServer });
     if (signal.aborted) { pending.cancel(); return false; }
     offer = pending;
     assertAccess(current);
@@ -619,8 +623,12 @@ function watchConnection(next: ClientConnection, current: ConnectionRun) {
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   let confirmed = false;
   let lastProbeAt = 0;
-  const lost = () => connectionEnded(current, new RemoteError('closed', 'Connection lost.'));
+  // A late timer or WebRTC event from the old peer must not close a reconnect for the same invite.
+  const lost = () => {
+    if (connection === next) connectionEnded(current, new RemoteError('closed', 'Connection lost.'));
+  };
   const probe = () => {
+    if (connection !== next) return;
     clearTimeout(heartbeat);
     try { assertAccess(current); }
     catch (error) { connectionEnded(current, error); return; }
@@ -632,6 +640,7 @@ function watchConnection(next: ClientConnection, current: ConnectionRun) {
         else lost();
       }, 7000);
       next.ping(() => {
+        if (connection !== next) return;
         if (confirmed && current.attempt) {
           current.attempt = 0;
           current.schedule = undefined;

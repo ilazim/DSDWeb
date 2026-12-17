@@ -8,21 +8,31 @@ export const spectrumLabel = 'spectrum';
 
 export interface PeerOptions {
   rtcConfig?: RTCConfiguration;
+  /** Optional TURN alongside direct candidates. If the browser rejects it, use rtcConfig alone. */
+  relayServer?: RTCIceServer;
   /** Replaces `new RTCPeerConnection(config)`, for tests or another WebRTC implementation. */
   createPeer?: (config?: RTCConfiguration) => RTCPeerConnection;
   /** Fails if the channels are not open this long after the descriptions were exchanged. */
   timeoutMs?: number;
 }
 
-/** Discover a direct route when the browsers are on different networks. No TURN relay is configured. */
+/** Discover a direct route when the browsers are on different networks. */
 export const internetRtcConfig: RTCConfiguration = { iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] };
 
-const newPeer = (options: PeerOptions) => options.createPeer?.(options.rtcConfig) ?? new RTCPeerConnection(options.rtcConfig);
+function newPeer({ rtcConfig, relayServer, createPeer = (config) => new RTCPeerConnection(config) }: PeerOptions) {
+  if (relayServer) {
+    try {
+      const pc = createPeer({ ...rtcConfig, iceServers: [...(rtcConfig?.iceServers ?? []), relayServer] });
+      return { pc, gatherMs: 5000 };
+    } catch { /* Optional relay configuration must not prevent a direct attempt. */ }
+  }
+  return { pc: createPeer(rtcConfig), gatherMs: 3000 };
+}
 
 function gathered(pc: RTCPeerConnection, timeoutMs: number): Promise<void> {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
-    // Candidates gathered so far still work on a LAN, so a timeout resolves too.
+    // On timeout, send any candidates gathered so far; a stalled TURN server must not block signaling.
     const finish = () => { clearTimeout(timer); pc.removeEventListener('icegatheringstatechange', check); resolve(); };
     const check = () => { if (pc.iceGatheringState === 'complete') finish(); };
     const timer = setTimeout(finish, timeoutMs);
@@ -66,14 +76,14 @@ export interface ClientOffer {
 /** Client side: a reliable channel for live data and control, and an unreliable one for spectrum. */
 export async function createClientOffer(options: PeerOptions = {}): Promise<ClientOffer> {
   const timeoutMs = options.timeoutMs ?? 20_000;
-  const pc = newPeer(options);
+  const { pc, gatherMs } = newPeer(options);
   try {
     const reliable = pc.createDataChannel(reliableLabel, { ordered: true });
     const spectrum = pc.createDataChannel(spectrumLabel, { ordered: false, maxRetransmits: 0 });
     wrapDataChannel(reliable);
     wrapDataChannel(spectrum);
     await pc.setLocalDescription(await pc.createOffer());
-    await gathered(pc, 3000);
+    await gathered(pc, gatherMs);
     const sdp = pc.localDescription?.sdp;
     if (!sdp) throw new Error('No offer');
     return {
@@ -103,11 +113,11 @@ export async function acceptOffer(offer: SignalDescription, options: PeerOptions
   const timeoutMs = options.timeoutMs ?? 20_000;
   if (offer.type !== 'offer') throw new TypeError('expected an offer');
   fingerprintFromSdp(offer.sdp);
-  const pc = newPeer(options);
+  const { pc, gatherMs } = newPeer(options);
   try {
     const channels: { reliable?: RTCDataChannel; spectrum?: RTCDataChannel } = {};
     const link = new Promise<Link>((resolve, reject) => {
-      const timer = setTimeout(() => { pc.close(); reject(new Error('Connection timed out')); }, timeoutMs + 3000);
+      const timer = setTimeout(() => { pc.close(); reject(new Error('Connection timed out')); }, timeoutMs + gatherMs);
       const check = () => {
         if (!channels.reliable || !channels.spectrum) return;
         Promise.all([whenOpen(channels.reliable, pc, timeoutMs), whenOpen(channels.spectrum, pc, timeoutMs)])
@@ -129,7 +139,7 @@ export async function acceptOffer(offer: SignalDescription, options: PeerOptions
     link.catch(() => undefined);
     await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
     await pc.setLocalDescription(await pc.createAnswer());
-    await gathered(pc, 3000);
+    await gathered(pc, gatherMs);
     const sdp = pc.localDescription?.sdp;
     if (!sdp) throw new Error('No answer');
     return { answer: { type: 'answer', sdp }, link };

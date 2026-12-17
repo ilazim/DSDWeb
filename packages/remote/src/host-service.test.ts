@@ -283,15 +283,15 @@ function fakePeer() {
   return peer;
 }
 
-async function signaled(role: BuiltinRoleId | undefined, sharing = true) {
+async function signaled(role: BuiltinRoleId | undefined, sharing = true, relay?: Parameters<HostService['serveSignaling']>[2]) {
   const [hostId, clientId] = await Promise.all([generateIdentity(), generateIdentity()]);
   const service = new HostService({ identity: hostId, db: await openHostDb(`svc-${counter++}`), command: vi.fn(async () => ({})), peer: { createPeer: () => fakePeer() as unknown as RTCPeerConnection, timeoutMs: 20 } });
   service.setEnabled(sharing);
-  let handler!: (offer: SignalDescription, from?: { clientKey: string; name: string }) => Promise<SignalDescription>;
+  let handler!: Parameters<SignalingAdapter['listen']>[0];
   const adapter: SignalingAdapter = { offer: async () => { throw new Error('host only'); }, listen: (next) => { handler = next; return () => {}; } };
   const lookup = vi.fn(async () => role ? [{ clientKey: clientId.publicKey, userId: 'u1', role }] : []);
-  service.serveSignaling(adapter, lookup);
-  return { service, clientId, handler: handler, lookup, offer: { type: 'offer', sdp: sdpWith(1) } as SignalDescription };
+  const stop = service.serveSignaling(adapter, lookup, relay);
+  return { service, clientId, handler, lookup, stop, offer: { type: 'offer', sdp: sdpWith(1) } as SignalDescription };
 }
 
 test('internet signaling: a member of the account directory is answered and added with the directory role', async () => {
@@ -313,4 +313,17 @@ test('internet signaling: a device the directory does not list, an unsigned offe
   expect(off.lookup).not.toHaveBeenCalled();
   const rows = (await stranger.service.audit.recent()).map((row) => row.type);
   expect(rows).toContain('pair_rejected');
+});
+
+test('internet signaling checks the signed sender and matching directory entry before asking for TURN', async () => {
+  const relay = vi.fn(async () => undefined);
+  const { service, clientId, handler, offer, stop } = await signaled('listener', true, relay);
+  const from = { clientKey: clientId.publicKey, name: 'Phone' };
+  await expect(handler(offer)).rejects.toThrow(/not signed/);
+  await expect(handler(offer, { ...from, userId: 'invite:unrelated-grant' })).rejects.toThrow(/not a member/);
+  expect(relay).not.toHaveBeenCalled();
+  await handler(offer, { ...from, userId: 'u1' });
+  expect(relay).toHaveBeenCalledExactlyOnceWith({ clientKey: clientId.publicKey, userId: 'u1', role: 'listener' }, expect.any(AbortSignal));
+  stop();
+  service.setEnabled(false);
 });

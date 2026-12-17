@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Use migrated in-process PostgreSQL in CI, or opt in to a separate live Supabase test project.
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { openApp, expectConnected, replay } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
@@ -13,6 +13,12 @@ test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 type Hook = {
   deleteTestReceiver(name: string): Promise<boolean>;
 };
+
+const iceConfig = (page: Page) => page.evaluate(() => {
+  const peer = (window as Window & { __peers?: RTCPeerConnection[] }).__peers?.at(-1);
+  const config = peer?.getConfiguration();
+  return { policy: config?.iceTransportPolicy, urls: config?.iceServers?.flatMap(({ urls }) => urls) };
+});
 
 test.describe('hosted internet sharing', () => {
   test('a signed-out host creates an invite; a signed-out recipient opens it, receives radio and is cut off on revocation', async ({ browser }, info) => {
@@ -61,6 +67,7 @@ test.describe('hosted internet sharing', () => {
       expect(invite.origin).toBe(new URL(previewURL).origin);
       expect(invite.hash).toMatch(/^#join=[A-Za-z0-9_-]{22,64}\.B[A-Za-z0-9_-]{86}$/);
       await expect(host.getByRole('table', { name: 'Internet invites' }).getByRole('row', { name: /Weekend shift.*Private schedule.*No expiry/ })).toBeVisible();
+      await backend?.approveRelay(name);
 
       // The recipient only opens the link: device and receiver proofs run without an approval or sign-in step.
       const { page: client, context } = await openApp(browser, invite.href, true, undefined, undefined, backend?.intercept);
@@ -75,6 +82,14 @@ test.describe('hosted internet sharing', () => {
       await expect(client.getByRole('dialog')).toHaveCount(0);
       await expect(client.getByRole('button', { name: 'Tune' })).toHaveCount(0);
       await expect(host.getByLabel('Pairing review')).toHaveCount(0);
+      if (backend) {
+        // Both browsers got the approved relay from PostgreSQL. This reserved test domain has no TURN server;
+        // the signed invite still succeeded over the direct connection.
+        const expected = { policy: 'all', urls: ['stun:stun.cloudflare.com:3478',
+          'turn:relay.example.test:3478?transport=udp', 'turns:relay.example.test:5349?transport=tcp'] };
+        expect(await iceConfig(host)).toEqual(expected);
+        expect(await iceConfig(client)).toEqual(expected);
+      }
 
       const copy = await openApp(browser, invite.href, false, undefined, undefined, backend?.intercept);
       replayContext = copy.context;
