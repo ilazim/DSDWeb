@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { fingerprintFromSdp } from './channel';
 import { fromBase64Url, toBase64Url } from './encoding';
 
-/** A complete session description: ICE gathering has finished, so it carries every candidate and no trickle is needed. */
+/** A non-trickle session description: it carries the candidates collected before signaling. */
 export interface SignalDescription {
   type: 'offer' | 'answer';
   sdp: string;

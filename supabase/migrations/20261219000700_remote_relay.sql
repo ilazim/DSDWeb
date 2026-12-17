@@ -51,6 +51,7 @@ declare
   relay remote_relay_private.config;
   grant_deadline timestamptz;
   approval_deadline timestamptz;
+  issued_at timestamptz;
   expires bigint;
   bucket bigint;
   username text;
@@ -70,11 +71,12 @@ begin
 
   select r.expires_at into approval_deadline from remote_relay_private.receivers r where r.server_id = receiver for update;
   if not found then return null; end if;
-  expires := floor(extract(epoch from least(clock_timestamp() + interval '1 hour', approval_deadline, grant_deadline)));
-  if expires <= extract(epoch from clock_timestamp()) + 10 then return null; end if;
+  issued_at := clock_timestamp();
+  expires := floor(extract(epoch from least(issued_at + interval '1 hour', approval_deadline, grant_deadline)));
+  if expires <= extract(epoch from issued_at) + 10 then return null; end if;
 
   -- Fixed UTC-hour windows. One guest cannot consume the whole receiver budget; both peers need credentials.
-  bucket := floor(extract(epoch from clock_timestamp()) / 3600);
+  bucket := floor(extract(epoch from issued_at) / 3600);
   if exists (select 1 from remote_relay_private.receivers where server_id = receiver and hour_bucket = bucket and issued >= 120) then
     return null;
   end if;

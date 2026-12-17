@@ -133,7 +133,12 @@ test('TURN minting has per-side and receiver budgets, and stops at the grant or 
     expect(await host()).toBeNull();
     expect(await client()).toBeNull();
     await root();
-    await db.exec('update remote_relay_private.receivers set expires_at = null');
+    await db.exec('delete from remote_relay_private.receivers');
+    await as('anon');
+    expect(await host()).toBeNull();
+    expect(await client()).toBeNull();
+    await root();
+    await approve();
     await as('anon');
     await rpc('remote_host_delete_invite', id, owner, grant.invite_id);
     expect(await client()).toBeNull();

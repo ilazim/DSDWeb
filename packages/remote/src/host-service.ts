@@ -287,7 +287,8 @@ export class HostService {
    * Answers offers that arrive through a signaling adapter (internet mode). The adapter checked that the offer was signed by the
    * device key it names and says which account channel or invite grant it came from. The offer is answered only if `directory`
    * has that key for the signaling sender. The device is then in the local member store (with the directory's role
-   * and expiry), and the connection still has to pass the signed handshake in `attach`. Returns a function that stops listening.
+   * and expiry), and the connection still has to pass the signed handshake in `attach`. The optional TURN lookup runs only
+   * after the offer is admitted. Returns a function that stops listening.
    */
   serveSignaling(adapter: SignalingAdapter, directory: DirectorySource,
     relay?: (entry: DirectoryEntry, signal: AbortSignal) => Promise<RTCIceServer | undefined>): () => void {
