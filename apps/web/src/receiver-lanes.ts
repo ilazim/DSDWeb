@@ -127,9 +127,10 @@ export function runReceiverLanes({ control, channelizer, createVoice, keys, modu
           if (!closed && lane.target === target) scheduler.laneReady(id, target.generation);
         } catch (error) {
           if (closed || lanes.get(id) !== lane) return;
-          if (lane.target && lane.target.epoch === source?.epoch) {
+          // A late acknowledgement from an old carrier must not fail its replacement.
+          if (target && lane.target === target && target.epoch === source?.epoch) {
             report(error, id);
-            scheduler.laneFailed(id, lane.target.generation);
+            scheduler.laneFailed(id, target.generation);
           }
         }
       }
