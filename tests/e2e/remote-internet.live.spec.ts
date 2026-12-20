@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Use migrated in-process PostgreSQL in CI, or opt in to a separate live Supabase test project.
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { openApp, expectConnected, replay } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
@@ -13,6 +13,12 @@ test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 type Hook = {
   deleteTestReceiver(name: string): Promise<boolean>;
 };
+
+const iceConfig = (page: Page) => page.evaluate(() => {
+  const peer = (window as Window & { __peers?: RTCPeerConnection[] }).__peers?.at(-1);
+  const config = peer?.getConfiguration();
+  return { policy: config?.iceTransportPolicy, urls: config?.iceServers?.flatMap(({ urls }) => urls) };
+});
 
 test.describe('hosted internet sharing', () => {
   test('a signed-out host creates an invite; a signed-out recipient opens it, receives radio and is cut off on revocation', async ({ browser }, info) => {
@@ -61,11 +67,35 @@ test.describe('hosted internet sharing', () => {
       expect(invite.origin).toBe(new URL(previewURL).origin);
       expect(invite.hash).toMatch(/^#join=[A-Za-z0-9_-]{22,64}\.B[A-Za-z0-9_-]{86}$/);
       await expect(host.getByRole('table', { name: 'Internet invites' }).getByRole('row', { name: /Weekend shift.*Private schedule.*No expiry/ })).toBeVisible();
+      await backend?.approveRelay(name);
+
+      // Pause the first answer in the local fixture and simulate WebRTC failing after it arrived.
+      let releaseAnswer!: () => void;
+      const holdAnswer = new Promise<void>((resolve) => { releaseAnswer = resolve; });
+      const beforeClient = backend && (async (context: BrowserContext) => {
+        await backend.intercept(context);
+        await context.exposeFunction('waitForTestAnswer', () => holdAnswer);
+        await context.addInitScript(() => {
+          const prototype = RTCPeerConnection.prototype;
+          const apply = prototype.setRemoteDescription;
+          prototype.setRemoteDescription = async function () {
+            prototype.setRemoteDescription = apply;
+            await (window as unknown as { waitForTestAnswer: () => Promise<void> }).waitForTestAnswer();
+            Object.defineProperty(this, 'connectionState', { configurable: true, value: 'failed' });
+          };
+        });
+      });
 
       // The recipient only opens the link: device and receiver proofs run without an approval or sign-in step.
-      const { page: client, context } = await openApp(browser, invite.href, true, undefined, undefined, backend?.intercept);
+      const { page: client, context } = await openApp(browser, invite.href, true, undefined, undefined, beforeClient);
       clientContext = context;
       await expect(client.getByRole('button', { name: 'Local storage · Not signed in' })).toBeVisible();
+      if (backend) {
+        const status = client.getByRole('region', { name: 'Connect with an invite', exact: true }).getByRole('status');
+        await expect(status).toContainText('The receiver answered. Checking the WebRTC connection…', { timeout: 25_000 });
+        releaseAnswer();
+        await expect(status).toContainText('The receiver answered, but the WebRTC connection failed.');
+      }
       await expectConnected(client, host);
       await expect(client.getByRole('tab', { name: 'Remote' })).toHaveAttribute('aria-selected', 'true');
       await expect(client.getByLabel('Connection').getByText('Listener')).toBeVisible();
@@ -75,6 +105,16 @@ test.describe('hosted internet sharing', () => {
       await expect(client.getByRole('dialog')).toHaveCount(0);
       await expect(client.getByRole('button', { name: 'Tune' })).toHaveCount(0);
       await expect(host.getByLabel('Pairing review')).toHaveCount(0);
+      if (backend) {
+        // Both browsers got the approved relay from PostgreSQL. This reserved test domain has no TURN server;
+        // the signed invite still succeeded over the direct connection.
+        const expected = { policy: 'all', urls: ['stun:stun.cloudflare.com:3478',
+          'turn:relay.example.test:3478?transport=udp', 'turns:relay.example.test:5349?transport=tcp'] };
+        expect(await iceConfig(host)).toEqual(expected);
+        expect(await iceConfig(client)).toEqual(expected);
+        const activeClient = host.getByRole('table', { name: 'Active clients' }).getByRole('row', { name: /Browser.*Listener.*Weekend shift/ });
+        await expect(activeClient.getByRole('cell', { name: /^(?:Host|srflx)\b/ })).toBeVisible();
+      }
 
       const copy = await openApp(browser, invite.href, false, undefined, undefined, backend?.intercept);
       replayContext = copy.context;

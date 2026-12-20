@@ -1,10 +1,10 @@
 # Remote access and client apps
 
-This is the plan for sharing a receiver with other users and for the client apps. It is a roadmap: none of it is built yet.
+This document describes receiver sharing in the web app and the roadmap for other clients.
 
 ## Goal
 
-A DSDWeb instance with a radio (the **host**) can be shared with registered users (**clients**). Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. When no direct route exists, they go through a TURN relay on a separate VM, never through the DSDWeb web servers. The DSDWeb site only serves the app and helps the two sides find each other.
+A DSDWeb instance with a radio (the **host**) can be shared by invite with other devices (**clients**). Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. For an approved receiver with no direct route, a self-hosted TURN relay can carry the encrypted traffic. The DSDWeb site only serves the app and helps the two sides find each other.
 
 Client apps never decode:
 - an Android app, first built with Capacitor and later rewritten natively in Kotlin;
@@ -20,7 +20,7 @@ Client apps never decode:
    - Signaling carries no radio data.
 3. **Connection.** WebRTC, with DTLS/SRTP encryption.
    - Public STUN finds routes through home routers.
-   - When no direct route exists, the DSDWeb relay (TURN on a dedicated VM) carries the encrypted traffic. It can't read it.
+    - When no direct route exists and the hosted receiver is approved for TURN, an optional self-hosted relay carries the encrypted traffic.
    - On the same LAN, a direct connection always works.
 4. **Trust, without trusting our servers.**
    - The host signs its connection fingerprint with its identity key. Clients pin that key from the invite, which shows a short code and a QR code. A tampered signaling server can't impersonate the host.
@@ -92,36 +92,9 @@ Each role also has two settings:
 
 ## Relay (TURN on a dedicated VM)
 
-**Deferred.** The relay is built when remote access is released publicly. Until then remote access is tested on a LAN
-and then from a host with a public IP address, which needs no relay.
+TURN is off until the operator configures a self-hosted coturn server and approves the receiver. A receiver managed from the host browser and a recipient using its valid invite get temporary TURN credentials through the signaling database. The account-free invite still works as a single key, link or QR. Browser WebRTC prefers direct ICE candidate pairs; UDP TURN and TLS-over-TCP TURN provide alternatives where a direct route fails. The relay carries encrypted WebRTC packets, while the host still verifies device identity and enforces the invite role. The active-client dashboard shows whether the selected path is relayed.
 
-- A coturn server on a Linux VM, separate from the web hosting. The relay forwards only encrypted WebRTC traffic and can't read it.
-- **Access is limited to an allow-list of accounts while the relay is tested.** Short-lived TURN credentials are issued only to those accounts. Everyone else gets direct and LAN connections only.
-- The credential service signs TURN usernames with a shared secret (the TURN REST API scheme). It runs on the same VM, so the web hosting stays static.
-- **Hardening:**
-  - TLS on 443 (TURNS) and UDP 3478;
-  - relay ports limited to a fixed range;
-  - private and loopback addresses denied;
-  - per-user quotas and bandwidth caps;
-  - fail2ban;
-  - automatic security updates;
-  - firewall: only the TURN ports plus SSH by key.
-- **Monitoring:** active sessions and bandwidth, with no payload logging.
-- **Setup:** the main agent sets the VM up with the access the maintainer provides, using scripts kept in the repo (`relay/`) so it can be rebuilt. Addresses and secrets stay out of the repo.
-
-### Relay VM requirements
-
-| Item | Requirement |
-| --- | --- |
-| OS | Debian 12 (bookworm) cloud image or netinstall, minimal, no desktop |
-| CPU / RAM / disk | 2 vCPU (type `host`), 2 GB RAM, 20 GB disk (VirtIO SCSI, thin provisioned) |
-| Network | One VirtIO NIC. Best is a public IPv4 directly on the VM (bridged or routed). Behind NAT, forward the ports below to it and give the VM a fixed private address |
-| Ports in | UDP and TCP 3478 (TURN), TCP 443 (TURNS over TLS), TCP 80 (only for certificate renewal), UDP 49160–49359 (relay range, 200 ports), TCP 22 (SSH, ideally limited to the owner's address or a VPN) |
-| IPv6 | Optional; if available, a routed /64 or one static address |
-| DNS | A subdomain (e.g. `relay.<your-domain>`) pointing at the public IPv4, for a Let's Encrypt certificate |
-| Access | A sudo user with SSH key login only (password login off), QEMU guest agent enabled |
-| Hypervisor | Firewall on the VM allowing only the ports above, a snapshot before setup, and a backup schedule |
-| Bandwidth | Low while access is restricted (about 50–150 kb/s per relayed client); set a monthly cap with the provider or uplink if possible |
+An absent or unavailable relay leaves direct internet connectivity using the existing STUN configuration. The local HTTPS bridge works without TURN or hosted signaling. See the [coturn runbook](../relay/README.md) for private endpoint configuration, rate limits, and rollout checks.
 
 ## Clients
 
@@ -181,8 +154,7 @@ and then from a host with a public IP address, which needs no relay.
 Phase 7 (hardening) comes first. Remote access is developed on the `remote-access` branch. Each push to it deploys a
 preview build, separate from the production site, and all live remote access tests run on that preview.
 
-Testing order: first on a LAN; then from a host with a public IP address, which needs no relay. The relay follows when
-remote access is released publicly.
+Testing order: first on a LAN; then with a direct internet route; then with a relay-required route on an approved preview receiver.
 
 **Basic functionality** is everything in this plan except the relay. It is built and tested in the web app on the
 preview site first: Phases 8, 9, 10 and 12. The Android app (Phase 11) starts once that works. The headless host
@@ -197,4 +169,4 @@ preview site first: Phases 8, 9, 10 and 12. The Android app (Phase 11) starts on
 | 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
 | 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet |
 | 14. Native Android (Kotlin) | Native rewrite with the same protocol: media session, widgets, Android Auto | Matches the Capacitor app's tests; the Capacitor app is retired |
-| Relay, at public release | TURN VM with credentials for allow-listed accounts (see [Relay](#relay-turn-on-a-dedicated-vm)) | An allow-listed account connects through the relay from a mobile network |
+| Relay | Self-hosted TURN with temporary credentials for an approved receiver's host and invite devices | A signed-out invite recipient can connect through the relay from a mobile network |

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { readdirSync, readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { expect, test } from 'vitest';
 import { syncTables } from '@dsdweb/shared';
 
@@ -9,8 +10,8 @@ const other = '70ff0c67-aa49-4df3-a257-7ecc878ed083';
 type Row = { id: string; name: string; updated_at: string; deleted_at: string | null };
 
 async function setup() {
-  const db = new PGlite();
-  await db.exec(`create role anon; create role authenticated; create schema auth;
+  const db = new PGlite({ extensions: { pgcrypto } });
+  await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
     create table auth.users (id uuid primary key);
     create function auth.uid() returns uuid language sql stable
       as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
