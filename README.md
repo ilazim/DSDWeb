@@ -1,97 +1,100 @@
-# DSDWeb
+# DSDWeb — Browser-based digital voice decoder (P25, DMR, NXDN, D-STAR, YSF, M17, TETRA)
 
 [![Production: dsdweb.inteser.xyz](https://img.shields.io/badge/Production-dsdweb.inteser.xyz-brightgreen)](https://dsdweb.inteser.xyz/)
 [![Preview: dsdweb-preview.lazim99.workers.dev](https://img.shields.io/badge/Preview-dsdweb--preview.lazim99.workers.dev-blue)](https://dsdweb-preview.lazim99.workers.dev/)
 [![CI (main)](https://img.shields.io/github/actions/workflow/status/ilazim/DSDWeb/ci.yml?branch=main&label=CI%20(main))](https://github.com/ilazim/DSDWeb/actions/workflows/ci.yml?query=branch%3Amain)
 [![License: GPLv3+](https://img.shields.io/badge/License-GPLv3%2B-blue)](LICENSE)
 
-Decode digital radio voice in your browser with [dsd-neo](https://github.com/arancormonk/dsd-neo),
-running in WebAssembly on your device. Use an RTL-SDR over WebUSB, a microphone or line-in
-(including virtual audio cables), a WAV or I/Q file, or a network stream through the local bridge.
-Decryption keys stay on your device. Recordings stay in your browser until you export them or share
-them with permitted clients.
+DSDWeb is a digital voice decoder for P25 Phase 1 and 2, DMR and other radio protocols. It runs
+the [dsd-neo decoder](https://github.com/arancormonk/dsd-neo) in WebAssembly on your device. Listen
+live with an RTL-SDR over WebUSB, microphone or line-in (including virtual audio cables), or the
+local network bridge. Replay a WAV or I/Q recording to try it without radio hardware.
 
 ## Try DSDWeb
 
-Open [DSDWeb](https://dsdweb.inteser.xyz/) in desktop Chrome or Edge on Windows 10/11. For a first
-decode, pick **WAV file** or **I/Q replay** in **Monitor** and follow the
-[quick start](docs/guide/QUICK_START.md). The [user guide](docs/guide/README.md) and
-[Wiki](https://github.com/ilazim/DSDWeb/wiki) cover live inputs, trunking and recordings.
+**[Open DSDWeb in desktop Chrome or Edge](https://dsdweb.inteser.xyz/)**. Windows 10/11 is the primary
+target. In **Monitor → Source**, choose **WAV file** or **I/Q replay**, select your files, and click
+**Start decode**. No account is required. Don't have a recording?
+[Replay the P25 sample for your first decode](https://github.com/ilazim/DSDWeb/wiki/Getting-Started#your-first-decode-iq-replay).
 
-Local decoding and receiver sharing work without an account. Optional account sign-in and sync
-depend on the [deployment settings](apps/web/DEPLOY.md). The separate
-[preview site](https://dsdweb-preview.lazim99.workers.dev/) is used for live release testing.
+Start at the [DSDWeb Wiki](https://github.com/ilazim/DSDWeb/wiki) for setup, sharing and
+troubleshooting, or use the [operating guide](docs/guide/README.md) for detailed controls and settings.
+The separate [preview site](https://dsdweb-preview.lazim99.workers.dev/) is for release testing.
 
-### Connect with one invite
+## Share a receiver with one invite
 
-1. Start a decode on the host and open **Share**. For **Invite link or key**, register the receiver
-   in the browser profile that will host it. For **LAN without internet**, connect the
-   [local HTTPS pairing bridge](bridge/README.md#one-step-lan-invites), which can also serve the app.
-2. Turn on sharing and create an invite. The recipient opens the link, scans the QR code, or pastes
-   the invite key in **Remote**. Pairing is automatic, with no account or separate host approval.
+Start a decode in **Monitor**, open **Share**, and turn on **Share this receiver**. Choose a role
+when you create an invite. The recipient opens its link, scans the QR code, or pastes the key in
+**Remote → Connect with an invite**. Desktop and mobile browsers have a Remote view; decoding runs
+on the desktop host. Neither person needs an account or a separate approval step.
 
-Both modes pin the host public key and use direct WebRTC for radio data. The host enforces roles,
-revocation and control locks. Internet invitations use STUN and also work when both devices are on
-the same network with internet access. Networks that require a relay may not connect
-([#116](https://github.com/ilazim/DSDWeb/issues/116)).
+- **Internet:** choose **Invite link or key** and register the receiver once in the browser profile
+  that will host it. The hosted Supabase backend exchanges connection details, and WebRTC uses STUN to find
+  a direct route for audio and radio data. Across different networks, **plan for at least one peer
+  to have a publicly reachable IP address**. That doesn't guarantee a connection. If neither peer
+  is reachable, such as behind restrictive NAT or carrier-grade NAT, sharing isn't reliable.
+  TURN relay support (coturn) has not shipped to production.
+  See the [direct-connection limitation](https://github.com/ilazim/DSDWeb/issues/116).
+- **Offline LAN:** choose **LAN without internet**. Run the
+  [local HTTPS pairing bridge](bridge/README.md#one-step-lan-invites) with a certificate both devices
+  trust and serve the built app from it so both browsers can load the app locally. No public IP is needed.
 
-Configure the first source in **Monitor** and use **Share → Add receiver** for another source.
-The browser host needs an open tab; Wake Lock helps keep a visible host awake on supported browsers.
-See [remote access and verification](docs/remote-access.md) and the
-[remote package](packages/remote/README.md).
+Keep the host tab open and awake. See the [receiver sharing walkthrough](https://github.com/ilazim/DSDWeb/wiki/Sharing-a-Receiver)
+for pairing, roles and revocation, and the [remote access architecture](docs/remote-access.md#how-it-works)
+for the transport and permissions.
 
 ## What works
 
 | Feature | Details |
 | --- | --- |
-| WebAssembly decoder presets: P25 Phase 1/2, DMR, NXDN, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA | Recorded-fixture and browser replay coverage; TETRA requires I/Q |
+| Decoder presets | Auto, P25 Phase 1/2, DMR, NXDN48/96, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA (I/Q only) |
 | RTL-SDR, microphone/line-in, WAV, I/Q and network bridge inputs | The [local bridge](bridge/README.md) accepts rtl_tcp and SDR++ audio and supports rigctl |
-| Monitor, signal plots and position map | Includes call and event logs, signal quality, and exact system names such as DMR Tier III · Capacity Max |
-| Audio playback, local WAV recordings, channel maps and talkgroup lists | Browser-local storage and dsd-neo CSV import/export for lists |
-| Heard tab and themes | Heard shows systems, talkgroups and radio IDs; Graphite is the default for System dark |
-| Optional email sign-in and sync | When enabled, sync covers channel maps, talkgroup lists and the theme preference |
-| In-band trunk following and simultaneous voice lanes | Live DMR validated for simultaneous lanes and per-listener talkgroup choice ([#34](https://github.com/ilazim/DSDWeb/issues/34), [#53](https://github.com/ilazim/DSDWeb/issues/53)); P25 in-span voice follow still needs on-air validation |
-| Receiver sharing on LAN and internet | Phone and computer LAN pairing verified; desktop and mobile Remote views support role-scoped audio, live data and plots, event history, alerts, recordings and bandwidth modes |
-| Host controls | Role-scoped receiver controls and radio names, revocation, audit, control lock, persistent bans, health dashboard and Wake Lock |
-| RTL-SDR recovery after a USB fault | Retries on the same authorized dongle when it has an unambiguous serial number |
+| Desktop Monitor and [Heard](docs/guide/HEARD.md) | A responsive console with spectrum and waterfall plots, signal quality, calls, event logs and a position map; Heard lists systems, talkgroups and radio IDs |
+| Audio, recordings and lists | Play decoded audio, save calls as WAV in the browser, and import or export dsd-neo CSV channel maps and talkgroup lists |
+| [Trunk following](docs/guide/TRUNKING_AND_LISTS.md) | In-band follow and opt-in **Simultaneous trunking** with compatible RTL-SDR modes |
+| Receiver sharing | Account-free internet and offline LAN invites; roles govern access to audio, live data and plots, history, recordings and receiver controls. Remote also has alerts and bandwidth modes |
+| Host controls | Manage access, bans, radio names, control locks, audit and receiver health. Use **Share → Receivers → Add receiver** for another source. Wake Lock helps keep a visible host awake on supported browsers |
+| RTL-SDR recovery after a USB fault | Retries on the same authorized dongle when it can be identified by an unambiguous serial number |
+| Optional account sync | Where enabled, email sign-in can sync channel maps, talkgroup lists and the theme preference. [Account settings](apps/web/DEPLOY.md#cloudflare-workers-current-host) are independent of sharing |
 
-## Progress from the start
+Decryption keys stay on your device. Recordings stay in the browser unless you export them or
+share them with permitted clients. See [what stays on the device](https://github.com/ilazim/DSDWeb/wiki/Accounts-Keys-and-Privacy).
 
-| Original phase | Status |
-| --- | --- |
-| 0–1. Feasibility, toolchain, CI and licensing | Wasm decode, RTL-SDR access and audio playback demonstrated; the repository, pinned builds and CI are in place. See the [engine](spikes/engine/RESULTS.md), [audio](spikes/deps/RESULTS.md) and [performance](spikes/perf/RESULTS.md) spike results. |
-| 2–4. Engine, inputs and decoder console | The worker API, five input paths, console, audio, recording, trunking and list editors are available. Batch replay and dedicated RTL-SDR bandwidth and squelch controls are not exposed. |
-| 5–6. Accounts, sync and local keys | Local data, key management and encrypted key-file transfer are available. Email sign-in and sync are optional. Google/GitHub sign-in and full radio/system profile management are not exposed in the app. |
-| 7. Hardening | Fixture tests and short on-air P25 Phase 1 and DMR runs are done. [Ten-minute live runs](https://github.com/ilazim/DSDWeb/issues/37), P25 in-span voice follow, hours-long reliability checks, opt-in crash reporting and broader platform validation remain open. |
-| Original release plan | Production and preview deploy as static assets through CI. The [guide](docs/guide/README.md), [Wiki](https://github.com/ilazim/DSDWeb/wiki), license and notices are public. Offline installation and startup are still pending. |
+## Verification and limits
 
-The production URL was verified with a P25 replay fixture in Chrome and Edge. Account-free sharing
-has fixture coverage for joining as a Listener, receiving replayed calls and revoking access. Two-radio
-validation, wider browser coverage, TURN relay and offline installation remain future work. The Android
-client is planned in Capacitor first, followed by a headless Linux host and a native Kotlin client.
+[The production release](https://github.com/ilazim/DSDWeb/pull/122) includes receiver sharing
+alongside the Heard tab, themes and responsive desktop layout. Phone and computer LAN pairing
+was verified before release. Live DMR checks verified that the control channel kept decoding at
+a fixed tuner center during voice calls ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and
+that two listeners with disjoint talkgroup permissions received only their allowed audio
+([#53](https://github.com/ilazim/DSDWeb/issues/53)). Overlapping calls on distinct carriers were
+verified separately with synthetic replay. Live P25 in-span voice following has yet to be verified.
+See the [Wiki verification and known limits](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap).
 
 ## Screenshots
 
-The production **Monitor** view in Graphite after replaying a P25 Phase 1 I/Q fixture from dsd-neo:
+The desktop **Monitor** in Graphite after replaying a P25 Phase 1 control-channel fixture from dsd-neo:
 
-![Production Monitor in Graphite after replaying a P25 Phase 1 test recording](docs/screenshots/monitor-graphite.jpg)
+![DSDWeb Monitor in Graphite showing a P25 Phase 1 system readout, spectrum, and waterfall after I/Q replay](docs/screenshots/monitor-graphite.jpg)
 
-The same fixture in the other new dark themes:
+The same control-channel replay in other dark themes:
 
 | Steel | Phosphor |
 | --- | --- |
-| ![Monitor in the Steel theme](docs/screenshots/monitor-steel.jpg) | ![Monitor in the Phosphor theme](docs/screenshots/monitor-phosphor.jpg) |
+| ![Steel theme showing the P25 system readout and spectrum](docs/screenshots/monitor-steel.jpg) | ![Phosphor theme showing the P25 spectrum and constellation](docs/screenshots/monitor-phosphor.jpg) |
 
 | Warm night | High contrast |
 | --- | --- |
-| ![Monitor in the Warm night theme](docs/screenshots/monitor-warm-night.jpg) | ![Monitor in the High contrast theme](docs/screenshots/monitor-high-contrast.jpg) |
+| ![Warm night theme showing the P25 control-channel waterfall and decoder panels](docs/screenshots/monitor-warm-night.jpg) | ![High contrast theme showing the P25 spectrum and decoder panels](docs/screenshots/monitor-high-contrast.jpg) |
+
+Monitor after a P25 voice replay:
 
 | Light | Amber | Red |
 | --- | --- | --- |
-| ![Light theme](docs/screenshots/monitor-light.png) | ![Amber theme](docs/screenshots/monitor-amber.png) | ![Red theme](docs/screenshots/monitor-red.png) |
+| ![Light theme showing a decoded P25 call and its event log](docs/screenshots/monitor-light.png) | ![Amber theme showing the P25 call table and signal plots](docs/screenshots/monitor-amber.png) | ![Red theme showing the P25 waterfall and call details](docs/screenshots/monitor-red.png) |
 
 Use the theme picker in the top bar or choose **System** to follow your operating system. **Graphite**
-is the default for System dark. See also [Dark (classic)](docs/screenshots/monitor-dark.png),
+is the default for System dark. Other choices include [the classic dark Monitor theme](docs/screenshots/monitor-dark.png),
 OLED dark and OLED red.
 
 ## Build and test
@@ -120,9 +123,15 @@ Run `corepack pnpm --filter @dsdweb/web dev` for the app. Both Vite dev and prev
 The Node CLI and browser ES module are under `packages/engine/dist/{node,browser}/`, with a `.wasm` next to
 each JavaScript entry point. See [AGENTS.md](AGENTS.md) for patch maintenance and shared-machine job scheduling.
 
+## Acknowledgements
+
+DSDWeb builds on [dsd-neo](https://github.com/arancormonk/dsd-neo) for decoding and replay fixtures,
+[mbelib-neo](https://github.com/arancormonk/mbelib-neo) and [Codec2](https://github.com/drowe67/codec2)
+for digital voice, and [WebRTLSDR](https://github.com/jtarrio/webrtlsdr) for browser USB support.
+See the [third-party notices](THIRD_PARTY_NOTICES.md) for more upstream credits and licensing details.
+
 ## License
 
-DSDWeb is licensed under the GNU General Public License v3.0 or later (see [LICENSE](LICENSE)). See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream attributions and licensing caveats.
+DSDWeb is licensed under the [GNU General Public License v3.0 or later](LICENSE).
 
 Receiving and decoding radio traffic is regulated differently in each country. Check your local laws.
