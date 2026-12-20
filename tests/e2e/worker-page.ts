@@ -135,7 +135,8 @@ async function playWorkerAudio(fixture: string, mode: VoiceMode, sampleRate: num
     engine.audio.muted = true;
     const mutedGain = gain.gain.value;
     engine.audio.muted = false;
-    return { stats, bytes, format, rendered, sourcePeak, exit, playedAtExit, mutedGain, restoredGain: gain.gain.value };
+    return { stats, gaps: engine.audio.diagnostics().gaps, bytes, format, rendered, sourcePeak, exit, playedAtExit,
+      mutedGain, restoredGain: gain.gain.value };
   } finally {
     unexit();
     capture?.disconnect();
@@ -184,7 +185,7 @@ async function playComplexVoice() {
 }
 
 async function playReceiverSpan() {
-  const data = await fetchBytes('/build/test-results/wav/dmr-span.cu8');
+  const data = await fetchBytes('/build/test-results/wav/dmr-span-next.cu8');
   const moduleUrl = '/packages/engine/dist/browser/dsd-neo.mjs';
   const rateHz = 1_152_000;
   const raw = createRawTap();
@@ -207,16 +208,20 @@ async function playReceiverSpan() {
   const grants: { tg: number; slot: number | null; samplePos: number }[] = [];
   control.onLog(line => logs.push(line));
   control.subscribe(['grant'], ({ grant }) => grants.push({ tg: grant.tg, slot: grant.slot, samplePos: Math.floor(samplePos / 144) }));
-  const audio = new Map<string, { lane: string; decoderCallId: string; freqHz: number; tg: number; src: number | null;
+  const audio = new Map<string, { lane: string; generation: number; decoderCallId: string; freqHz: number; tg: number; src: number | null;
     slot: number | null; samplePos: number; lastSamplePos: number }>();
-  const lanes = runReceiverLanes({ control, channelizer, createVoice: () => createEngine({ moduleUrl }),
+  const ended: number[] = [];
+  const lanes = runReceiverLanes({ control, channelizer, createVoice: () => createEngine({ moduleUrl }), policy: { hangtimeMs: 0 },
+    onEvent(event) {
+      if (event.type === 'callEnd' && event.call.startedAtMs !== null) ended.push(event.call.tg);
+    },
     onError(error, lane) { errors.push(`${lane ?? 'control'}: ${error.message}`); },
     onPcm(block, call) {
       if (block.samples.some(value => value !== 0)) {
         const prior = audio.get(block.callId);
         if (prior) { prior.lastSamplePos = Math.max(prior.lastSamplePos, block.samplePos); return; }
-        const { lane, freqHz, tg, src, slot } = call;
-        audio.set(block.callId, { lane, decoderCallId: block.callId, freqHz, tg, src, slot,
+        const { lane, generation, freqHz, tg, src, slot } = call;
+        audio.set(block.callId, { lane, generation, decoderCallId: block.callId, freqHz, tg, src, slot,
           samplePos: block.samplePos, lastSamplePos: block.samplePos });
       }
     },
@@ -252,12 +257,12 @@ async function playReceiverSpan() {
   } satisfies RtlSdrSource & { close(): Promise<void> };
   try {
     await channelizer.setSpectrum(true);
-    await control.start({ input: source, mode: 'dmr', channelMapCsv: 'channel,frequency_hz\n3,600150000\n5,600400000\n' });
-    const until = Date.now() + 4_500;
-    while (Date.now() < until && !errors.length) {
+    await control.start({ input: source, mode: 'dmr', channelMapCsv: 'channel,frequency_hz\n3,600150000\n5,600400000\n7,600325000\n' });
+    const until = Date.now() + 12_000;
+    while (Date.now() < until && !errors.length && ![...audio.values()].some(call => call.tg === 103 && call.lastSamplePos > call.samplePos)) {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    return { audio: [...audio.values()], errors, grants, tunes, logs, peakFrequencies };
+    return { audio: [...audio.values()], ended, errors, grants, tunes, logs, peakFrequencies };
   } finally {
     await Promise.all([lanes.stop(), control.stop()]);
     await source.close();

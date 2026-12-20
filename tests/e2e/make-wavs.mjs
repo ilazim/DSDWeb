@@ -21,6 +21,7 @@ export default function makeWavs() {
   }
   makeSpanFixture(directory);
   makeSpanFixture(directory, { long: true });
+  makeSpanFixture(directory, { next: true });
   // A key made for this run only. It reaches the specs through the environment and is never written to a file or printed.
   process.env.DSDWEB_E2E_AES_KEY = randomBytes(32).toString('hex');
   makeSpanFixture(directory, { long: true, aesKey: process.env.DSDWEB_E2E_AES_KEY });

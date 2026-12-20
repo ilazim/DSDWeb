@@ -18,6 +18,11 @@ for (const fixture of [
       writtenFrames: fixture.frames, overrunFrames: 0, underrunFrames: 0,
       playedFrames: Math.ceil(fixture.frames * fixture.rate / 8000), drained: true,
     });
+    if (fixture.mode === 'dmr') {
+      expect(result.gaps).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'voice-startup', voiceChangedAtMs: expect.any(Number), sampleRate: fixture.rate }),
+      ]));
+    }
     expect(result.rendered.audibleFrames).toBeGreaterThan(1000);
     expect(result.playedAtExit).toBeGreaterThan(fixture.rate / 2);
     expect(result.rendered.peak).toBeGreaterThan(0.01);

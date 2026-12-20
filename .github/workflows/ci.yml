@@ -4,7 +4,7 @@ name: Build and test
 on:
   pull_request:
   push:
-    branches: [main, remote-access]
+    branches: [main, remote-access, fix/radio-qa]
 
 permissions:
   contents: read
@@ -148,7 +148,7 @@ jobs:
       - name: Build the site for deploy
         if: github.event_name == 'push'
         env:
-          VITE_DSDWEB_INTERNET: ${{ github.ref == 'refs/heads/remote-access' && 'on' || 'off' }}
+          VITE_DSDWEB_INTERNET: ${{ (github.ref == 'refs/heads/remote-access' || github.ref == 'refs/heads/fix/radio-qa') && 'on' || 'off' }}
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
         run: |
           project=$(sed -n 's#^VITE_SUPABASE_URL=https://\([a-z0-9]*\)\..*#\1#p' apps/web/.env.production)
@@ -177,13 +177,13 @@ jobs:
             test-results/
           if-no-files-found: ignore
 
-  # main deploys the production site; remote-access deploys a separate preview Worker at
-  # dsdweb-preview.<account>.workers.dev, which never touches production.
+  # Deploy verified push artifacts to their own Worker: production, shared preview, or radio QA.
   deploy:
     needs: verify
     if: >-
       ${{ github.event_name == 'push' &&
-          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/remote-access') }}
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/remote-access' ||
+            github.ref == 'refs/heads/fix/radio-qa') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -207,7 +207,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          WORKER: ${{ github.ref == 'refs/heads/main' && 'dsdweb' || 'dsdweb-preview' }}
+          WORKER: ${{ github.ref == 'refs/heads/main' && 'dsdweb' || (github.ref == 'refs/heads/fix/radio-qa' && 'dsdweb-radio-qa' || 'dsdweb-preview') }}
         # Secrets pasted into the GitHub form can carry a trailing newline or spaces; wrangler rejects them.
         run: |
           CLOUDFLARE_API_TOKEN=$(printf '%s' "$TOKEN" | tr -d '[:space:]')

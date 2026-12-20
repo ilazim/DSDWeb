@@ -56,3 +56,32 @@ it('drops revoked and stale samples while preserving the other slot and resettin
   audio.tick('mix');
   expect(output.at(-1)).toBe(44);
 });
+
+it('identifies missing span PCM separately from the silence padded after a call', () => {
+  let now = 0;
+  const output: { value: number; missing: boolean }[] = [];
+  const audio = createSpanAudio({ now: () => now, pick,
+    output: (samples, _calls, missing = false) => output.push({ value: samples[0], missing }) });
+  audio.offer(block(0, 10), call('voice', 1));
+  audio.offer(block(320, 20), call('voice', 1));
+  now = 200;
+  audio.tick('mix', true);
+  now = 220;
+  audio.tick('mix', false);
+  expect(output).toEqual([
+    { value: 10, missing: false }, { value: 0, missing: true }, { value: 20, missing: false }, { value: 0, missing: false },
+  ]);
+});
+
+it('plays the next carrier even when its first PCM arrives behind the idle playout cursor', () => {
+  let now = 0;
+  const output: number[] = [];
+  const audio = createSpanAudio({ now: () => now, pick, output: samples => output.push(samples[0]) });
+  audio.offer(block(0, 10), call('old', 1));
+  for (now = 160; now < 1200; now += 20) audio.tick('mix');
+  // The lane is warm but its first decodable frame reached the app 250 ms after capture.
+  audio.offer(block(7600, 20), call('next', 2));
+  now += 160;
+  audio.tick('mix');
+  expect(output.filter(Boolean)).toEqual([10, 20]);
+});
