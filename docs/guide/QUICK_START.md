@@ -23,4 +23,6 @@ The app works without an account; data stays in the browser. Account sign-in is 
 
 ## Remote access
 
-Remote Access is not part of the main app; it is the roadmap in [docs/remote-access.md](../remote-access.md).
+To share a receiver, open **Share** and create an invite. The other device opens the link, scans the
+QR code, or pastes the invite key in **Remote**. Use the [HTTPS bridge](../../bridge/README.md#one-step-lan-invites)
+for a LAN without internet. See [receiver sharing](../../README.md#connect-with-one-invite).

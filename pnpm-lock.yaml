@@ -29,6 +29,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@dsdweb/channelizer':
+        specifier: workspace:*
+        version: link:../../packages/channelizer
       '@dsdweb/engine':
         specifier: workspace:*
         version: link:../../packages/engine
@@ -38,15 +41,24 @@ importers:
       '@dsdweb/keys':
         specifier: workspace:*
         version: link:../../packages/keys
+      '@dsdweb/remote':
+        specifier: workspace:*
+        version: link:../../packages/remote
       '@dsdweb/shared':
         specifier: workspace:*
         version: link:../../packages/shared
       '@dsdweb/sync':
         specifier: workspace:*
         version: link:../../packages/sync
+      '@dsdweb/trunking':
+        specifier: workspace:*
+        version: link:../../packages/trunking
       '@radix-ui/react-switch':
         specifier: ^1.4.4
         version: 1.4.4(@types/react-dom@19.2.3(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+      qrcode-generator:
+        specifier: 2.0.4
+        version: 2.0.4
       react:
         specifier: 19.2.4
         version: 19.2.4
@@ -91,6 +103,12 @@ importers:
         specifier: ^4.1.1
         version: 4.1.1(vite@7.3.1(@types/node@24.10.15)(jiti@2.7.0)(lightningcss@1.33.0))
 
+  packages/channelizer:
+    dependencies:
+      '@dsdweb/shared':
+        specifier: workspace:*
+        version: link:../shared
+
   packages/engine:
     dependencies:
       '@dsdweb/shared':
@@ -99,6 +117,9 @@ importers:
 
   packages/inputs:
     dependencies:
+      '@dsdweb/channelizer':
+        specifier: workspace:*
+        version: link:../channelizer
       '@dsdweb/shared':
         specifier: workspace:*
         version: link:../shared
@@ -129,6 +150,22 @@ importers:
         specifier: 6.2.9
         version: 6.2.9
 
+  packages/remote:
+    dependencies:
+      '@dsdweb/shared':
+        specifier: workspace:*
+        version: link:../shared
+      idb:
+        specifier: 8.0.4
+        version: 8.0.4
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      fake-indexeddb:
+        specifier: 6.2.9
+        version: 6.2.9
+
   packages/shared:
     dependencies:
       zod:
@@ -153,6 +190,12 @@ importers:
       fake-indexeddb:
         specifier: 6.2.9
         version: 6.2.9
+
+  packages/trunking:
+    dependencies:
+      '@dsdweb/shared':
+        specifier: workspace:*
+        version: link:../shared
 
 packages:
 
@@ -1304,6 +1347,9 @@ packages:
   punycode@2.3.1:
     resolution: {integrity: sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==}
     engines: {node: '>=6'}
+
+  qrcode-generator@2.0.4:
+    resolution: {integrity: sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==}
 
   react-dom@19.2.4:
     resolution: {integrity: sha512-AXJdLo8kgMbimY95O2aKQqsz2iWi9jMgKJhRBAxECE4IFxfcazB2LmzloIoibJI3C12IlY20+KFaLv+71bUJeQ==}
@@ -2506,6 +2552,8 @@ snapshots:
       react-is: 17.0.2
 
   punycode@2.3.1: {}
+
+  qrcode-generator@2.0.4: {}
 
   react-dom@19.2.4(react@19.2.4):
     dependencies:

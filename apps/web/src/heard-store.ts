@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiTelemetry, SyncRow } from '@dsdweb/shared';
 import { create } from 'zustand';
-import { emptyHeard, hearCall, hearEvent, hearSystem, type HeardBook, type HearSession, type HeardResult } from './heard';
+import { emptyHeard, hearCall, hearEvent, hearSystem, type HeardBook, type HeardCalls, type HearSession, type HeardResult } from './heard';
 
-type HeardMessage = ApiTelemetry<'call' | 'event' | 'system'>;
+type HeardMessage = ApiTelemetry<'event' | 'system'> | HeardCalls;
 
 interface HeardState {
   book: HeardBook;
@@ -53,7 +53,7 @@ function schedule() {
 
 /** Start a new decode with an empty slot history, without touching saved data. */
 export function resetHeardSession() {
-  for (const key of Object.keys(session)) delete session[Number(key)];
+  for (const key of Object.keys(session)) delete session[key];
   current = undefined;
 }
 
@@ -79,8 +79,7 @@ export async function loadHeard() {
 export async function clearHeard() {
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined; }
   dirty.clear();
-  for (const key of Object.keys(session)) delete session[Number(key)];
-  current = undefined;
+  resetHeardSession();
   useHeard.setState({ book: emptyHeard(), loaded: true });
   const db = await open();
   if (db) {

@@ -11,12 +11,18 @@ const headers = {
 };
 
 export default defineConfig({
+  define: { __E2E__: JSON.stringify(process.env.DSDWEB_E2E === '1') },
   plugins: [react(), tailwind(), viteStaticCopy({
-    targets: ['@dsdweb/engine/browser', '@dsdweb/engine/browser/wasm'].map((artifact) => ({
-      src: normalizePath(fileURLToPath(import.meta.resolve(artifact))),
-      dest: 'engine',
-      rename: { stripBase: true },
-    })),
+    targets: [
+      ...['@dsdweb/engine/browser', '@dsdweb/engine/browser/wasm',
+        '@dsdweb/engine/browser/voice', '@dsdweb/engine/browser/voice/wasm'].map((artifact) => ({
+        src: normalizePath(fileURLToPath(import.meta.resolve(artifact))),
+        dest: 'engine',
+        rename: { stripBase: true as const },
+      })),
+      { src: normalizePath(fileURLToPath(new URL('../../LICENSES/qrcode-generator-MIT.txt', import.meta.url))),
+        dest: 'licenses', rename: { stripBase: true as const } },
+    ],
   })],
   server: { headers },
   preview: { headers },

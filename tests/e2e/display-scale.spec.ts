@@ -32,7 +32,7 @@ test('desktop controls scale with usable viewport space and remain reachable in 
   await expect(source).toBeInViewport();
   await page.getByRole('tab', { name: 'Monitor' }).focus();
   await page.keyboard.press('End');
-  await expect(page.getByRole('tab', { name: 'Keys' })).toBeFocused();
+  await expect(page.getByRole('tab', { name: 'Remote' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(page.getByLabel('Color theme')).toBeFocused();
   await expect(page.getByLabel('Color theme')).toBeInViewport();

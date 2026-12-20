@@ -11,5 +11,5 @@ export { detectInputCapabilities } from './capabilities';
 export { openMicrophone, type MicrophoneInput } from './microphone';
 export { RtlSdrInput } from './rtl-sdr';
 export { BridgeInput, defaultBridgeUrl } from './bridge';
-export type { RtlStatus } from './rtl-runtime';
+export type { RtlControlDiagnostic, RtlStatus } from './rtl-runtime';
 export type { RtlSdrSettings } from '@dsdweb/shared';

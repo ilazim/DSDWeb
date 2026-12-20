@@ -15,6 +15,7 @@ this summary does not replace upstream per-file notices or resolve the caveats b
 | @jtarrio/webrtlsdr | [WebRTLSDR](https://github.com/jtarrio/webrtlsdr) 3.0.7, [Apache-2.0](LICENSES/Apache-2.0.txt). Used in the `@dsdweb/inputs` RTL-SDR worker and the feasibility spike. |
 | Gorilla WebSocket | [v1.5.3](https://github.com/gorilla/websocket/tree/v1.5.3), [BSD-2-Clause](LICENSES/gorilla-websocket-BSD-2-Clause.txt). WebSocket framing in `dsdweb-bridge`. |
 | Cascadia Mono | [Cascadia Mono](https://github.com/microsoft/cascadia-code) Latin WOFF2 subsets (400, 700) from [@fontsource/cascadia-mono](https://fontsource.org/fonts/cascadia-mono) 5.3.1, [OFL-1.1](LICENSES/CascadiaMono-OFL-1.1.txt). Served from the app's own origin. |
+| QR Code Generator | [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4, [MIT](LICENSES/qrcode-generator-MIT.txt), copyright Kazuhiko Arase. Draws receiver invite QR codes in the browser. |
 
 ## Open licensing questions
 

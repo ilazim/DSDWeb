@@ -20,7 +20,7 @@ defaults:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       EM_CACHE: ${{ github.workspace }}/build/emscripten-cache
       CMAKE_BUILD_PARALLEL_LEVEL: 4
@@ -98,7 +98,17 @@ jobs:
         run: pnpm build:engine 2>&1 | tee build/test-results/engine.log
       - name: Build web app
         id: web
+        env:
+          VITE_DSDWEB_INTERNET: 'on'
+          VITE_DSDWEB_ACCOUNTS: 'off'
         run: pnpm build 2>&1 | tee build/test-results/web.log
+      - name: Check that the production bundle has no test hooks
+        id: hooks
+        run: |
+          if grep -rlE 'dsdwebRemote|dsdweb\.remote\.(debug|lockIdleMs)' apps/web/dist; then
+            echo "Test hooks are in the production bundle." >&2
+            exit 1
+          fi
       - name: Typecheck
         id: types
         run: pnpm typecheck 2>&1 | tee build/test-results/types.log
@@ -136,19 +146,14 @@ jobs:
       - name: Playwright tests
         id: playwright
         run: pnpm test:e2e 2>&1 | tee build/test-results/playwright.log
-      # Account sign-in ships only when the repository variable DSDWEB_ACCOUNTS is "on".
+      # Internet sharing needs the public browser DB config on both sites. Keep the account UI on
+      # preview unless explicitly disabled, so existing account receivers can be linked to their browsers.
       - name: Build the site for deploy
         if: github.event_name == 'push'
         env:
-          DSDWEB_ACCOUNTS: ${{ vars.DSDWEB_ACCOUNTS }}
-        run: |
-          project=$(sed -n 's#^VITE_SUPABASE_URL=https://\([a-z0-9]*\)\..*#\1#p' apps/web/.env.production)
-          if [ "$DSDWEB_ACCOUNTS" != on ]; then rm apps/web/.env.production; fi
-          pnpm build
-          if [ "$DSDWEB_ACCOUNTS" != on ] && [ -n "$project" ] && grep -rq "$project" apps/web/dist; then
-            echo "The account settings are in a build that should hide accounts." >&2
-            exit 1
-          fi
+          VITE_DSDWEB_INTERNET: 'on'
+          VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
+        run: pnpm build
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
@@ -168,8 +173,7 @@ jobs:
             test-results/
           if-no-files-found: ignore
 
-  # main deploys the production site; remote-access deploys a separate preview Worker at
-  # dsdweb-preview.<account>.workers.dev, which never touches production.
+  # Deploy verified push artifacts to their own Worker: production or shared preview.
   deploy:
     needs: verify
     if: >-

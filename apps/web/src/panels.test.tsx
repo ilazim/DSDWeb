@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
 import { ReceiverPanel, SystemPanel, systemTypeLabel, vendorLabel } from './receiver-panel';
-import { appendLog, receive, startReceiver, useReceiver } from './receiver-store';
+import { appendLog, createReceiver, receive, startReceiver, useReceiver } from './receiver-store';
 import { QualityPanel } from './quality-panel';
 import { PositionMap } from './position-map';
 import { wavHeader } from './recordings';
@@ -20,6 +20,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
   startReceiver();
+});
+
+it('retains a radio scope on the same ended call, but does not give it to another call using the same source ID', () => {
+  const store = createReceiver();
+  const call = { slot: 0, state: 2 as const, protocol_label: 'P25p1', tg_id: 10, src_id: 42, call_epoch: '1' };
+  receive({ type: 'call', seq: 1, slots: [{ ...call, radio_scope: 'P25 BEE00-125' }] }, store);
+  receive({ type: 'call', seq: 2, slots: [{ ...call, state: 3 }] }, store);
+  expect(store.getState().calls[0].radio_scope).toBe('P25 BEE00-125');
+  receive({ type: 'call', seq: 3, slots: [{ ...call, state: 3, call_epoch: '2' }] }, store);
+  expect(store.getState().calls[0].radio_scope).toBeUndefined();
 });
 
 it('shows measured quality and distinguishes missing RF readings from zero', () => {
@@ -341,7 +351,8 @@ it('keeps the plots setting on by default and remembers turning it off', async (
 });
 
 it('updates audio gain and mute and displays buffer counters', async () => {
-  const audio: EngineAudio = { attach: vi.fn(), detach: vi.fn(), volume: 1, muted: false,
+  const audio: EngineAudio = { attach: vi.fn(), detach: vi.fn(), volume: 1, muted: false, ringFill: 0,
+    diagnostics: () => ({ stats: audio.stats, gaps: [], missingPcmFrames: 0, estimatedUnderrunFrames: 0 }),
     stats: { writtenFrames: 10, underrunFrames: 7, overrunFrames: 5, playedFrames: 3, drained: true } };
   render(<AudioPanel audio={audio} error="" />);
   fireEvent.change(screen.getByRole('slider', { name: 'Volume' }), { target: { value: '0.25' } });

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test } from '@playwright/test';
-import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { mockRadioWorker } from './fake-radio';
 
 test('app connects the fake microphone, decodes and releases the track on Stop', async ({ page }, info) => {
   await page.addInitScript(() => {
@@ -41,17 +39,7 @@ test('app connects RTL-SDR, updates live controls and recovers on retune', async
     });
     Object.defineProperty(navigator, 'usb', { value: usb });
   });
-  // Feed the existing fake USB runtime into the production app's radio worker entry point.
-  const resolveWeb = createRequire(new URL('../../apps/web/package.json', import.meta.url));
-  const { build } = await import(new URL('./dist/node/index.js', pathToFileURL(resolveWeb.resolve('vite/package.json'))).href);
-  const bundle = await build({ configFile: false, logLevel: 'error', build: {
-    write: false, lib: { entry: resolve('tests/e2e/fake-radio.worker.ts'), formats: ['es'] },
-  } });
-  const { code } = bundle[0].output.find((chunk: { type: string }) => chunk.type === 'chunk');
-  await page.route(/\/assets\/rtl\.worker-[^/]+\.js$/, (route) => route.fulfill({
-    headers: { 'Cross-Origin-Embedder-Policy': 'require-corp' },
-    contentType: 'text/javascript', body: code,
-  }));
+  await mockRadioWorker(page);
   await page.goto(String(info.config.metadata.previewURL));
   await page.getByLabel('Input source').selectOption('rtl-sdr');
   await expect(page.getByRole('option', { name: 'Fake RTL-SDR · test' })).toBeAttached();

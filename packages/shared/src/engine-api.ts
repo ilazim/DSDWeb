@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Protocol v1, from third_party/dsd-neo/docs/api.md.
-export type ApiTopic = 'call' | 'event' | 'system' | 'metrics' | 'quality' | 'status' | 'result' | 'positions';
+import type { TypedGrant } from './multi-decoder';
+
+export type ApiTopic = 'call' | 'event' | 'system' | 'metrics' | 'quality' | 'status' | 'result' | 'positions' | 'grant';
 
 export interface ApiWelcome {
   type: 'welcome';
@@ -23,7 +25,12 @@ export interface CallSlot {
   name?: string;
   src_text?: string;
   src_label?: string;
+  /** Decoder-side lookup scope; never forwarded to remote clients. */
+  radio_scope?: string;
+  call_epoch?: string;
   enc?: boolean;
+  /** Host-set, never from the decoder's call topic: the host is delivering this call's decrypted audio (a key is applied). */
+  decryptable?: boolean;
   algid?: number;
   kid?: number;
   frequency_hz?: number;
@@ -39,6 +46,8 @@ export interface ApiEventRow {
   push: number;
   category: number;
   source_id: number;
+  radio_scope?: string;
+  src_label?: string;
   target_id: number;
   src_str: string;
   tgt_str: string;
@@ -100,6 +109,7 @@ export interface ApiTelemetryByTopic {
     & ({ available: false } | { available: true; protocol: string; tunable: boolean;
         trunking?: boolean; trunk_tuned?: boolean; cc_freq_hz?: number; vc_freq_hz?: number; inband?: InbandStatus | null });
   event: { type: 'event'; seq: number; update: boolean; row: ApiEventRow };
+  grant: { type: 'grant'; grant: TypedGrant };
   metrics: { type: 'metrics'; seq: number; available?: boolean; snr_db?: number | null;
     auto_ppm_enabled?: boolean; auto_ppm_locked?: boolean; auto_ppm_locked_ppm?: number | null;
     decode_health?: { p25p1_fec_ok: number; p25p1_fec_err: number; p25p2_facch_ok: number; p25p2_facch_err: number;

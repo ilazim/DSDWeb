@@ -16,7 +16,7 @@ This guide describes the app as deployed on `main`.
 
 - The app works without an account; data stays in the browser.
 - Account sign-in is optional. It is not enabled on the live site. Setup is described in [supabase/README.md](../../supabase/README.md).
-- Remote Access is not part of the main app. It is the roadmap in [docs/remote-access.md](../remote-access.md).
+- Use **Share** to invite clients and **Remote** to connect. See [receiver sharing](../remote-access.md).
 
 Detailed setup pages:
 

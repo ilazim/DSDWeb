@@ -50,8 +50,9 @@ export interface HeardSystem {
 }
 
 export type HeardBook = Record<string, HeardSystem>;
-/** The call each slot is currently counting, so one transmission is counted once. */
-export type HearSession = Record<number, string>;
+/** The calls in the last snapshot, so one transmission is counted once. */
+export type HearSession = Record<string, string>;
+export type HeardCalls = ApiTelemetry<'call'> & { slots: (CallSlot & { callId?: string })[] };
 
 export interface HeardResult {
   book: HeardBook;
@@ -202,21 +203,22 @@ export function hearSystem(book: HeardBook, message: ApiTelemetry<'system'>, now
   return { book: next, keys: [...changed] };
 }
 
-/** Fold a call snapshot into the book, counting each active transmission once per slot. */
-export function hearCall(book: HeardBook, message: ApiTelemetry<'call'>, now: number, session: HearSession, current?: string): HeardResult {
+/** Fold a call snapshot into the book, counting each active transmission once. */
+export function hearCall(book: HeardBook, message: HeardCalls, now: number, session: HearSession, current?: string): HeardResult {
   const next = { ...book };
   const changed = new Set<string>();
+  const active = new Set<string>();
   for (const call of message.slots) {
-    if (call.state === 1) { delete session[call.slot]; continue; }
+    if (call.state === 1) continue;
     const code = codeOfCall(call);
     const family = familyOf(call.protocol_label) || (code ? code.kind === 3 ? 2 : code.kind === 1 ? 1 : code.kind === 2 ? 3 : 0 : 0);
-    if (!family) { if (call.state === 3) delete session[call.slot]; continue; }
+    if (!family) continue;
     const protocol = call.protocol_label || protocolOf(family);
     const key = resolveKey(next, protocol, undefined, code, current);
     const counted = call.state === 2 && Boolean(call.tg_id || call.src_id);
-    const signature = `${call.tg_id}:${call.src_id}`;
-    const isNew = counted && session[call.slot] !== signature;
-    if (call.state === 3) delete session[call.slot];
+    const track = call.callId === undefined ? `slot:${call.slot}` : `span:${call.callId}`;
+    const signature = call.callId ?? call.call_epoch ?? `${call.tg_id}:${call.src_id}`;
+    const isNew = counted && session[track] !== signature;
     if (!counted && call.state !== 3) continue;
     if (!call.tg_id && !call.src_id) continue;
     const system = copy(touch(next, key, protocol, family, now));
@@ -258,10 +260,14 @@ export function hearCall(book: HeardBook, message: ApiTelemetry<'call'>, now: nu
       system.radios[call.src_id] = entry;
     }
 
-    if (isNew) session[call.slot] = signature;
+    if (counted) {
+      active.add(track);
+      session[track] = signature;
+    }
     next[key] = system;
     changed.add(key);
   }
+  for (const track of Object.keys(session)) if (!active.has(track)) delete session[track];
   return { book: next, keys: [...changed] };
 }
 
