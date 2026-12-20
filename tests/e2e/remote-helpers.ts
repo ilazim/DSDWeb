@@ -128,7 +128,7 @@ export async function openShare(host: Page) {
   if (await offline.count()) await offline.click();
 }
 
-export const remoteControls = (client: Page) => client.locator('summary').filter({ has: client.getByText('Controls', { exact: true }) });
+export const remoteTab = (client: Page, name: string) => client.getByRole('tablist', { name: 'Remote client views' }).getByRole('tab', { name, exact: true });
 
 export async function enterInvite(client: Page, invite: string) {
   await client.getByLabel('Invite key or link').evaluate((field, key) => {

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { recordingMetadataSchema, type RecordingMetadata } from '@dsdweb/remote';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { remoteConnection, useRemote } from './remote-client';
 import { Head } from './ui';
 
 const emptyPage = { items: [] } as { items: RecordingMetadata[]; next?: number };
 
-export function RemoteRecordings() {
+export function RemoteRecordings({ onAvailability, visible = true }: { onAvailability?: (allowed: boolean) => void; visible?: boolean } = {}) {
   const client = remoteConnection();
   const initialAllowed = useRemote((view) => view.role?.permissions.includes('history.recordings') ?? false);
-  const [allowed, setAllowed] = useState(initialAllowed);
+  const [allowed, setAllowed] = useState(() => initialAllowed && !onAvailability);
   const [page, setPage] = useState(emptyPage);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -18,33 +18,42 @@ export function RemoteRecordings() {
   const url = useRef<string>(undefined);
   const player = useRef<HTMLAudioElement>(null);
 
+  const reset = useCallback(() => {
+    work.current?.abort();
+    work.current = undefined;
+    stopPlayback(player.current);
+    if (url.current) URL.revokeObjectURL(url.current);
+    url.current = undefined;
+  }, []);
+
   useEffect(() => {
     if (!client) return;
     let active = true;
     let changed = false;
-    const reset = () => {
-      work.current?.abort();
-      work.current = undefined;
-      stopPlayback(player.current);
-      if (url.current) URL.revokeObjectURL(url.current);
-      url.current = undefined;
-    };
     const stop = client.onRecordingAccess((canBrowse) => {
       changed = true;
       reset();
       setAllowed(canBrowse);
+      onAvailability?.(canBrowse);
       setPage(emptyPage);
       setPlayback(undefined);
       setBusy('');
       setError('');
     });
     void client.watchRecordings().then((canBrowse) => {
-      if (active && !changed) setAllowed(canBrowse);
+      if (active && !changed) { setAllowed(canBrowse); onAvailability?.(canBrowse); }
     }, () => {
-      if (active && !changed) setAllowed(false);
+      if (active && !changed) { setAllowed(false); onAvailability?.(false); }
     });
     return () => { active = false; stop(); reset(); };
-  }, [client]);
+  }, [client, onAvailability, reset]);
+
+  useEffect(() => {
+    if (visible) return;
+    reset();
+    setPlayback(undefined);
+    setBusy('');
+  }, [visible, reset]);
 
   async function run(message: string, action: (signal: AbortSignal) => Promise<void>) {
     if (work.current) return;

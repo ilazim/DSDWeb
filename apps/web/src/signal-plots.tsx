@@ -274,12 +274,14 @@ export interface RemotePlotFrames {
   markers?: readonly ChannelMarker[];
 }
 
+export type RemotePlot = 'spectrum' | 'waterfall' | 'constellation' | 'eye';
+
 /**
  * The local plots fed by frames off the unreliable spectrum channel instead of a decoder tap.
  * Each new spectrum frame redraws the line and scrolls one waterfall row, so the history lives
  * only in the canvas; clearing the frames (mode or receiver switch) clears every canvas.
  */
-export function RemotePlots({ spectrum, waterfall, constellation, eye, samplesPerSymbol, spanHz, centerHz, markers = [] }: RemotePlotFrames) {
+export function RemotePlots({ spectrum, waterfall, constellation, eye, samplesPerSymbol, spanHz, centerHz, markers = [], plot }: RemotePlotFrames & { plot?: RemotePlot }) {
   const spectrumRef = useRef<HTMLCanvasElement>(null);
   const waterfallRef = useRef<HTMLCanvasElement>(null);
   const constellationRef = useRef<HTMLCanvasElement>(null);
@@ -322,7 +324,7 @@ export function RemotePlots({ spectrum, waterfall, constellation, eye, samplesPe
     readPalette();
     if (!constellation) grid(ctx, 4, 4);
     else if (constellation.some((value) => value !== 0)) drawConstellation(ctx, constellation);
-  }, [constellation]);
+  }, [constellation, plot]);
 
   useEffect(() => {
     const ctx = eyeRef.current?.getContext('2d');
@@ -332,25 +334,25 @@ export function RemotePlots({ spectrum, waterfall, constellation, eye, samplesPe
     else if (samplesPerSymbol && samplesPerSymbol > 0 && eye.length > 2 * samplesPerSymbol && eye.some((value) => value !== 0)) {
       drawEye(ctx, eye, samplesPerSymbol);
     }
-  }, [eye, samplesPerSymbol]);
+  }, [eye, samplesPerSymbol, plot]);
 
   return <>
-    <section className="plot-strip" aria-labelledby="remote-signal-plots-title">
+    <section className="plot-strip" aria-labelledby="remote-signal-plots-title" hidden={plot === 'constellation' || plot === 'eye'}>
       <h2 id="remote-signal-plots-title" className="sr-only">Signal plots</h2>
-      <canvas ref={spectrumRef} className="spectrum" role="img" aria-label="Spectrum" width={1024} height={112}
+      <canvas ref={spectrumRef} className="spectrum" role="img" aria-label="Spectrum" width={1024} height={112} hidden={plot === 'waterfall'}
         title={`${bottomDb} to +${topDb} dB relative`} />
       <div className="axis" aria-hidden="true">
         {spanHz ? axisLabels(spanHz, centerHz).map((label, i) => <span key={i} style={{ left: `${i * 25}%` }}>{label}</span>)
           : <span style={{ left: 0 }}>No samples</span>}
       </div>
-      <canvas ref={waterfallRef} className="waterfall" role="img" aria-label="Waterfall" width={1024} height={132} />
+      <canvas ref={waterfallRef} className="waterfall" role="img" aria-label="Waterfall" width={1024} height={132} hidden={plot === 'spectrum'} />
     </section>
-    <div className="split">
-      <section aria-label="Constellation">
+    <div className={plot ? undefined : 'split'} hidden={plot === 'spectrum' || plot === 'waterfall'}>
+      <section aria-label="Constellation" hidden={plot === 'eye'}>
         <div className="head"><h2>Constellation</h2><span className="aside muted">I / Q</span></div>
         <canvas ref={constellationRef} className="scope" role="img" aria-label="Constellation" width={212} height={150} />
       </section>
-      <section aria-label="Eye">
+      <section aria-label="Eye" hidden={plot === 'constellation'}>
         <div className="head"><h2>Eye</h2><span className="aside muted">{samplesPerSymbol ? `${samplesPerSymbol} sps` : '2 symbols'}</span></div>
         <canvas ref={eyeRef} className="scope eye" role="img" aria-label="Eye diagram" width={212} height={84} />
       </section>
