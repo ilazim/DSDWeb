@@ -20,8 +20,10 @@ export default defineConfig({
         dest: 'engine',
         rename: { stripBase: true as const },
       })),
-      { src: normalizePath(fileURLToPath(new URL('../../LICENSES/qrcode-generator-MIT.txt', import.meta.url))),
-        dest: 'licenses', rename: { stripBase: true as const } },
+      ...['qrcode-generator-MIT.txt', 'Apache-2.0.txt', 'xlsx-format-NOTICE.txt'].map((file) => ({
+        src: normalizePath(fileURLToPath(new URL(`../../LICENSES/${file}`, import.meta.url))),
+        dest: 'licenses', rename: { stripBase: true as const },
+      })),
     ],
   })],
   server: { headers },

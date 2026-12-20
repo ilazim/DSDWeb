@@ -21,6 +21,7 @@
     "qrcode-generator": "2.0.4",
     "react": "19.2.4",
     "react-dom": "19.2.4",
+    "xlsx-format": "2.5.0",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

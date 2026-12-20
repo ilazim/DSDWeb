@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from 'react';
 import { clearHeard, heardTalkgroupRow, useHeard } from './heard-store';
-import { encryptionFlag, type HeardSystem, type HeardTalkgroup } from './heard';
+import { encryptionFlag, systemLabel, type HeardSystem, type HeardTalkgroup } from './heard';
 import { saveTalkgroup, selectGroup, useLists } from './lists-store';
 import { Head, Outcome, Readout, Row, mhz, useRunner } from './ui';
 
@@ -11,16 +11,6 @@ const clock = (ms: number) => ms ? new Date(ms).toLocaleString() : '—';
 const siteOf = (system: HeardSystem) => system.family === 1
   ? system.dmrSite != null ? String(system.dmrSite) : system.siteText || '—'
   : system.site != null ? String(system.site) : system.siteText || '—';
-
-export function systemLabel(system: HeardSystem) {
-  const name = system.type || system.protocol || 'Unknown';
-  const detail = system.family === 2
-    ? system.nac != null ? `NAC ${hex(system.nac, 3)}` : undefined
-    : system.family === 1
-      ? system.colorCode != null ? `CC ${system.colorCode}` : undefined
-      : undefined;
-  return detail ? `${name} · ${detail}` : name;
-}
 
 function systemFacts(system: HeardSystem): [string, string][] {
   const facts: ([string, string] | undefined)[] = [
@@ -72,6 +62,14 @@ export function HeardPage() {
   const canAdd = (talkgroup: HeardTalkgroup) => Boolean(group && !busy
     && !group.rows.some((row) => row.selector === String(talkgroup.id)));
 
+  function exportExcel() {
+    const snapshot = useHeard.getState().book;
+    void run(async () => {
+      const { downloadHeardWorkbook } = await import('./heard-export');
+      await downloadHeardWorkbook(snapshot);
+    }, 'Downloaded Heard workbook.');
+  }
+
   function add(talkgroup: HeardTalkgroup) {
     if (!group) return;
     const position = group.rows.reduce((highest, row) => Math.max(highest, row.position), -1) + 1;
@@ -85,6 +83,8 @@ export function HeardPage() {
       <section aria-labelledby="heard-systems-title">
         <Head title="Systems heard" id="heard-systems-title">
           <span className="muted">{systems.length}</span>
+          <button type="button" className="btn small" disabled={busy || !loaded || !systems.length}
+            onClick={exportExcel}>Export to Excel</button>
           <button type="button" className="btn small" disabled={busy || (!systems.length)}
             onClick={() => void run(clearHeard, 'Cleared heard data.')}>Clear</button>
         </Head>
