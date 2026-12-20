@@ -91,7 +91,7 @@ test.describe('hosted internet sharing', () => {
       clientContext = context;
       await expect(client.getByRole('button', { name: 'Local storage · Not signed in' })).toBeVisible();
       if (backend) {
-        const status = client.getByRole('status');
+        const status = client.getByRole('region', { name: 'Connect with an invite', exact: true }).getByRole('status');
         await expect(status).toContainText('The receiver answered. Checking the WebRTC connection…', { timeout: 25_000 });
         releaseAnswer();
         await expect(status).toContainText('The receiver answered, but the WebRTC connection failed.');
@@ -112,7 +112,8 @@ test.describe('hosted internet sharing', () => {
           'turn:relay.example.test:3478?transport=udp', 'turns:relay.example.test:5349?transport=tcp'] };
         expect(await iceConfig(host)).toEqual(expected);
         expect(await iceConfig(client)).toEqual(expected);
-        await expect(host.getByRole('table', { name: 'Active clients' }).getByRole('cell', { name: /^(Host|srflx)/ })).toBeVisible();
+        const activeClient = host.getByRole('table', { name: 'Active clients' }).getByRole('row', { name: /Browser.*Listener.*Weekend shift/ });
+        await expect(activeClient.getByRole('cell', { name: /^(?:Host|srflx)\b/ })).toBeVisible();
       }
 
       const copy = await openApp(browser, invite.href, false, undefined, undefined, backend?.intercept);
