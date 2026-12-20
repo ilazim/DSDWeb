@@ -49,10 +49,14 @@ export async function importList(kind: 'channels' | 'groups', file: File) {
   }
   const entries = importGroupListCsv(csv);
   if (!entries.length) throw new Error('The group list contains no rows.');
+  return saveGroupList(name, entries);
+}
+
+export async function saveGroupList(name: string, entries: readonly TalkgroupEntry[]) {
   groupCsv(entries);
   return withLocalLists(async (store) => {
     const list_id = crypto.randomUUID();
-    // Publish the list only after its rows are committed. Failed imports never become selectable.
+    // Publish the list only after its rows are committed so a failed save never becomes selectable.
     const ids: string[] = [];
     try {
       for (const [position, entry] of entries.entries()) {

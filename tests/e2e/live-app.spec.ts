@@ -2,6 +2,64 @@
 import { expect, test } from '@playwright/test';
 import { mockRadioWorker } from './fake-radio';
 
+test('creates a group list with its first talkgroup without CSV', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const device = { productName: 'Fake RTL-SDR', serialNumber: 'fixture', vendorId: 0x0bda, productId: 0x2838 };
+    const usb = Object.assign(new EventTarget(), { getDevices: async () => [device] });
+    Object.defineProperty(navigator, 'usb', { value: usb });
+  });
+  await mockRadioWorker(page);
+  await page.goto(String(info.config.metadata.previewURL));
+  await page.getByRole('tab', { name: 'Talkgroups' }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Talkgroups' });
+  const lists = panel.getByLabel('Group list', { exact: true });
+  const editor = panel.getByRole('list', { name: 'Talkgroup list editor' });
+  const apply = panel.getByRole('button', { name: 'Apply lists' });
+  await expect(lists.getByRole('option')).toHaveCount(1);
+  await expect(apply).toBeDisabled();
+
+  await panel.getByRole('button', { name: 'New group list' }).click();
+  const form = panel.getByRole('form', { name: 'New group list' });
+  await form.getByLabel('Group list name').fill('Fixture group list');
+  await form.getByLabel('First talkgroup ID').fill('not an ID');
+  await form.getByRole('button', { name: 'Save group list' }).click();
+  await expect(panel.getByRole('alert')).toHaveText('Enter a valid talkgroup ID.');
+  await expect(lists.getByRole('option')).toHaveCount(1);
+
+  await form.getByLabel('First talkgroup ID').fill('101');
+  await form.getByLabel('Talkgroup name (optional)').fill('Test dispatch');
+  await form.getByRole('button', { name: 'Save group list' }).click();
+  await expect(panel.getByText('Saved group list.')).toBeVisible();
+  await expect(lists.locator('option:checked')).toHaveText('Fixture group list');
+  await expect(editor.getByText('101 Test dispatch · Allow')).toBeVisible();
+
+  await page.reload();
+  await page.getByRole('tab', { name: 'Talkgroups' }).click();
+  await lists.selectOption({ label: 'Fixture group list' });
+  await expect(editor.getByText('101 Test dispatch · Allow')).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Monitor' }).click();
+  const monitorTrunking = page.getByRole('region', { name: 'Trunking', exact: true });
+  await expect(monitorTrunking.getByLabel('Group list', { exact: true }).locator('option:checked')).toHaveText('Fixture group list');
+  await page.getByLabel('Input source').selectOption('rtl-sdr');
+  await page.getByLabel('RTL-SDR device').selectOption('fixture');
+  await page.getByLabel('Decode mode').selectOption('p25-phase1');
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await expect(page.getByRole('status')).toHaveText('Decoding');
+  await page.getByRole('tab', { name: 'Talkgroups' }).click();
+  await apply.click();
+  await expect(panel.getByText('List changes queued. Check decoder status for the import result.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Monitor' }).click();
+  await expect(page.getByText('Applied: Group list imported -> 1 row', { exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Talkgroups' }).click();
+
+  await panel.getByLabel('Import group list CSV').setInputFiles({ name: 'fixture-groups.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('id,mode,name\n102,A,Test mutual aid\n') });
+  await expect(panel.getByText('Saved fixture-groups.csv in this browser.')).toBeVisible();
+  await expect(lists.locator('option:checked')).toHaveText('fixture-groups.csv');
+  await expect(editor.getByText('102 Test mutual aid · Allow')).toBeVisible();
+});
+
 test('app connects the fake microphone, decodes and releases the track on Stop', async ({ page }, info) => {
   await page.addInitScript(() => {
     const original = MediaStreamTrack.prototype.stop;

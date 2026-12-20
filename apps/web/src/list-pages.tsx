@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { CallSlot, SyncRow } from '@dsdweb/shared';
-import { useState } from 'react';
+import { talkgroupEntrySchema, type CallSlot, type SyncRow } from '@dsdweb/shared';
+import { useState, type FormEvent } from 'react';
 import { ChannelRows } from './channel-map-rows';
 import { SpanPlanPanel } from './span-plan-panel';
-import { deleteChannelMap, importIntoLists, saveChannelMap, saveTalkgroup, selectGroup, selectMap, useLists } from './lists-store';
+import { createGroupList, deleteChannelMap, importIntoLists, saveChannelMap, saveTalkgroup, selectGroup, selectMap, useLists } from './lists-store';
 import { useReceiver } from './receiver-store';
 import { applySelectedLists, queued, useTrunk, type TrunkProps } from './trunking-panel';
 import { channelCsv, groupCsv } from './trunking-lists';
@@ -83,11 +83,40 @@ export function TalkgroupsPage({ command, radioRunning, rigctl = false }: TrunkP
   const { groups, groupId: selected } = useLists();
   const calls = useReceiver((state) => state.calls);
   const { enabled } = useTrunk({ radioRunning, rigctl });
-  const { busy, message, error, run } = useRunner();
+  const { busy, message, error, setError, run } = useRunner();
   const [query, setQuery] = useState('');
+  const [creating, setCreating] = useState(false);
   const group = groups.find((list) => list.id === selected);
   const needle = query.trim().toLowerCase();
   const matches = group?.rows.filter((row) => `${row.selector} ${row.name}`.toLowerCase().includes(needle)) ?? [];
+
+  function toggleNewList() {
+    setError('');
+    setCreating(!creating);
+  }
+
+  function saveNewList(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    void run(async () => {
+      const name = String(fields.get('listName') ?? '').trim();
+      if (!name) throw new Error('Enter a group list name.');
+      const id = String(fields.get('talkgroupId') ?? '').trim();
+      const first = talkgroupEntrySchema.safeParse({
+        selector: /^\d+$/.test(id) ? String(Number(id)) : '',
+        name: String(fields.get('talkgroupName') ?? '').trim(),
+        mode: 'A', tags: '', priority: 0, preempt: false, audio: true, record: true, stream: true,
+      });
+      if (!first.success) {
+        throw new Error(first.error.issues.some((issue) => issue.path[0] === 'selector')
+          ? 'Enter a valid talkgroup ID.'
+          : 'Use at most 49 UTF-8 bytes for the talkgroup name, without commas or line breaks.');
+      }
+      await createGroupList(name, first.data);
+      setQuery('');
+      setCreating(false);
+    }, 'Saved group list.');
+  }
 
   function setMode(row: SyncRow<'talkgroup_rows'>, allow: boolean) {
     const edited = { ...row, mode: allow ? 'A' : 'B', audio: allow, record: allow, stream: allow };
@@ -109,9 +138,26 @@ export function TalkgroupsPage({ command, radioRunning, rigctl = false }: TrunkP
           </select>
         </Row>
         <div className="btns single">
+          <button type="button" className="btn" aria-expanded={creating} disabled={busy}
+            onClick={toggleNewList}>New group list</button>
           <button type="button" className="btn" disabled={!radioRunning || busy}
             onClick={() => void run(() => applySelectedLists(command), 'List changes queued. Check decoder status for the import result.')}>Apply lists</button>
         </div>
+        {creating && <form aria-label="New group list" onSubmit={saveNewList}>
+          <Row label="Group list name">
+            <input type="text" name="listName" maxLength={200} autoFocus required disabled={busy} />
+          </Row>
+          <Row label="First talkgroup ID">
+            <input type="text" name="talkgroupId" inputMode="numeric" required disabled={busy} />
+          </Row>
+          <Row label="Talkgroup name (optional)">
+            <input type="text" name="talkgroupName" disabled={busy} />
+          </Row>
+          <div className="btns single">
+            <button type="submit" className="btn" disabled={busy}>Save group list</button>
+            <button type="button" className="btn" disabled={busy} onClick={toggleNewList}>Cancel</button>
+          </div>
+        </form>}
         <Outcome message={message} error={error} />
       </section>
       <section aria-labelledby="talkgroups-title">

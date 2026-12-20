@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { SyncRow } from '@dsdweb/shared';
+import type { SyncRow, TalkgroupEntry } from '@dsdweb/shared';
 import { create } from 'zustand';
-import { importList, loadLists, withLocalLists, type ChannelMap, type GroupList } from './trunking-lists';
+import { importList, loadLists, saveGroupList, withLocalLists, type ChannelMap, type GroupList } from './trunking-lists';
 
 interface Lists {
   maps: ChannelMap[];
@@ -31,6 +31,12 @@ export async function importIntoLists(kind: 'channels' | 'groups', file: File) {
   const result = await importList(kind, file);
   await refreshLists();
   useLists.setState(kind === 'channels' ? { mapId: result.id } : { groupId: result.id });
+}
+
+export async function createGroupList(name: string, firstTalkgroup: TalkgroupEntry) {
+  const list = await saveGroupList(name, [firstTalkgroup]);
+  await refreshLists();
+  selectGroup(list.id);
 }
 
 export async function saveChannelMap(map: { name: string; entries: ChannelMap['entries'] }, id?: string) {
