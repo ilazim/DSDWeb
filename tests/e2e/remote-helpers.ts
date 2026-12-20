@@ -40,7 +40,7 @@ const peerStates = (page: Page) => page.evaluate(() => ((window as unknown as { 
 
 /**
  * Waits for the client to be connected: first the WebRTC connection itself, then the signed handshake showing on screen.
- * On failure the peer connection and ICE states of both pages are logged, so a slow runner can be told from a broken connection.
+ * On failure log only peer states and the selected pair's candidate types, without addresses or SDP.
  */
 export async function expectConnected(client: Page, host?: Page) {
   try {
@@ -48,11 +48,26 @@ export async function expectConnected(client: Page, host?: Page) {
     await expect(client.getByLabel('Connection')).toBeVisible({ timeout: 20_000 });
   } catch (error) {
     const history = (page: Page) => page.evaluate(() => (window as unknown as { __peerHistory?: string[] }).__peerHistory ?? []).catch(() => []);
-    console.log('client peers:', JSON.stringify(await peerStates(client).catch(() => [])), JSON.stringify(await history(client)));
+    console.log('client peers:', JSON.stringify(await peerStates(client).catch(() => [])), JSON.stringify(await history(client)),
+      'selected ICE pairs:', JSON.stringify(await peerCandidates(client).catch(() => [])));
     console.log('client says:', JSON.stringify(await client.getByRole('alert').allTextContents().catch(() => [])));
-    if (host) console.log('host peers:', JSON.stringify(await peerStates(host).catch(() => [])), JSON.stringify(await history(host)));
+    if (host) console.log('host peers:', JSON.stringify(await peerStates(host).catch(() => [])), JSON.stringify(await history(host)),
+      'selected ICE pairs:', JSON.stringify(await peerCandidates(host).catch(() => [])));
     throw error;
   }
+}
+
+function peerCandidates(page: Page) {
+  return page.evaluate(async () => Promise.all(
+    ((window as unknown as { __peers?: RTCPeerConnection[] }).__peers ?? []).map(async (peer) => {
+      const stats = await peer.getStats();
+      const transport = [...stats.values()].find((stat) => stat.type === 'transport' && stat.selectedCandidatePairId);
+      const pair = transport && stats.get(transport.selectedCandidatePairId);
+      const kind = (value: unknown) => ['host', 'srflx', 'prflx', 'relay'].includes(String(value)) ? String(value) : 'unknown';
+      return pair ? { local: kind(stats.get(pair.localCandidateId)?.candidateType),
+        remote: kind(stats.get(pair.remoteCandidateId)?.candidateType) } : null;
+    }),
+  ));
 }
 
 export async function replay(page: Page, fixture: string, mode = 'p25-phase1') {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { generateIdentity } from '../../remote/src/identity';
 import { openRemoteTestDatabase } from '../test/remote-database';
@@ -10,9 +11,10 @@ const otherOwner = 'p'.repeat(43);
 const guest = 'g'.repeat(43);
 const spare = 's'.repeat(43);
 const secret = 't'.repeat(43);
+const relayMigration = '20261219000700_remote_relay.sql';
 
 async function setupRelay(guestSeconds: number | null = null) {
-  const db = await openRemoteTestDatabase();
+  const db = await openRemoteTestDatabase(relayMigration);
   const as = (role: 'anon' | 'authenticated' | 'service_role') => db.exec(`set role ${role}`);
   const root = () => db.exec('reset role');
   const rpc = async <T = unknown>(name: string, ...params: unknown[]) => (await db.query<{ result: T }>(
@@ -34,6 +36,11 @@ async function setupRelay(guestSeconds: number | null = null) {
     };
     const grant = await add(id, owner, guest, device.publicKey, guestSeconds);
     const otherGrant = await add(otherId, otherOwner, spare, secondDevice.publicKey);
+    await root();
+    await db.exec('create schema extensions; create extension pgcrypto with schema extensions');
+    const sql = readFileSync(new URL(`../../../supabase/migrations/${relayMigration}`, import.meta.url), 'utf8');
+    await db.transaction((tx) => tx.exec(sql));
+    await as('anon');
     return { db, as, root, rpc, grant, otherGrant, id, otherId,
       client: (credential = guest, receiver = id) => rpc<RemoteRelayCredentials | null>('remote_invite_relay_credentials', receiver, credential),
       host: (credential = owner, receiver = id, grantId = grant.id) =>
@@ -47,12 +54,13 @@ async function setupRelay(guestSeconds: number | null = null) {
   }
 }
 
-test('only an approved receiver’s owner and its current invite credential get coturn REST credentials', async () => {
+test('one relay migration preserves existing grants and only issues to an approved receiver’s owner or current invite', async () => {
   const { db, as, root, rpc, id, grant, otherGrant, otherId, host, client, configure, approve } = await setupRelay(900);
   try {
     expect(await host()).toBeNull();
     expect(await client()).toBeNull();
     await root();
+    expect((await db.query('select 1 from remote_relay_private.receivers')).rows).toEqual([]);
     await configure();
     await as('anon');
     expect(await client()).toBeNull();

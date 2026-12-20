@@ -69,10 +69,33 @@ test.describe('hosted internet sharing', () => {
       await expect(host.getByRole('table', { name: 'Internet invites' }).getByRole('row', { name: /Weekend shift.*Private schedule.*No expiry/ })).toBeVisible();
       await backend?.approveRelay(name);
 
+      // Pause the first answer in the local fixture and simulate WebRTC failing after it arrived.
+      let releaseAnswer!: () => void;
+      const holdAnswer = new Promise<void>((resolve) => { releaseAnswer = resolve; });
+      const beforeClient = backend && (async (context: BrowserContext) => {
+        await backend.intercept(context);
+        await context.exposeFunction('waitForTestAnswer', () => holdAnswer);
+        await context.addInitScript(() => {
+          const prototype = RTCPeerConnection.prototype;
+          const apply = prototype.setRemoteDescription;
+          prototype.setRemoteDescription = async function () {
+            prototype.setRemoteDescription = apply;
+            await (window as unknown as { waitForTestAnswer: () => Promise<void> }).waitForTestAnswer();
+            Object.defineProperty(this, 'connectionState', { configurable: true, value: 'failed' });
+          };
+        });
+      });
+
       // The recipient only opens the link: device and receiver proofs run without an approval or sign-in step.
-      const { page: client, context } = await openApp(browser, invite.href, true, undefined, undefined, backend?.intercept);
+      const { page: client, context } = await openApp(browser, invite.href, true, undefined, undefined, beforeClient);
       clientContext = context;
       await expect(client.getByRole('button', { name: 'Local storage · Not signed in' })).toBeVisible();
+      if (backend) {
+        const status = client.getByRole('status');
+        await expect(status).toContainText('The receiver answered. Checking the WebRTC connection…', { timeout: 25_000 });
+        releaseAnswer();
+        await expect(status).toContainText('The receiver answered, but the WebRTC connection failed.');
+      }
       await expectConnected(client, host);
       await expect(client.getByRole('tab', { name: 'Remote' })).toHaveAttribute('aria-selected', 'true');
       await expect(client.getByLabel('Connection').getByText('Listener')).toBeVisible();
@@ -89,6 +112,7 @@ test.describe('hosted internet sharing', () => {
           'turn:relay.example.test:3478?transport=udp', 'turns:relay.example.test:5349?transport=tcp'] };
         expect(await iceConfig(host)).toEqual(expected);
         expect(await iceConfig(client)).toEqual(expected);
+        await expect(host.getByRole('table', { name: 'Active clients' }).getByRole('cell', { name: /^(Host|srflx)/ })).toBeVisible();
       }
 
       const copy = await openApp(browser, invite.href, false, undefined, undefined, backend?.intercept);

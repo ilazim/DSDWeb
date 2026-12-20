@@ -39,7 +39,8 @@ export interface RemoteLive {
 interface RemoteView {
   phase: RemotePhase;
   error: string;
-  retry?: { label: string; attempt: number; total: number; state: 'quick' | 'waiting' | 'offline' | 'trying' };
+  checkingPeer?: boolean;
+  retry?: { label: string; attempt: number; total: number; state: 'quick' | 'waiting' | 'offline' | 'trying'; detail?: string };
   role?: RoleSummary;
   live: RemoteLive;
   mode: BandwidthMode;
@@ -91,6 +92,7 @@ const waitingDelay = 60_000;
 const wakeDelay = 30_000;
 const mailboxDelay = 40_000;
 const maxTimerDelay = 2_147_483_647;
+const peerFailureDetail = 'The receiver answered, but the WebRTC connection failed.';
 const reconnectWindowEvents = ['online', 'offline', 'pageshow'] as const;
 const reconnectDocumentEvents = ['visibilitychange', 'resume'] as const;
 
@@ -191,8 +193,10 @@ async function establish(pending: ClientOffer, answer: SignalDescription, curren
   const savedPreferences = await preferencesStore.load({ ...scope, receiver: defaultReceiverId });
   abort.signal.throwIfAborted();
   assertAccess(current);
+  if (current.access?.target.startsWith('invite:')) useRemote.setState({ checkingPeer: true });
   const link = await pending.complete(answer);
   abort.signal.throwIfAborted();
+  useRemote.setState({ checkingPeer: false });
   const requested = savedPreferences ?? defaultReceivePreferences;
   const next = new ClientConnection({ link, identity, pinnedHostKey: server.host, name, mode: savedMode(), receivePreferences: requested });
   connection = next;
@@ -553,13 +557,13 @@ function nextRetry(current: ConnectionRun, minimumDelay = 0): RetrySchedule {
     wakeAt: now + Math.max(minimumDelay, quickDelay ?? wakeDelay) };
 }
 
-function waitToReconnect(current: ConnectionRun, schedule: RetrySchedule) {
+function waitToReconnect(current: ConnectionRun, schedule: RetrySchedule, detail?: string) {
   if (!current.access || run !== current) return;
   const access = current.access;
   // Only a still-intended receiver may publish retry state that a reload can restore.
   if (loadReconnectTarget() === access.target) rememberRetry(access.target, schedule);
   const quick = current.attempt < retryDelays.length;
-  const retry = { label: current.server.label, attempt: current.attempt + 1, total: retryDelays.length };
+  const retry = { label: current.server.label, attempt: current.attempt + 1, total: retryDelays.length, detail };
   const show = (state: NonNullable<RemoteView['retry']>['state']) => {
     useRemote.setState({ phase: 'reconnecting', error: '', retry: { ...retry, state } });
   };
@@ -597,7 +601,7 @@ function waitToReconnect(current: ConnectionRun, schedule: RetrySchedule) {
 
 function connectionEnded(current: ConnectionRun, error: unknown) {
   if (run !== current) return;
-  const phase = useRemote.getState().phase;
+  const { phase, checkingPeer } = useRemote.getState();
   const transient = (error instanceof RemoteError && ['closed', 'timeout', 'busy'].includes(error.code))
     || (error instanceof DOMException && error.name === 'TimeoutError');
   if (current.access && current.readyToRetry && transient) {
@@ -605,7 +609,8 @@ function connectionEnded(current: ConnectionRun, error: unknown) {
       assertAccess(current);
       clearConnection();
       // An unanswered hosted offer occupies its grant's mailbox for 40 s, including across reloads.
-      waitToReconnect(current, nextRetry(current, error instanceof RemoteError && error.code === 'busy' ? mailboxDelay : 0));
+      waitToReconnect(current, nextRetry(current, error instanceof RemoteError && error.code === 'busy' ? mailboxDelay : 0),
+        checkingPeer ? peerFailureDetail : undefined);
       return;
     } catch (expired) { error = expired; }
   }
@@ -746,7 +751,7 @@ function clearConnection() {
   preferencesIdentity = undefined;
   if (old) endAudio();
   old?.close();
-  useRemote.setState({ role: undefined, live: { calls: [], events: [] }, names: {}, observedGroups: {}, history: emptyHistory(),
+  useRemote.setState({ checkingPeer: false, role: undefined, live: { calls: [], events: [] }, names: {}, observedGroups: {}, history: emptyHistory(),
     lock: undefined, health: undefined, receivers: undefined, switchingReceiver: false, lastDecodeAt: undefined, alerts: [],
     receive: { requested: defaultReceivePreferences, pending: false, error: '' }, recording: { active: false, bytes: 0, saved: '', error: '' } });
 }
