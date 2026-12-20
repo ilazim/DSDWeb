@@ -1,4 +1,4 @@
-# DSDWeb — Browser-based digital voice decoder for RTL-SDR, P25 and DMR
+# DSDWeb — Browser-based digital voice decoder
 
 [![Production: dsdweb.inteser.xyz](https://img.shields.io/badge/Production-dsdweb.inteser.xyz-brightgreen)](https://dsdweb.inteser.xyz/)
 [![Preview: dsdweb-preview.lazim99.workers.dev](https://img.shields.io/badge/Preview-dsdweb--preview.lazim99.workers.dev-blue)](https://dsdweb-preview.lazim99.workers.dev/)
