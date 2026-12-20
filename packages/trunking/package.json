@@ -1,0 +1,10 @@
+{
+  "name": "@dsdweb/trunking",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@dsdweb/shared": "workspace:*"
+  }
+}

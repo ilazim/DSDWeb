@@ -1,10 +1,10 @@
 # Remote access and client apps
 
-This is the plan for sharing a receiver with other users and for the client apps. It is a roadmap: none of it is built yet.
+This describes browser receiver sharing and the roadmap for dedicated client apps and a headless host.
 
 ## Goal
 
-A DSDWeb instance with a radio (the **host**) can be shared with registered users (**clients**). Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. When no direct route exists, they go through a TURN relay on a separate VM, never through the DSDWeb web servers. The DSDWeb site only serves the app and helps the two sides find each other.
+A DSDWeb instance with a radio (the **host**) can be shared with invited **clients**. Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. If it can't find a direct route, the connection can fail; TURN relay support is deferred. The DSDWeb site serves the app, and Supabase or the local HTTPS bridge helps the two browsers connect.
 
 Client apps never decode:
 - an Android app, first built with Capacitor and later rewritten natively in Kotlin;
@@ -15,13 +15,12 @@ Client apps never decode:
 1. **Host.** The full web app runs in desktop Chrome or Edge with an RTL-SDR or a network bridge. "Share this receiver" creates a server entry with a name, invite links and a **host identity key**. The key is generated in the browser, can't be exported, and stays in IndexedDB.
    - Later: a headless host (Phase 13).
 2. **Finding each other (signaling).** Host and client exchange connection offers through a replaceable signaling adapter (new package `@dsdweb/remote`):
-   - **Internet mode:** Supabase Realtime private channels, which only members can join. Needs accounts.
-   - **LAN mode:** no accounts and no internet. Pairing works by QR code or copy-paste, and a host can be found on the LAN when the platform supports it (the native app or the headless host).
+   - **Internet mode:** the owner registers the receiver in their browser and issues a key, link or QR. Both devices use a private Supabase mailbox without signing in. Existing account members can still use their private Realtime channels with a signed-in legacy host.
+   - **LAN mode:** no accounts and no internet. The [local HTTPS bridge](../bridge/README.md#one-step-lan-invites) exchanges connection details. A client starts the connection by scanning or pasting the owner's invite.
    - Signaling carries no radio data.
 3. **Connection.** WebRTC, with DTLS/SRTP encryption.
    - Public STUN finds routes through home routers.
-   - When no direct route exists, the DSDWeb relay (TURN on a dedicated VM) carries the encrypted traffic. It can't read it.
-   - On the same LAN, a direct connection always works.
+    - On the same LAN, the HTTPS bridge can pair devices without internet. Local network isolation can prevent a direct connection.
 4. **Trust, without trusting our servers.**
    - The host signs its connection fingerprint with its identity key. Clients pin that key from the invite, which shows a short code and a QR code. A tampered signaling server can't impersonate the host.
    - Each client device gets its own key when it joins and signs a challenge bound to the connection.
@@ -38,6 +37,13 @@ Client apps never decode:
 | History | Event history and recordings from the host's local store, paged on request | Reliable data channel |
 | Control | Requests with an ID; the host replies with the result and writes an audit entry | Reliable data channel |
 
+**Host recordings.** Arm recording in Monitor or on an extra receiver in the host dashboard. Clients with
+`history.recordings` can load pages, play a call or download its WAV from the selected receiver. The host applies
+the role's talkgroup limits and mutes and requires `audio.decrypted` for protected audio (including captures
+made with a key profile loaded). Legacy WAVs, client-made recordings and captures with ambiguous slot attribution
+are local only. WAVs stay in the host browser's OPFS; the client pulls one bounded chunk at a time over WebRTC.
+Role or receiver changes clear the recording view and cancel transfers. Files already downloaded remain with the client.
+
 ## Permissions
 
 Permissions are enforced by the host. Roles are sets of these:
@@ -46,9 +52,10 @@ Permissions are enforced by the host. Roles are sets of these:
 | --- | --- |
 | `live.view` | Current frequency, system identity, active calls and live events |
 | `live.spectrum` | Spectrum, waterfall, constellation, eye |
+| `live.encryption` | Encryption metadata: who is talking on encrypted calls (talkgroup, radio ID and names, slot) plus algorithm and key ID. Without it a role only sees that an encrypted call is in progress. It does not allow listening. |
 | `audio.listen` | Receive audio |
 | `audio.talkgroups` | Audio limited to a list of talkgroups (on top of `audio.listen`) |
-| `audio.decrypted` | Decrypted audio of encrypted calls (decrypted on the host with its keys) |
+| `audio.decrypted` | Decrypted audio of encrypted calls (decrypted on the host with its keys). It lets a role hear them, not see who is talking: a role without Encryption metadata is only told, anonymously, that an encrypted call is on air and whether a key is applied. |
 | `audio.record` | Record received audio on the client device |
 | `history.events` | Events from before the client connected |
 | `history.recordings` | List, play and download the host's recordings |
@@ -75,21 +82,17 @@ Each role also has two settings:
 
 ## Accounts, membership and invites
 
-- **Internet mode** needs accounts for the owner and for each client. **LAN mode** needs neither accounts nor internet: the host keeps its LAN members (device keys and roles) in its own local store.
-- New Postgres tables for internet mode, all protected by row-level security:
-  - `remote_servers`: owner, name, host public key.
-  - `remote_roles`.
-  - `remote_members`: user, role, device public keys.
-  - `remote_invites`: hashed token, role, expiry, use count.
+- Neither **internet** nor **LAN** requires an account. A hosted receiver's owner credential stays in the browser that registered it; LAN stores the roles and device keys locally and can use the HTTPS bridge without internet.
+- Internet mode stores public receiver identity, roles, invite hashes and recipient credential hashes in Postgres. Only the matching host credential can manage a device-owned listing or take offers. The recipient gets only their own connection details. See [Supabase setup](../supabase/README.md#remote-access-internet-mode).
 - **Invites:** links and QR codes, with an expiry, a use limit and a guest flag. A guest invite grants a time-limited membership that ends by itself.
-- **Online status:** from Realtime presence in internet mode, and from the live connection on a LAN.
+- **Online status:** the hosted mailbox records receiver presence while the host polls; the browser shows live client connections for both transports. Legacy account connections use private Realtime presence.
 - **Removal:** removing a member closes their connection at once and blocks reconnects.
 - **Audit log:** control actions, connections and permission denials. It stays on the host and can be exported.
 
 ## Relay (TURN on a dedicated VM)
 
-**Deferred.** The relay is built when remote access is released publicly. Until then remote access is tested on a LAN
-and then from a host with a public IP address, which needs no relay.
+**Deferred.** The production and preview builds use direct WebRTC with STUN. Routed networks that
+require a relay remain a known limitation ([#116](https://github.com/ilazim/DSDWeb/issues/116)).
 
 - A coturn server on a Linux VM, separate from the web hosting. The relay forwards only encrypted WebRTC traffic and can't read it.
 - **Access is limited to an allow-list of accounts while the relay is tested.** Short-lived TURN credentials are issued only to those accounts. Everyone else gets direct and LAN connections only.
@@ -133,7 +136,12 @@ and then from a host with a public IP address, which needs no relay.
 ## Extras
 
 - **Alerts:** per-user rules for emergency flags, talkgroups, radio IDs or text keywords, with sound and a system notification.
-- **Shared names:** clients see the host's talkgroup and radio names, read-only unless they have `control.lists`.
+- **Shared names:** clients see talkgroup names and the source radio name on the calls and events their role can view.
+  On the host, open **Share → Receivers → Radio names** after decoding a radio on an identified system. Select the
+  system and import or edit a dsd-neo source ID CSV (`id,name`, with optional ranges or digit patterns). Names are
+  display-only and scoped to the receiver and decoded system; rows without a known scope keep their decoded aliases.
+  The main receiver's lists are saved in this browser. Extra receivers and their lists last until the receiver is
+  removed or the tab closes.
 - **Bandwidth modes:** full, low (audio and events) or text only. Opus bitrate and spectrum rate adapt per client.
 - **Host dashboard:**
   - connected clients, with role, connection type (LAN, direct or relayed), bandwidth and latency;
@@ -172,16 +180,21 @@ and then from a host with a public IP address, which needs no relay.
 Phase 7 (hardening) comes first. Remote access is developed on the `remote-access` branch. Each push to it deploys a
 preview build, separate from the production site, and all live remote access tests run on that preview.
 
-Testing order: first on a LAN; then from a host with a public IP address, which needs no relay. The relay follows when
-remote access is released publicly.
+Phone and computer LAN pairing and the isolated live DMR checks for simultaneous span lanes and
+per-listener audio ([#34](https://github.com/ilazim/DSDWeb/issues/34), [#53](https://github.com/ilazim/DSDWeb/issues/53))
+passed before promotion. This does not establish direct connectivity from a public-IP host or across routed networks.
+
+**Basic functionality** is everything in this plan except the relay. It is built and tested in the web app on the
+preview site first: Phases 8, 9, 10 and 12. The Android app (Phase 11) starts once that works. The headless host
+(Phase 13) and the native Android app (Phase 14) follow.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
-| 8. Host and protocol | Identity keys, signaling adapters (Supabase and LAN QR), WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client receives live data and audio from a real dongle; denied streams and commands are refused by the host |
+| 8. Host and protocol | Identity keys, one-invite signaling through Supabase or the LAN bridge, WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client uses a single key, receives live data and audio from a real dongle, and cannot access denied streams or commands |
 | 9. Membership and roles | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation | A removed member is cut off immediately; each built-in role sees exactly its permissions |
 | 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
 | 11. Android app (Capacitor) | Background audio, persistent activity notification (toggle), notification controls, alerts, reconnect, LAN QR pairing, signed APK packaging (sideload) | The app stays connected with the screen off for 30 minutes, and the notification follows the active call |
 | 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
 | 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet |
 | 14. Native Android (Kotlin) | Native rewrite with the same protocol: media session, widgets, Android Auto | Matches the Capacitor app's tests; the Capacitor app is retired |
-| Relay, at public release | TURN VM with credentials for allow-listed accounts (see [Relay](#relay-turn-on-a-dedicated-vm)) | An allow-listed account connects through the relay from a mobile network |
+| Relay, deferred | TURN VM with credentials for allow-listed accounts (see [Relay](#relay-turn-on-a-dedicated-vm)) | An allow-listed account connects through the relay from a mobile network |

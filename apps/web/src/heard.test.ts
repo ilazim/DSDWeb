@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ApiTelemetry, SystemIdentity } from '@dsdweb/shared';
 import { expect, it } from 'vitest';
-import { emptyHeard, encryptionFlag, hearCall, hearSystem, systemKey } from './heard';
-import { heardTalkgroupRow } from './heard-store';
+import { emptyHeard, encryptionFlag, hearCall, hearSystem, systemKey, type HeardCalls } from './heard';
+import { clearHeard, heardTalkgroupRow, useHeard } from './heard-store';
+import { createReceiver, receive, startReceiver } from './receiver-store';
 
 const identity = (extra: Partial<SystemIdentity>): SystemIdentity => ({ family: 2, system_type: 'p25_trunked', ...extra });
 
@@ -81,6 +82,45 @@ it('marks each talkgroup Clear, Encrypted or Mixed and keeps algorithm and key i
   talkgroup = Object.values(book)[0].talkgroups[1];
   expect(encryptionFlag(talkgroup)).toBe('Mixed');
   expect(talkgroup.calls).toBe(2);
+});
+
+it('keeps Heard inventory and transmission state with the primary local receiver', async () => {
+  await clearHeard();
+  try {
+    const extra = createReceiver();
+    startReceiver();
+    receive(system(p25(14)));
+    receive(call({ call_epoch: '1' }));
+    startReceiver(extra, 'Recovering RTL-SDR');
+    receive(system(p25(15)), extra);
+    receive(call({ tg_id: 99 }), extra);
+    receive(call({ call_epoch: '1' }));
+    expect(extra.getState().calls[0].tg_id).toBe(99);
+    const key = systemKey('P25p1', p25(14));
+    expect(Object.keys(useHeard.getState().book)).toEqual([key]);
+    expect(useHeard.getState().book[key].talkgroups[1].calls).toBe(1);
+    expect(useHeard.getState().book[key].talkgroups[99]).toBeUndefined();
+
+    receive(call({ call_epoch: '2' }));
+    expect(useHeard.getState().book[key].talkgroups[1].calls).toBe(2);
+    startReceiver();
+    receive(call({ call_epoch: '2' }));
+    expect(useHeard.getState().book[key].talkgroups[1].calls).toBe(3);
+  } finally {
+    await clearHeard();
+  }
+});
+
+it('counts concurrent calls in the same slot on different span carriers independently', () => {
+  const first = { ...call().slots[0], callId: 'first', frequency_hz: 851_000_000 };
+  const second = { ...first, callId: 'second', frequency_hz: 851_012_500 };
+  const frame: HeardCalls = { type: 'call', seq: 1, slots: [first, second] };
+  const session = {};
+  let book = hearCall(emptyHeard(), frame, 1_000, session).book;
+  book = hearCall(book, frame, 2_000, session).book;
+  const entry = Object.values(book)[0];
+  expect(entry.talkgroups[1].calls).toBe(2);
+  expect(entry.voiceHz).toEqual([851_000_000, 851_012_500]);
 });
 
 it('adds a heard talkgroup to a group list as an allowed row', () => {

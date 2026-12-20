@@ -57,6 +57,11 @@ and successful result to `ApiCommands` in `packages/shared/src/engine-api.ts` us
 
 ## Build and test
 
+For remote pairing, the receiver owner issues one permission-bound invite. Opening its QR/link or
+pasting the key starts the connection on both LAN and internet. Keep SDP exchange and identity proof
+behind the signaling adapter; don't add manual code comparisons or approvals. LAN with no internet
+uses the local HTTPS bridge for signaling, and can load the built web app from the same bridge.
+
 Initialize `git submodule update --init --recursive` and run `corepack pnpm install --frozen-lockfile`.
 Use `corepack pnpm build:engine`, `corepack pnpm build`, `corepack pnpm typecheck`, `corepack pnpm test`
 and `corepack pnpm test:e2e`. `tools/verify-phase1.ps1` runs those five checks in that order and writes
@@ -124,7 +129,7 @@ the suite serial on shared runners; failure artifacts contain reports and decode
 A push to main that passes `verify` deploys the site to Cloudflare Workers (`deploy` job, repository secrets
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`). A push to `remote-access` deploys the same way to a separate
 preview Worker, `dsdweb-preview`, at `https://dsdweb-preview.lazim99.workers.dev`; live remote access tests use that
-preview, never production. Pull requests never deploy and never see the secrets. Account
-sign-in is built in only while the repository variable `DSDWEB_ACCOUNTS` is `on`; otherwise the deploy build drops
-`apps/web/.env.production` and fails if the Supabase project reference still appears in `dist/`. Don't deploy by hand
-while CI deploys, or the two may overwrite each other.
+preview, never production. Pull requests never deploy and never see the secrets. Both deployed sites
+include internet receiver sharing and the public browser DB config it needs. Production builds account
+sign-in only with `DSDWEB_ACCOUNTS=on`; preview keeps sign-in unless `DSDWEB_ACCOUNTS=off`.
+Don't deploy by hand while CI deploys, or the two may overwrite each other.

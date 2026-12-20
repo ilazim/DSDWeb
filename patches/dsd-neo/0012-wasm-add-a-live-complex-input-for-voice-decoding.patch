@@ -1,0 +1,622 @@
+From f22c3eab55aa134e04a3d59621c86c2b7079a76f Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:48:33 +0600
+Subject: [PATCH 11/13] wasm: add a live complex input for voice decoding
+
+---
+ include/dsd-neo/core/opts.h                   |  13 +-
+ include/dsd-neo/core/state.h                  |   4 +
+ include/dsd-neo/io/rtl_stream_c.h             |   3 +
+ include/dsd-neo/io/web_complex.h              |  22 ++
+ .../runtime/rtl_stream_metrics_hooks.h        |   3 +
+ src/dsp/dsd_symbol.c                          |  18 ++
+ src/engine/engine.c                           |  29 ++-
+ src/engine/rtl_stream_metrics_hooks_install.c |   3 +
+ src/io/iq/iq_net_spec.c                       |  15 ++
+ src/io/radio/rtl_net_iq.cpp                   |  12 +-
+ src/io/radio/rtl_sdr_fm.cpp                   | 192 +++++++++++++++++-
+ src/runtime/input_dsp_rate.c                  |   6 +-
+ 12 files changed, 310 insertions(+), 10 deletions(-)
+ create mode 100644 include/dsd-neo/io/web_complex.h
+
+diff --git a/include/dsd-neo/core/opts.h b/include/dsd-neo/core/opts.h
+index be9c8b84..75de06a7 100644
+--- a/include/dsd-neo/core/opts.h
++++ b/include/dsd-neo/core/opts.h
+@@ -953,9 +953,20 @@ dsd_opts_audio_in_dev_is_iqudp_spec(const char* dev) {
+ }
+ 
+ /** Whether @p dev names a raw I/Q stream of either kind (`iqtcp:` or `iqudp:`). */
++static inline int
++dsd_opts_audio_in_dev_is_web_complex(const char* dev) {
++#ifdef __EMSCRIPTEN__
++    return dev && strcmp(dev, "web-complex") == 0;
++#else
++    (void)dev;
++    return 0;
++#endif
++}
++
+ static inline int
+ dsd_opts_audio_in_dev_is_iq_stream_spec(const char* dev) {
+-    return dsd_opts_audio_in_dev_is_iqtcp_spec(dev) || dsd_opts_audio_in_dev_is_iqudp_spec(dev);
++    return dsd_opts_audio_in_dev_is_iqtcp_spec(dev) || dsd_opts_audio_in_dev_is_iqudp_spec(dev)
++           || dsd_opts_audio_in_dev_is_web_complex(dev);
+ }
+ 
+ static inline int
+diff --git a/include/dsd-neo/core/state.h b/include/dsd-neo/core/state.h
+index 376d0760..f085cc79 100644
+--- a/include/dsd-neo/core/state.h
++++ b/include/dsd-neo/core/state.h
+@@ -1947,6 +1947,10 @@ struct dsd_state {
+     uint64_t rtl_symbol_cache_media_duration_ns;
+     uint32_t rtl_symbol_cache_media_count;
+     uint32_t rtl_symbol_cache_media_first_index;
++#ifdef __EMSCRIPTEN__
++    uint64_t rtl_symbol_cache_web_sample_pos_plus_one;
++    uint64_t web_sample_pos_plus_one; /* Latest decoded symbol on the 48 kHz capture clock. */
++#endif
+     /* The centre in Hz that batch was captured on, which each sample the cache hands out publishes as
+        dsd_opts::iq_replay_center_freq (issue #575); 0, as after a live read, publishes nothing. */
+     uint32_t rtl_symbol_cache_center_hz;
+diff --git a/include/dsd-neo/io/rtl_stream_c.h b/include/dsd-neo/io/rtl_stream_c.h
+index 0498588f..119da873 100644
+--- a/include/dsd-neo/io/rtl_stream_c.h
++++ b/include/dsd-neo/io/rtl_stream_c.h
+@@ -439,6 +439,9 @@ typedef struct rtl_stream_replay_batch {
+     /** rtl_stream_discontinuity_seq() when the block was demodulated: a recorded USB recovery or rtl_tcp reconnect the
+         replay applied moves it for every batch after the event, never for one before it. */
+     uint64_t boundary_seq;
++#ifdef __EMSCRIPTEN__
++    uint64_t web_sample_pos_plus_one; /**< First pair on the 48 kHz capture clock, plus one; zero for I/Q replay. */
++#endif
+ } rtl_stream_replay_batch;
+ 
+ /** What a run-time change of the decode mode or DSP bandwidth does to a running I/Q replay (issue #701). */
+diff --git a/include/dsd-neo/io/web_complex.h b/include/dsd-neo/io/web_complex.h
+new file mode 100644
+index 00000000..060e428f
+--- /dev/null
++++ b/include/dsd-neo/io/web_complex.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#ifndef DSD_NEO_WEB_COMPLEX_H
++#define DSD_NEO_WEB_COMPLEX_H
++
++#if defined(__EMSCRIPTEN__) && defined(USE_RADIO)
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* One writer, one demod reader. Requests and readiness are independent of the sample cursors. */
++int dsd_web_complex_assignment(uint32_t* generation, uint32_t* seed_hi, uint32_t* seed_lo);
++void dsd_web_complex_ready(uint32_t generation);
++void dsd_web_complex_reset_demod(void);
++uint32_t dsd_web_complex_generation(void);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
++#endif
+diff --git a/include/dsd-neo/runtime/rtl_stream_metrics_hooks.h b/include/dsd-neo/runtime/rtl_stream_metrics_hooks.h
+index 63c2f367..cd33ab5d 100644
+--- a/include/dsd-neo/runtime/rtl_stream_metrics_hooks.h
++++ b/include/dsd-neo/runtime/rtl_stream_metrics_hooks.h
+@@ -49,6 +49,9 @@ typedef struct dsd_rtl_stream_replay_batch {
+         (dsd_rtl_stream_metrics_hook_discontinuity_seq()): a recorded USB recovery or rtl_tcp reconnect moves it for the
+         batches after it. */
+     uint64_t boundary_seq;
++#ifdef __EMSCRIPTEN__
++    uint64_t web_sample_pos_plus_one;
++#endif
+ } dsd_rtl_stream_replay_batch;
+ 
+ typedef struct {
+diff --git a/src/dsp/dsd_symbol.c b/src/dsp/dsd_symbol.c
+index 64b6cb64..9437e010 100644
+--- a/src/dsp/dsd_symbol.c
++++ b/src/dsp/dsd_symbol.c
+@@ -1123,6 +1123,9 @@ rtl_symbol_cache_clear_media(dsd_state* state) {
+     state->rtl_symbol_cache_media_count = 0U;
+     state->rtl_symbol_cache_media_first_index = 0U;
+     state->rtl_symbol_cache_center_hz = 0U;
++#ifdef __EMSCRIPTEN__
++    state->rtl_symbol_cache_web_sample_pos_plus_one = 0U;
++#endif
+ }
+ 
+ /* An I/Q replay's sample reaches symbol processing at its own capture time (issue #572): the decode clock's media time
+@@ -1130,6 +1133,11 @@ rtl_symbol_cache_clear_media(dsd_state* state) {
+    came in. A live sample carries no span and moves nothing. */
+ static inline void
+ rtl_symbol_cache_run_media_to(const dsd_state* state, int pos) {
++#ifdef __EMSCRIPTEN__
++    if (state->rtl_symbol_cache_web_sample_pos_plus_one) {
++        return; /* The live capture clock tags audio without pacing the decode clock. */
++    }
++#endif
+     if (state->rtl_symbol_cache_media_count == 0U || pos < 0) {
+         return;
+     }
+@@ -1166,6 +1174,13 @@ rtl_symbol_cache_pop(dsd_state* state, uint32_t generation, float* sample_out) {
+         return RTL_SYMBOL_CACHE_RETRY;
+     }
+     rtl_symbol_cache_run_media_to(state, pos);
++#ifdef __EMSCRIPTEN__
++    const uint64_t web_pos = state->rtl_symbol_cache_web_sample_pos_plus_one;
++    state->web_sample_pos_plus_one = web_pos
++        ? web_pos + (960ULL * (state->rtl_symbol_cache_media_first_index + (uint32_t)pos)
++                     / state->rtl_symbol_cache_media_count)
++        : 0U;
++#endif
+     *sample_out = sample;
+     return RTL_SYMBOL_CACHE_READY;
+ }
+@@ -1313,6 +1328,9 @@ rtl_symbol_cache_fill_replay_batch(dsd_state* state, int got, const dsd_rtl_stre
+     state->rtl_symbol_cache_media_start_ns = batch->media_start_ns;
+     state->rtl_symbol_cache_media_duration_ns = batch->media_duration_ns;
+     state->rtl_symbol_cache_media_count = batch->output_count;
++#ifdef __EMSCRIPTEN__
++    state->rtl_symbol_cache_web_sample_pos_plus_one = batch->web_sample_pos_plus_one;
++#endif
+     state->rtl_symbol_cache_media_first_index = batch->first_index;
+     state->rtl_symbol_cache_center_hz = batch->center_frequency_hz;
+     /* A gap the capture recorded before this batch reaches the decoder at its first sample: the samples the cache
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index 69fb0a8b..d0b400cc 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -66,6 +66,7 @@
+ #include <dsd-neo/io/iq_types.h>
+ #include <dsd-neo/io/rigctl_client.h>
+ #include <dsd-neo/io/rtl_stream_c.h>
++#include <dsd-neo/io/web_complex.h>
+ #include <dsd-neo/io/udp_input.h>
+ #include <dsd-neo/io/udp_socket_connect.h>
+ #include <dsd-neo/platform/audio.h>
+@@ -903,13 +904,19 @@ dsd_engine_setup_parse_iq_stream_input(dsd_opts* opts) {
+               spec.kind == DSD_IQ_NET_KIND_TCP ? "iqtcp" : "iqudp");
+     return -1;
+ #else
+-    if (dsd_input_dsp_stream_plan_check(opts->audio_in_dev, opts->rtl_dsp_bw_khz, opts->frame_tetra == 1, NULL, why,
++    if (!dsd_opts_audio_in_dev_is_web_complex(opts->audio_in_dev)
++        && dsd_input_dsp_stream_plan_check(opts->audio_in_dev, opts->rtl_dsp_bw_khz, opts->frame_tetra == 1, NULL, why,
+                                         sizeof why)
+         != 0) {
+         LOG_ERROR("I/Q stream: %s.\n", why);
+         return -1;
+     }
+-    iq_stream_startup_notes(opts, &spec);
++    if (dsd_opts_audio_in_dev_is_web_complex(opts->audio_in_dev)) {
++        opts->trunk_enable = 0;
++        opts->scanner_mode = 0;
++    } else {
++        iq_stream_startup_notes(opts, &spec);
++    }
+     opts->rtltcp_enabled = 0;
+     opts->audio_in_type = AUDIO_IN_RTL;
+     opts->rtlsdr_center_freq = spec.freq_hz;
+@@ -5127,6 +5134,24 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
+     const int input_interrupted = state->input_interrupted;
+     const int interrupted = input_interrupted && interrupt_reason != DSD_INTERRUPT_SCAN_IDLE;
+     dsd_state_consume_input_interrupt(state);
++#if defined(__EMSCRIPTEN__) && defined(USE_RADIO)
++    if (dsd_opts_audio_in_dev_is_web_complex(opts->audio_in_dev)) {
++        uint32_t generation, seed_hi, seed_lo;
++        if (dsd_web_complex_assignment(&generation, &seed_hi, &seed_lo)) {
++            dsd_web_complex_reset_demod();
++            dsd_p25p2_playout_reset(state, -1);
++            dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_INPUT_SWITCH, 0);
++            dsd_engine_reset_no_carrier_state(opts, state);
++            state->p2_wacn = (seed_hi << 12) | (seed_lo >> 20);
++            state->p2_sysid = (seed_lo >> 12) & 0xfffU;
++            state->p2_cc = seed_lo & 0xfffU;
++            state->p2_cc_verified = 0;
++            state->p2_hardset = (seed_hi | seed_lo) != 0;
++            dsd_web_complex_ready(generation);
++            return;
++        }
++    }
++#endif
+     if (input_interrupted) {
+         /* What was being received was cut: the NAC its Phase 1 NIDs established says nothing of what follows. */
+         dsd_state_forget_p25p1_carrier_nac(state);
+diff --git a/src/engine/rtl_stream_metrics_hooks_install.c b/src/engine/rtl_stream_metrics_hooks_install.c
+index 390f8578..717b9b2e 100644
+--- a/src/engine/rtl_stream_metrics_hooks_install.c
++++ b/src/engine/rtl_stream_metrics_hooks_install.c
+@@ -60,6 +60,9 @@ rtl_stream_metrics_replay_batch(dsd_rtl_stream_replay_batch* out) {
+     out->first_index = tag.first_index;
+     out->center_frequency_hz = tag.center_frequency_hz;
+     out->boundary_seq = tag.boundary_seq;
++#ifdef __EMSCRIPTEN__
++    out->web_sample_pos_plus_one = tag.web_sample_pos_plus_one;
++#endif
+     return 1;
+ }
+ #endif
+diff --git a/src/io/iq/iq_net_spec.c b/src/io/iq/iq_net_spec.c
+index fa21ec7c..d6842e29 100644
+--- a/src/io/iq/iq_net_spec.c
++++ b/src/io/iq/iq_net_spec.c
+@@ -384,6 +384,14 @@ dsd_iq_net_spec_parse_field(const char* text, dsd_iq_net_spec* out, char* err, s
+     if (bad_field) {
+         *bad_field = DSD_IQ_NET_FIELD_SPEC;
+     }
++#ifdef __EMSCRIPTEN__
++    if (text && out && strcmp(text, "web-complex") == 0) {
++        DSD_MEMSET(out, 0, sizeof(*out));
++        out->format = DSD_IQ_NET_FORMAT_CF32;
++        out->rate_hz = 48000;
++        return 0;
++    }
++#endif
+     const dsd_iq_net_kind kind = iq_net_parse_kind(text);
+     iq_net_parse_ctx ctx = {iq_net_kind_prefix(kind), err, err_size, bad_field};
+     if (!out || kind == DSD_IQ_NET_KIND_NONE) {
+@@ -433,6 +441,13 @@ dsd_iq_net_spec_format(const dsd_iq_net_spec* spec, char* out, size_t out_size)
+         return -1;
+     }
+     out[0] = '\0';
++#ifdef __EMSCRIPTEN__
++    if (spec && spec->kind == DSD_IQ_NET_KIND_NONE && spec->format == DSD_IQ_NET_FORMAT_CF32
++        && spec->rate_hz == 48000 && out_size >= sizeof("web-complex")) {
++        DSD_MEMCPY(out, "web-complex", sizeof("web-complex"));
++        return (int)sizeof("web-complex") - 1;
++    }
++#endif
+     if (!iq_net_spec_usable(spec) || spec->port == 0 || spec->rate_hz < DSD_IQ_NET_MIN_RATE_HZ
+         || strchr(spec->host, ':')) {
+         return -1;
+diff --git a/src/io/radio/rtl_net_iq.cpp b/src/io/radio/rtl_net_iq.cpp
+index 58e90b74..7432e111 100644
+--- a/src/io/radio/rtl_net_iq.cpp
++++ b/src/io/radio/rtl_net_iq.cpp
+@@ -42,6 +42,7 @@ static const size_t kNetIqResampleSliceSamples = 4096U;
+ 
+ struct rtl_net_iq {
+     dsd_iq_net_reader* reader = nullptr;
++    dsd_iq_net_spec spec{};
+     struct input_ring_state* ring = nullptr;
+     dsd_iq_net_format format = DSD_IQ_NET_FORMAT_NONE;
+     uint32_t dsp_input_rate_hz = 0U;
+@@ -372,11 +373,18 @@ rtl_net_iq_create(const struct rtl_net_iq_config* cfg, struct input_ring_state*
+         return nullptr;
+     }
+     n->ring = ring;
++    n->spec = cfg->spec;
+     n->format = cfg->spec.format;
+     n->dsp_input_rate_hz = cfg->dsp_input_rate_hz;
+     n->chunk_pairs = dsd_iq_live_block_samples(cfg->dsp_input_rate_hz);
+     n->on_boundary = cfg->on_boundary;
+     n->boundary_ctx = cfg->boundary_ctx;
++#ifdef __EMSCRIPTEN__
++    // The demod thread takes these blocks directly from the WebAssembly heap.
++    if (cfg->spec.kind == DSD_IQ_NET_KIND_NONE) {
++        return n;
++    }
++#endif
+     if (net_iq_alloc_buffers(n, cfg) != 0) {
+         LOG_ERROR("I/Q stream: cannot set up its input buffers.\n");
+         net_iq_free(n);
+@@ -410,7 +418,7 @@ rtl_net_iq_create(const struct rtl_net_iq_config* cfg, struct input_ring_state*
+ 
+ int
+ rtl_net_iq_start(struct rtl_net_iq* n) {
+-    return n ? dsd_iq_net_reader_start(n->reader) : -1;
++    return !n ? -1 : n->reader ? dsd_iq_net_reader_start(n->reader) : 0;
+ }
+ 
+ void
+@@ -432,7 +440,7 @@ rtl_net_iq_available(const struct rtl_net_iq* n) {
+ 
+ const dsd_iq_net_spec*
+ rtl_net_iq_spec(const struct rtl_net_iq* n) {
+-    return n ? dsd_iq_net_reader_spec(n->reader) : nullptr;
++    return n ? &n->spec : nullptr;
+ }
+ 
+ uint32_t
+diff --git a/src/io/radio/rtl_sdr_fm.cpp b/src/io/radio/rtl_sdr_fm.cpp
+index f3120a36..5cb9db12 100644
+--- a/src/io/radio/rtl_sdr_fm.cpp
++++ b/src/io/radio/rtl_sdr_fm.cpp
+@@ -95,6 +95,11 @@
+ #include "rtl_auto_ppm.h"
+ #include "rtl_finite.h"
+ #include "rtl_net_iq.h"
++#include <dsd-neo/io/web_complex.h>
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#include <emscripten/threading.h>
++#endif
+ #include "rtl_perf.h"
+ #include "rtl_ppm_request.h"
+ #include "rtl_replay_device.h"
+@@ -728,6 +733,73 @@ static int rtl_stream_apply_retune_profile(const RtlRetuneProfile* profile, uint
+ static void rtl_decode_health_reset(void);
+ static void rtl_stream_signal_output_waiters(struct output_state* outp);
+ static void rtl_stream_clear_output_ring(struct output_state* outp, int bump_generation);
++static int ring_read_available_copy(struct output_state* o, float* out, float* voice, uint8_t* flags, size_t count);
++static void rtl_stream_reset_demod_for_external_move(void);
++
++#ifdef __EMSCRIPTEN__
++namespace web_complex {
++enum Word { Read, Write, Wake, Closed, Request, Ready, SeedHi, SeedLo, Underflows, Drops, Words };
++constexpr uint32_t capacity = 32;
++constexpr uint32_t pairs = 960; // 20 ms at 48 kHz
++struct Block {
++    uint32_t position_lo, position_hi, gap, generation;
++    float iq[pairs * 2];
++};
++struct Ring {
++    uint32_t header[Words];
++    Block blocks[capacity];
++};
++static Ring ring;
++static std::atomic<bool> drained{false};
++static std::atomic<bool> started{false};
++
++static uint32_t
++load(Word word) {
++    return __atomic_load_n(&ring.header[word], __ATOMIC_ACQUIRE);
++}
++
++static void
++store(Word word, uint32_t value) {
++    __atomic_store_n(&ring.header[word], value, __ATOMIC_RELEASE);
++}
++
++static bool
++active(const dsd_opts* opts) {
++    return opts && dsd_opts_audio_in_dev_is_web_complex(opts->audio_in_dev);
++}
++} // namespace web_complex
++
++extern "C" EMSCRIPTEN_KEEPALIVE uintptr_t
++dsd_web_complex_ring(void) {
++    return reinterpret_cast<uintptr_t>(&web_complex::ring);
++}
++
++extern "C" int
++dsd_web_complex_assignment(uint32_t* generation, uint32_t* seed_hi, uint32_t* seed_lo) {
++    using namespace web_complex;
++    const uint32_t requested = load(Request);
++    if (requested == load(Ready)) {
++        return 0;
++    }
++    *generation = requested;
++    *seed_hi = load(SeedHi);
++    *seed_lo = load(SeedLo);
++    return 1;
++}
++
++extern "C" void
++dsd_web_complex_ready(uint32_t generation) {
++    using namespace web_complex;
++    store(Ready, generation);
++    __atomic_add_fetch(&ring.header[Wake], 1U, __ATOMIC_RELEASE);
++    emscripten_futex_wake(&ring.header[Wake], INT_MAX);
++}
++
++extern "C" uint32_t
++dsd_web_complex_generation(void) {
++    return web_complex::load(web_complex::Ready);
++}
++#endif
+ /*
+  * The controller already purges stale samples and applies a time-based hardware
+  * mute after retunes. Do not additionally drop whole demod blocks here: at RTL
+@@ -2079,7 +2151,7 @@ detect_radio_source(const dsd_opts* opts) {
+         return RADIO_SOURCE_RTL_USB;
+     }
+     /* A raw I/Q stream's spec (`iqtcp:` / `iqudp:`). */
+-    if (dsd_opts_audio_in_dev_is_iqtcp_spec(dev) || dsd_opts_audio_in_dev_is_iqudp_spec(dev)) {
++    if (dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
+         return RADIO_SOURCE_NET_IQ;
+     }
+     if ((strcmp(dev, "rtltcp") == 0) || (strncmp(dev, "rtltcp:", 7) == 0)) {
+@@ -3892,6 +3964,9 @@ struct DemodInputSpan {
+     float* input_block;
+     int replay; /* an I/Q replay block: chunk holds the capture chunk's metadata */
+     struct rtl_replay_chunk_meta chunk;
++#ifdef __EMSCRIPTEN__
++    uint64_t web_sample_pos_plus_one;
++#endif
+ };
+ 
+ struct DemodRetuneDiagBlock {
+@@ -5586,6 +5661,9 @@ demod_replay_batch_tag(const DemodInputSpan* span, const struct output_state* o)
+      * commits the chunk after it: every block of a chunk before the gap is tagged before it, every block after it
+      * after. */
+     tag.boundary_seq = g_rtl_discontinuity_seq.load(std::memory_order_acquire);
++#ifdef __EMSCRIPTEN__
++    tag.web_sample_pos_plus_one = span->web_sample_pos_plus_one;
++#endif
+     return tag;
+ }
+ 
+@@ -5904,7 +5982,11 @@ demod_emit_output_block(struct demod_state* d, struct output_state* o, const Dem
+         return 0U;
+     }
+     RTL_REPLAY_TEST_STAGE(RTL_STREAM_TEST_REPLAY_DEMOD_BEFORE_OUTPUT_WRITE, 0U);
+-    const size_t written = replay_pull ? demod_publish_replay_output_block(d, o, span) : demod_write_output_block(d, o);
++    bool tagged = replay_pull != 0;
++#ifdef __EMSCRIPTEN__
++    tagged = tagged || span->web_sample_pos_plus_one != 0U;
++#endif
++    const size_t written = tagged ? demod_publish_replay_output_block(d, o, span) : demod_write_output_block(d, o);
+     RTL_REPLAY_TEST_STAGE(RTL_STREAM_TEST_REPLAY_DEMOD_AFTER_OUTPUT_WRITE, written);
+     RTL_LIVE_TEST_PUBLISHED(replay_pull, written);
+     return written;
+@@ -6071,6 +6153,60 @@ demod_thread_fn(void* arg) {
+         }
+         DemodInputSpan span = {};
+         DemodRetuneDiagBlock retune_diag = {};
++#ifdef __EMSCRIPTEN__
++        if (web_complex::active(g_stream ? g_stream->opts : nullptr)) {
++            using namespace web_complex;
++            const uint32_t wake = load(Wake);
++            const bool empty = load(Read) == load(Write);
++            if (load(Request) != load(Ready) || empty) {
++                if (load(Closed) && empty) {
++                    drained.store(true, std::memory_order_release);
++                    rtl_stream_signal_output_waiters(o);
++                    break;
++                }
++                if (empty && started.exchange(false, std::memory_order_acq_rel)) {
++                    __atomic_add_fetch(&ring.header[Underflows], 1U, __ATOMIC_RELAXED);
++                }
++                emscripten_futex_wait(&ring.header[Wake], wake, 20.0);
++                continue;
++            }
++            /* Keep one tagged output batch in flight. The producer still writes independently to its own ring. */
++            dsd_mutex_lock(&o->ready_m);
++            if (!ring_is_empty(o)) {
++                (void)dsd_cond_timedwait(&o->space, &o->ready_m, 10);
++                dsd_mutex_unlock(&o->ready_m);
++                continue;
++            }
++            dsd_mutex_unlock(&o->ready_m);
++            if (!demod_enter_processing_block(&controller)) {
++                continue;
++            }
++            const uint32_t read = load(Read);
++            if (read == load(Write)) {
++                demod_leave_processing_block(&controller);
++                continue;
++            }
++            const Block& block = ring.blocks[read % capacity];
++            if (block.generation != load(Ready) || load(Request) != load(Ready)) {
++                store(Read, read + 1U);
++                demod_leave_processing_block(&controller);
++                continue;
++            }
++            if (block.gap) {
++                rtl_stream_reset_demod_for_external_move();
++                d->fll_band_edge_state.freq = 0.0f;
++                rtl_stream_clear_output_ring(o, 1);
++                rtl_stream_note_discontinuity("web_complex_gap");
++            }
++            DSD_MEMCPY(d->input_cb_buf, block.iq, sizeof(block.iq));
++            span.web_sample_pos_plus_one = (static_cast<uint64_t>(block.position_hi) << 32) + block.position_lo + 1U;
++            started.store(true, std::memory_order_release);
++            store(Read, read + 1U);
++            span.got = pairs * 2;
++            d->lowpassed = d->input_cb_buf;
++            d->lp_len = span.got;
++        } else
++#endif
+         if (!demod_prepare_iteration_input(d, is_rtltcp_input, &span, &retune_diag)) {
+             continue;
+         }
+@@ -9953,6 +10089,13 @@ stream_open_prepare_net_config(dsd_opts* opts, dsd_iq_replay_config* cfg, int* c
+     cfg->post_downsample = 1U;
+     cfg->demod_rate_hz = spec.rate_hz;
+     *cfg_loaded = 1;
++#ifdef __EMSCRIPTEN__
++    if (web_complex::active(opts)) {
++        opts->rtlsdr_center_freq = 0;
++        *out_dsp_bw_hz = (int)spec.rate_hz;
++        return 0;
++    }
++#endif
+     const int explicit_target = opts->rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_EXPLICIT ? 1 : 0;
+     const uint32_t target_hz =
+         dsd_input_dsp_target_hz(opts->rtl_dsp_bw_khz, explicit_target, 0, opts->frame_tetra == 1);
+@@ -11951,13 +12094,33 @@ rtl_stream_read_live_samples(float* out, float* voice, uint8_t* flags, size_t co
+             || (g_stream && g_stream->should_exit.load(std::memory_order_acquire))) {
+             return -1;
+         }
++#ifdef __EMSCRIPTEN__
++        const bool complex = web_complex::active(live_opts);
++        if (complex && web_complex::load(web_complex::Request) != web_complex::load(web_complex::Ready)) {
++            return DSD_RTL_READ_YIELD;
++        }
++#endif
+ 
+         int gated = 0;
+         RTL_LIVE_TEST_READ_START();
+-        int got = rtl_stream_read_live_available(&controller, &output, out, voice, flags, count, &gated);
++        int got;
++#ifdef __EMSCRIPTEN__
++        if (complex) {
++            got = ring_read_available_copy(&output, out, voice, flags, count);
++        } else
++#endif
++        {
++            got = rtl_stream_read_live_available(&controller, &output, out, voice, flags, count, &gated);
++        }
+         if (got != 0) {
+             return got;
+         }
++#ifdef __EMSCRIPTEN__
++        if (complex && web_complex::drained.load(std::memory_order_acquire)) {
++            dsd_exitflag_store(1);
++            return -1;
++        }
++#endif
+         if (!gated) {
+             RTL_LIVE_TEST_DECODER_IDLE();
+         }
+@@ -12104,7 +12267,14 @@ rtl_stream_get_replay_batch(rtl_stream_replay_batch* out) {
+         return -1;
+     }
+     *out = rtl_stream_replay_batch{};
+-    if (!g_stream || !output.buffer || !stream_is_replay_active()) {
++    if (!g_stream || !output.buffer) {
++        return -1;
++    }
++    if (!stream_is_replay_active()
++#ifdef __EMSCRIPTEN__
++        && !web_complex::active(g_stream->opts)
++#endif
++    ) {
+         return -1;
+     }
+     dsd_mutex_lock(&output.ready_m);
+@@ -15764,6 +15934,20 @@ rtl_stream_reset_demod_for_external_move(void) {
+     demod.voice_lane_deemph_avg = 0.0f;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++extern "C" void
++dsd_web_complex_reset_demod(void) {
++    using namespace web_complex;
++    const int gate = rtl_stream_enter_demod_family_switch_gate();
++    store(Read, load(Write));
++    started.store(false, std::memory_order_release);
++    rtl_stream_reset_demod_for_external_move();
++    demod.fll_band_edge_state.freq = 0.0f;
++    rtl_stream_clear_output_ring(&output, 1);
++    rtl_stream_leave_demod_family_switch_gate(gate);
++}
++#endif
++
+ static void
+ rtl_stream_flush_for_external_retune(void) {
+     /* First the device's reader (rtl_tcp): it restarts, dropping its staged slice, the I byte it holds and the whole
+diff --git a/src/runtime/input_dsp_rate.c b/src/runtime/input_dsp_rate.c
+index c77fd492..d5e10658 100644
+--- a/src/runtime/input_dsp_rate.c
++++ b/src/runtime/input_dsp_rate.c
+@@ -97,7 +97,11 @@ input_dsp_rate_classify(const char* audio_in_dev, int audio_in_type, int iq_repl
+         policy.source = DSD_ANALOG_RATE_CAPTURE;
+         return policy;
+     }
+-    if (dsd_opts_audio_in_dev_is_iqtcp_spec(audio_in_dev) || dsd_opts_audio_in_dev_is_iqudp_spec(audio_in_dev)) {
++    if (dsd_opts_audio_in_dev_is_web_complex(audio_in_dev)) {
++        const dsd_input_dsp_rate fixed = {DSD_ANALOG_RATE_PLANNED, 48000};
++        return fixed;
++    }
++    if (dsd_opts_audio_in_dev_is_iq_stream_spec(audio_in_dev)) {
+         return input_dsp_rate_stream(audio_in_dev, rtl_bw_khz, frame_tetra);
+     }
+     const int device =
+-- 
+2.56.1.windows.2
+

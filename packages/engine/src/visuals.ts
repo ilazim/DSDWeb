@@ -22,13 +22,11 @@ function views(buffer: SharedArrayBuffer) {
   };
 }
 
-/** A fresh buffer per replay. Read once per animation frame; undefined means no new snapshot. */
-export function createVisualReader() {
-  const buffer = new SharedArrayBuffer(headerBytes + (spectrumSize + constellationSize + eyeSize) * 4);
+/** An independent reader of a visual buffer; each tap tracks the snapshots it has seen. */
+export function createVisualTap(buffer: SharedArrayBuffer) {
   const { meta, spectrum, constellation, eye } = views(buffer);
   let seen = 0;
   return {
-    buffer,
     read(): VisualFrame | undefined {
       const before = Atomics.load(meta, header.version);
       if (before === seen || (before & 1)) return;
@@ -44,6 +42,12 @@ export function createVisualReader() {
       return frame;
     },
   };
+}
+
+/** A fresh buffer per replay. Read once per animation frame; undefined means no new snapshot. */
+export function createVisualReader() {
+  const buffer = new SharedArrayBuffer(headerBytes + (spectrumSize + constellationSize + eyeSize) * 4);
+  return { buffer, ...createVisualTap(buffer) };
 }
 
 export type VisualReader = ReturnType<typeof createVisualReader>;

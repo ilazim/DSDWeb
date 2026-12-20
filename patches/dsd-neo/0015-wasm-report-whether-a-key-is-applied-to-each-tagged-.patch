@@ -1,0 +1,95 @@
+From 414f463396376ccad6e44ea69ccda55024575771 Mon Sep 17 00:00:00 2001
+From: dsdweb-dev <dev@example.invalid>
+Date: Wed, 16 Dec 2026 20:39:07 +0600
+Subject: [PATCH] wasm: report whether a key is applied to each tagged voice
+ frame
+
+The tagged voice output now carries the decoder's own verdict for the frame (mbe_frame_decodable(), judged after the keyring activated the slot's key) and the call's ALG ID and key id as plain integers. A frame the decoder cannot decrypt is reported as such instead of looking like voice. The flag says a key is applied, not that the audio is intelligible: a wrong key decrypts to noise.
+---
+ include/dsd-neo/core/state.h            |  2 ++
+ include/dsd-neo/core/web_voice_output.h |  6 ++++++
+ src/core/audio/web_voice_output.c       | 15 +++++++++++++--
+ src/core/vocoder/dsd_mbe.c              |  3 +++
+ 4 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/include/dsd-neo/core/state.h b/include/dsd-neo/core/state.h
+index d5f1f04e..f8435ad0 100644
+--- a/include/dsd-neo/core/state.h
++++ b/include/dsd-neo/core/state.h
+@@ -1848,6 +1848,8 @@ struct dsd_state {
+     uint8_t s4_fresh[2][3];
+ #ifdef __EMSCRIPTEN__
+     dsd_web_voice_tag web_dmr_tags[2][3];
++    /* Per slot: the last voice frame's decodable verdict, after key activation (see dsd_web_voice_tag::decryptable). */
++    uint8_t web_frame_decodable[2];
+ #endif
+     //new stereo short sample storage tapped from 48_k internal upsampling
+     short s_lu[160 * 6];     //single sample left
+diff --git a/include/dsd-neo/core/web_voice_output.h b/include/dsd-neo/core/web_voice_output.h
+index 28f54e09..70edc7c5 100644
+--- a/include/dsd-neo/core/web_voice_output.h
++++ b/include/dsd-neo/core/web_voice_output.h
+@@ -10,6 +10,12 @@ typedef struct {
+     uint64_t sample_pos_plus_one;
+     uint32_t tg, src;
+     int enc;
++    /* 1 when the call is encrypted and the decoder applied a key to the frame: the verdict mbe_frame_decodable() reached
++       after the keyring activated the slot's key (dsd_dmr_voice_slot_can_decrypt() and the P25 and NXDN equivalents).
++       It says a key is applied, not that the audio is intelligible: a wrong key decrypts to noise. */
++    int decryptable;
++    /* The call's ALG ID and key id, as the call snapshot holds them, when enc is non-zero; identifiers only. */
++    uint32_t algid, kid;
+ } dsd_web_voice_tag;
+ 
+ #ifdef __EMSCRIPTEN__
+diff --git a/src/core/audio/web_voice_output.c b/src/core/audio/web_voice_output.c
+index 18a1819e..0b7ecdf6 100644
+--- a/src/core/audio/web_voice_output.c
++++ b/src/core/audio/web_voice_output.c
+@@ -30,6 +30,16 @@ dsd_web_voice_tag_for(const dsd_state* state, int slot) {
+         tag.tg = (uint32_t)call.ota_target_id;
+         tag.src = (uint32_t)call.ota_source_id;
+         tag.enc = call.crypto == DSD_CALL_CRYPTO_UNKNOWN ? -1 : call.crypto != DSD_CALL_CRYPTO_CLEAR;
++        /* Both must say a key is applied: the call's classification (the decoder's own key decision for the call, made when
++           its LC or PI header arrived) and the frame's verdict (made after every voice frame activates the keyring entry for
++           its key id, which overwrites a plain key loaded into the same slot). Where they disagree the frame is the one the
++           decoder actually decrypted or muted, so a disagreement reads as no key rather than as a decrypted call. */
++        tag.decryptable = tag.enc > 0 && call.crypto == DSD_CALL_CRYPTO_DECRYPTABLE
++                          && state->web_frame_decodable[slot == 1 ? 1 : 0] ? 1 : 0;
++        if (tag.enc > 0) {
++            tag.algid = call.algid;
++            tag.kid = call.kid;
++        }
+     }
+     return tag;
+ }
+@@ -42,9 +52,10 @@ emit(int slot, dsd_web_voice_tag tag, int reason, double position, const short*
+         if (typeof output === 'function') {
+             const generation = Module['voiceGeneration']?.() ?? 0;
+             const pcm = $8 ? HEAP16.subarray($8 / 2, $8 / 2 + 160) : undefined;
+-            output($0, ($1 >>> 0) + ($2 >>> 0) * 4294967296, generation, $3, $4, $5, $6, $7, pcm);
++            output($0, ($1 >>> 0) + ($2 >>> 0) * 4294967296, generation, $3, $4, $5, $6, $7, pcm, $9, $10, $11);
+         }
+-    }, slot, (uint32_t)tag.epoch, (uint32_t)(tag.epoch >> 32), tag.tg, tag.src, tag.enc, reason, position, pcm);
++    }, slot, (uint32_t)tag.epoch, (uint32_t)(tag.epoch >> 32), tag.tg, tag.src, tag.enc, reason, position, pcm, tag.decryptable,
++       tag.algid, tag.kid);
+ }
+ 
+ void
+diff --git a/src/core/vocoder/dsd_mbe.c b/src/core/vocoder/dsd_mbe.c
+index f165d76f..bae23efe 100644
+--- a/src/core/vocoder/dsd_mbe.c
++++ b/src/core/vocoder/dsd_mbe.c
+@@ -2563,6 +2563,9 @@ mbe_post_audio_and_recording(dsd_opts* opts, dsd_state* state, const mbe_frame_c
+     // The frame's one verdict (issue #655), after its keystream and before anything reads it: capture, short staging,
+     // the per-call WAV, and the mixers that play it.
+     state->mbe_slot_muted[slot] = (uint8_t)mbe_frame_slot_muted(opts, state, slot, frame_ctx, &judgement);
++#ifdef __EMSCRIPTEN__
++    state->web_frame_decodable[slot] = (uint8_t)(mbe_frame_decodable(state, slot, frame_ctx, &judgement) != 0);
++#endif
+     // A frame that stages no samples must not leave a previous frame for the mono mixer (issue #654).
+     state->audio_out_idx = 0;
+     if (mbe_post_uses_mono_left_staging(state)) {
+-- 
+2.56.1.windows.2
+

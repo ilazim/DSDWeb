@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { EngineAudio } from '@dsdweb/engine';
+import type { PlaybackMode } from '@dsdweb/trunking';
 import * as Switch from '@radix-ui/react-switch';
 import { useEffect, useState } from 'react';
-import { Head, Readout, Row } from './ui';
+import { downloadJson, Head, Readout, Row } from './ui';
 
-export function AudioPanel({ audio, error }: { audio: EngineAudio; error: string }) {
+export function AudioPanel({ audio, error, spanPlayback }: { audio: EngineAudio; error: string;
+  spanPlayback?: { mode: PlaybackMode; setMode(mode: PlaybackMode): void } }) {
   const [volume, setVolume] = useState(audio.volume);
   const [muted, setMuted] = useState(audio.muted);
   const [stats, setStats] = useState(() => audio.stats);
@@ -19,7 +21,9 @@ export function AudioPanel({ audio, error }: { audio: EngineAudio; error: string
 
   return (
     <section aria-labelledby="audio-title">
-      <Head title="Audio" id="audio-title" />
+      <Head title="Audio" id="audio-title">
+        <button type="button" className="btn small" onClick={() => downloadJson('dsdweb-playback-timing.json', audio.diagnostics())}>Playback timing JSON</button>
+      </Head>
       {error && <p className="alert" role="alert">{error}</p>}
       <Row label="Volume">
         <span className="flex items-center gap-2">
@@ -38,6 +42,12 @@ export function AudioPanel({ audio, error }: { audio: EngineAudio; error: string
           setMuted(next);
         }}>{muted ? 'On' : 'Off'}</Switch.Root></span>
       </div>
+      {spanPlayback && <Row label="Voice playback">
+        <select aria-label="Voice playback" value={spanPlayback.mode}
+          onChange={event => spanPlayback.setMode(event.target.value === 'mix' ? 'mix' : 'priority')}>
+          <option value="priority">Priority</option><option value="mix">Mix</option>
+        </select>
+      </Row>}
       <Readout items={[
         ['Output', stats.drained ? 'Drained' : stats.playedFrames ? 'Playing' : 'Waiting'],
         ['Underrun', stats.underrunFrames.toLocaleString()],

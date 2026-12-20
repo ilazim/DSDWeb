@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
+import { createRing, ringReader } from '@dsdweb/channelizer/ring';
 import type { OpenRadio } from './rtl-device';
 import { runRadio, type RtlMessage, type RtlSetting, type RtlWorkerStart } from './rtl-runtime';
 import { rtlSlot } from './rtl-transport';
@@ -12,7 +13,7 @@ async function until(condition: () => boolean) {
   expect(condition()).toBe(true);
 }
 
-function harness(extra: Partial<RtlWorkerStart> = {}) {
+function harness(extra: Partial<RtlWorkerStart> = {}, configure?: (radio: OpenRadio['radio']) => void) {
   const memory = new SharedArrayBuffer(headerBytes + iqCapacity + 1024);
   const header = new Int32Array(memory, 0, 10);
   const commands = new Uint8Array(memory, headerBytes + iqCapacity, 1024);
@@ -26,16 +27,19 @@ function harness(extra: Partial<RtlWorkerStart> = {}) {
     async close() { state.opened = false; },
     async transferIn() {
       await new Promise(resolve => setTimeout(resolve, 2));
-      return { status: 'ok', data: new DataView(new Uint8Array(1024).buffer) };
+      const bytes = new Uint8Array(1024);
+      bytes.set([1, 2, 3, 4, 128, 255]);
+      return { status: 'ok', data: new DataView(bytes.buffer) };
     },
   } as unknown as USBDevice;
   const radio = {
     async setCenterFrequency(hz: number) { return hz; },
-    async setSampleRate(rate: number) { return rate; },
+    async setSampleRate(rate: number) { return rate + 1; },
     async setFrequencyCorrection(value: number) { applied.push(value); },
     async setGain() {}, async enableBiasTee() {}, async setDirectSamplingMethod() {}, async resetBuffer() {},
     async close() {},
   };
+  configure?.(radio);
   const open = async () => ({ tuner: 'R820T', setDigitalAgc: async () => {}, radio }) as unknown as OpenRadio;
   const push = (code: number, value: number) => {
     const write = Atomics.load(header, rtlSlot.cmdWrite);
@@ -55,15 +59,134 @@ function harness(extra: Partial<RtlWorkerStart> = {}) {
     await until(() => messages.some(m => m.type === 'applied' && m.id === id));
   };
   const settle = async (code: number, value: number) => {
-    const before = messages.length;
+    const before = messages.filter(message => message.type === 'status').length;
     push(code, value);
-    await until(() => messages.length > before);
+    await until(() => messages.filter(message => message.type === 'status').length > before);
   };
   const stop = async () => { Atomics.store(header, rtlSlot.state, 2); await run; };
-  return { push, send, settle, stop, applied, lastPpm };
+  return { push, send, settle, stop, applied, lastPpm, messages, iq: new Uint8Array(memory, headerBytes, iqCapacity) };
 }
 
+it.each(['tune', 'reset-buffer'] as const)('identifies a recovered %s fault without exporting the device values', async failure => {
+  const secret = 'private-radio-value';
+  let fail = false;
+  let failed = false;
+  const fault = () => {
+    if (!fail || failed) return;
+    failed = true;
+    throw new Error(`USB write error code -9: ${secret}`);
+  };
+  const h = harness({}, radio => {
+    if (failure === 'tune') radio.setCenterFrequency = async hz => { fault(); return hz; };
+    else radio.resetBuffer = async () => { fault(); };
+  });
+  const diagnostics = () => h.messages.flatMap(message => message.type === 'control-diagnostic' ? [message.diagnostic] : []);
+  try {
+    await until(() => diagnostics().some(entry => entry.operation === 'initial-tune'));
+    fail = true;
+    h.push(1, 390_811_123);
+    await until(() => diagnostics().some(entry => entry.operation === 'retune'));
+    const retune = diagnostics().find(entry => entry.operation === 'retune')!;
+    expect(retune).toMatchObject({ outcome: 'applied', retries: 1, reopens: 1, startedAtMs: expect.any(Number) });
+    expect(retune.durationMs).toBeGreaterThanOrEqual(140);
+    expect(retune.stages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stage: 'drain', attempt: 0 }),
+      expect.objectContaining({ stage: failure, fault: 'pipe-error', attempt: 0 }),
+      expect.objectContaining({ stage: 'reopen', attempt: 1 }),
+      expect.objectContaining({ stage: 'restore-settings', attempt: 1 }),
+      expect.objectContaining({ stage: 'tune', attempt: 1 }),
+      expect.objectContaining({ stage: 'reset-buffer', attempt: 1 }),
+    ]));
+    expect(JSON.stringify(retune)).not.toMatch(/390811123|private-radio-value/);
+  } finally { await h.stop(); }
+});
+
+it('taps unchanged USB bytes with applied rate and physical centre, independently of the legacy ring', async () => {
+  const rawTap = createRing('cu8', 1, 512);
+  const reader = ringReader(rawTap);
+  const h = harness({ rawTap });
+  try {
+    await until(() => reader.droppedSamples > 0);
+    const blocks: Array<{ samplePos: number; epoch: number; gap: boolean; rateHz: number; centerHz: number }> = [];
+    const read = () => reader.read((data, info) => {
+      expect([...data.subarray(0, 6)]).toEqual([1, 2, 3, 4, 128, 255]);
+      blocks.push(info);
+    });
+    expect(read()).toBe(true);
+    expect([...h.iq.subarray(12, 18)]).toEqual([1, 2, 3, 4, 128, 255]);
+    expect(blocks[0]).toMatchObject({ samplePos: 0, gap: true, rateHz: 1_152_001, centerHz: 390_738_000 });
+    await until(() => blocks.length >= 2 || read());
+    expect(blocks[1]).toMatchObject({ epoch: blocks[0].epoch, gap: true });
+    expect(blocks[1].samplePos).toBeGreaterThan(512);
+    const droppedBeforeRetune = reader.droppedSamples;
+    await h.settle(1, 390_800_000);
+    await until(() => { read(); return blocks.at(-1)?.centerHz === 390_800_000; });
+    const retuned = blocks.at(-1)!;
+    expect(retuned).toMatchObject({ gap: true, epoch: blocks[0].epoch + 1 });
+    // The old epoch can still occupy the slot when new bytes arrive. Only tap drops can
+    // advance the first surviving block beyond zero in the new epoch.
+    expect(retuned.samplePos).toBeLessThanOrEqual(reader.droppedSamples - droppedBeforeRetune);
+  } finally {
+    await h.stop();
+  }
+  expect(reader.closed).toBe(true);
+});
+
 describe('rtl_tcp frequency correction (0x05)', () => {
+  it('programs the startup PPM once and does not rewrite it before a retune', async () => {
+    const correction = 46;
+    let writes = 0;
+    const h = harness({ ppm: correction, autoPpm: true }, radio => {
+      const apply = radio.setFrequencyCorrection;
+      radio.setFrequencyCorrection = async value => {
+        if (++writes === 2 && value === correction) throw new DOMException('controlTransferOut transfer error', 'NetworkError');
+        await apply(value);
+      };
+    });
+    try {
+      await until(() => h.messages.some(message => message.type === 'control-diagnostic' && message.diagnostic.operation === 'initial-tune'));
+      await h.settle(5, correction);
+      await h.settle(5, correction);
+      await h.settle(1, 390_811_123);
+      expect(h.applied).toEqual([correction]);
+      expect(h.messages).toContainEqual(expect.objectContaining({ type: 'control-diagnostic', diagnostic: expect.objectContaining({
+        operation: 'retune', retries: 0, reopens: 0, outcome: 'applied',
+      }) }));
+      await h.settle(5, correction + 1);
+      expect(h.applied).toEqual([correction, correction + 1]);
+      expect(h.lastPpm()).toBe(correction + 1);
+      await h.send('ppm', correction + 1);
+      await h.settle(5, correction + 2);
+      expect(h.applied).toEqual([correction, correction + 1]);
+    } finally { await h.stop(); }
+  });
+
+  it('reapplies a changed PPM after a retryable control-transfer fault', async () => {
+    let failed = false;
+    const h = harness({ ppm: 46, autoPpm: true }, radio => {
+      const apply = radio.setFrequencyCorrection;
+      radio.setFrequencyCorrection = async value => {
+        if (value === 47 && !failed) {
+          failed = true;
+          throw new DOMException('controlTransferOut transfer error', 'NetworkError');
+        }
+        await apply(value);
+      };
+    });
+    try {
+      await until(() => h.messages.some(message => message.type === 'control-diagnostic' && message.diagnostic.operation === 'initial-tune'));
+      await h.settle(5, 46);
+      h.push(5, 47);
+      await until(() => h.lastPpm() === 47);
+      await h.settle(5, 47);
+      expect(h.applied).toEqual([46, 46, 47]);
+      expect(h.lastPpm()).toBe(47);
+      expect(h.messages).toContainEqual(expect.objectContaining({ type: 'control-diagnostic', diagnostic: expect.objectContaining({
+        operation: 'ppm', retries: 1, reopens: 1, outcome: 'applied',
+      }) }));
+    } finally { await h.stop(); }
+  });
+
   it('applies decoder corrections and reports them in status', async () => {
     const h = harness({ ppm: 40 });
     await h.settle(5, 41);

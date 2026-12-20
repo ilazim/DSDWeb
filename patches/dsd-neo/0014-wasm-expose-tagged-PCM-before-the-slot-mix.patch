@@ -1,0 +1,423 @@
+From ac0a56cbd1ea7582ffe21f28ec4a52529ac586dc Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:56:47 +0600
+Subject: [PATCH 13/13] wasm: expose tagged PCM before the slot mix
+
+---
+ include/dsd-neo/core/p25p2_playout.h    |  4 ++
+ include/dsd-neo/core/state.h            |  3 +
+ include/dsd-neo/core/web_voice_output.h | 22 ++++++
+ src/core/CMakeLists.txt                 |  3 +
+ src/core/audio/dsd_audio2.c             | 29 ++++++++
+ src/core/audio/p25p2_playout.c          | 10 +++
+ src/core/audio/web_voice_output.c       | 93 +++++++++++++++++++++++++
+ src/engine/engine.c                     | 16 +++++
+ src/protocol/p25/phase2/p25p2_frame.c   | 29 ++++++--
+ 9 files changed, 204 insertions(+), 5 deletions(-)
+ create mode 100644 include/dsd-neo/core/web_voice_output.h
+ create mode 100644 src/core/audio/web_voice_output.c
+
+diff --git a/include/dsd-neo/core/p25p2_playout.h b/include/dsd-neo/core/p25p2_playout.h
+index 487a36e8..a6103022 100644
+--- a/include/dsd-neo/core/p25p2_playout.h
++++ b/include/dsd-neo/core/p25p2_playout.h
+@@ -21,6 +21,7 @@
+ 
+ #include <dsd-neo/core/opts_fwd.h>
+ #include <dsd-neo/core/state_fwd.h>
++#include <dsd-neo/core/web_voice_output.h>
+ #include <dsd-neo/dsp/speech_agc.h>
+ 
+ #include <stdint.h>
+@@ -93,6 +94,9 @@ typedef struct dsd_p25p2_burst_decision {
+ 
+ /** One queue entry. */
+ typedef struct dsd_p25p2_playout_entry {
++#ifdef __EMSCRIPTEN__
++    dsd_web_voice_tag web_tag;
++#endif
+     struct {
+         int16_t s16[160];
+     } pcm;
+diff --git a/include/dsd-neo/core/state.h b/include/dsd-neo/core/state.h
+index f085cc79..d5f1f04e 100644
+--- a/include/dsd-neo/core/state.h
++++ b/include/dsd-neo/core/state.h
+@@ -1846,6 +1846,9 @@ struct dsd_state {
+        vocoder staged this burst, 0 for silence, a frame it left out, or nothing yet. The two-slot mono mix sums only
+        fresh rows, so a silent or duplicated slot never counts as a second talker (issue #518). */
+     uint8_t s4_fresh[2][3];
++#ifdef __EMSCRIPTEN__
++    dsd_web_voice_tag web_dmr_tags[2][3];
++#endif
+     //new stereo short sample storage tapped from 48_k internal upsampling
+     short s_lu[160 * 6];     //single sample left
+     short s_ru[160 * 6];     //single sample right
+diff --git a/include/dsd-neo/core/web_voice_output.h b/include/dsd-neo/core/web_voice_output.h
+new file mode 100644
+index 00000000..28f54e09
+--- /dev/null
++++ b/include/dsd-neo/core/web_voice_output.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#ifndef DSD_NEO_WEB_VOICE_OUTPUT_H
++#define DSD_NEO_WEB_VOICE_OUTPUT_H
++
++#include <dsd-neo/core/state_fwd.h>
++#include <stdint.h>
++
++typedef struct {
++    uint64_t epoch;
++    uint64_t sample_pos_plus_one;
++    uint32_t tg, src;
++    int enc;
++} dsd_web_voice_tag;
++
++#ifdef __EMSCRIPTEN__
++void dsd_web_voice_output_enable(void);
++dsd_web_voice_tag dsd_web_voice_tag_for(const dsd_state* state, int slot);
++void dsd_web_voice_pcm(const dsd_state* state, int slot, dsd_web_voice_tag tag, const short* pcm);
++void dsd_web_voice_end(const dsd_state* state, int reset);
++#endif
++
++#endif
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index 9af52717..c4a477c7 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -1,4 +1,7 @@
+ add_library(dsd-neo_core STATIC)
++if(EMSCRIPTEN)
++    target_sources(dsd-neo_core PRIVATE audio/web_voice_output.c)
++endif()
+ 
+ target_compile_definitions(
+     dsd-neo_core
+diff --git a/src/core/audio/dsd_audio2.c b/src/core/audio/dsd_audio2.c
+index 4388b928..7a2e46ea 100644
+--- a/src/core/audio/dsd_audio2.c
++++ b/src/core/audio/dsd_audio2.c
+@@ -642,6 +642,11 @@ dsd_play_voice_ms(const dsd_opts* opts, dsd_state* state, dsd_mix_verdict verdic
+ 
+     if (len != 0U && !muted && slot_on
+         && dsd_load_short_mono_samples(mono_samp, len, state->s_l, &state->audio_out_buf_p)) {
++#ifdef __EMSCRIPTEN__
++        if (len == 160U && DSD_SYNC_IS_P25P1(state->synctype)) {
++            dsd_web_voice_pcm(state, -1, dsd_web_voice_tag_for(state, 0), mono_samp);
++        }
++#endif
+         if (dsd_audio_activity_armed() && dsd_mix_output_plays(opts)) {
+             dsd_audio_activity_note();
+         }
+@@ -678,6 +683,11 @@ dsd_play_voice_ss(const dsd_opts* opts, dsd_state* state, dsd_mix_verdict verdic
+ 
+     audio_mono_to_stereo_s16(state->s_l, stereo_samp1, 160);
+     if (!encL) {
++#ifdef __EMSCRIPTEN__
++        if (DSD_SYNC_IS_P25P1(state->synctype)) {
++            dsd_web_voice_pcm(state, -1, dsd_web_voice_tag_for(state, 0), state->s_l);
++        }
++#endif
+         if (dsd_audio_activity_armed() && dsd_mix_output_plays(opts)) {
+             dsd_audio_activity_note();
+         }
+@@ -768,6 +778,15 @@ dsd_dmr_mix_store_frame(dsd_state* state, int slot, int frame) {
+         DSD_MEMCPY(state->s_r4u[frame], state->s_ru, sizeof(state->s_ru));
+     }
+     state->s4_fresh[slot][frame] = state->mbe_short_silenced[slot] ? 0U : 1U;
++#ifdef __EMSCRIPTEN__
++    state->web_dmr_tags[slot][frame] = dsd_web_voice_tag_for(state, slot);
++    /* All three voice frames arrive together. Project them onto their 60 ms playout span. */
++    uint64_t* position = &state->web_dmr_tags[slot][frame].sample_pos_plus_one;
++    if (*position) {
++        const uint64_t back = (uint64_t)(2 - frame) * 960U;
++        *position = *position > back ? *position - back : 1U;
++    }
++#endif
+ }
+ 
+ // The one-channel mix of the superframe's three frames (issue #518). A slot is a talker in frame k when it is audible
+@@ -814,6 +833,16 @@ playSynthesizedVoiceSS3(dsd_opts* opts, dsd_state* state) {
+     // The slot switches mute last, as in every mix: a hold never plays a switched-off slot (issue #657).
+     dsd_apply_slot_hard_mute_flags(opts, &encL, &encR);
+     dsd_dmr_apply_mono_slot_gate(opts, state, &encL, &encR);
++#ifdef __EMSCRIPTEN__
++    for (int frame = 0; frame < 3; frame++) {
++        if (!encL && state->s4_fresh[0][frame]) {
++            dsd_web_voice_pcm(state, 0, state->web_dmr_tags[0][frame], state->s_l4[frame]);
++        }
++        if (!encR && state->s4_fresh[1][frame]) {
++            dsd_web_voice_pcm(state, 1, state->web_dmr_tags[1][frame], state->s_r4[frame]);
++        }
++    }
++#endif
+     // The copies dsd_dmr_apply_stereo_output_policy_ss3() makes below, decided from the same flags.
+     const int copy_right_to_left = dsd_ss3_should_copy_right_to_left(opts, state, pref, encL, encR);
+     const int copy_left_to_right =
+diff --git a/src/core/audio/p25p2_playout.c b/src/core/audio/p25p2_playout.c
+index 34d8889e..732cb249 100644
+--- a/src/core/audio/p25p2_playout.c
++++ b/src/core/audio/p25p2_playout.c
+@@ -919,6 +919,13 @@ play_block(const dsd_opts* opts, dsd_state* state, int output, int last_audible[
+     if (!barrier_waits(&state->p25p2_playout, second, e[first])) {
+         audible[second] = pop_frame(opts, state, second, &popped[second], &e[second]);
+     }
++#ifdef __EMSCRIPTEN__
++    for (int slot = 0; slot < 2; slot++) {
++        if (output && audible[slot] && e[slot]->fresh) {
++            dsd_web_voice_pcm(state, slot, e[slot]->web_tag, e[slot]->pcm.s16);
++        }
++    }
++#endif
+     apply_slot_preference(opts, e, audible);
+     int fresh = 0;
+     if (audible[0] || audible[1]) {
+@@ -1078,6 +1085,9 @@ stage_frame(dsd_opts* opts, dsd_state* state, int slot, int pair, uint32_t burst
+     e->epoch = s->epoch;
+     e->verdict = s->verdict;
+     copy_frame(state, slot, e);
++#ifdef __EMSCRIPTEN__
++    e->web_tag = dsd_web_voice_tag_for(state, slot);
++#endif
+     if (s->sf_frames < UINT8_MAX) {
+         s->sf_frames++;
+     }
+diff --git a/src/core/audio/web_voice_output.c b/src/core/audio/web_voice_output.c
+new file mode 100644
+index 00000000..18a1819e
+--- /dev/null
++++ b/src/core/audio/web_voice_output.c
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#ifdef __EMSCRIPTEN__
++#include <dsd-neo/core/call_state.h>
++#include <dsd-neo/core/state.h>
++#include <dsd-neo/core/synctype_ids.h>
++#include <dsd-neo/core/web_voice_output.h>
++#include <emscripten.h>
++
++static int enabled;
++static struct {
++    dsd_web_voice_tag tag;
++    int slot;
++    double position;
++} calls[2];
++
++EMSCRIPTEN_KEEPALIVE void
++dsd_web_voice_output_enable(void) {
++    enabled = 1;
++}
++
++dsd_web_voice_tag
++dsd_web_voice_tag_for(const dsd_state* state, int slot) {
++    dsd_web_voice_tag tag = {0};
++    dsd_call_snapshot call;
++    if (enabled && !state->input_interrupted && dsd_call_state_get(state, (uint8_t)slot, &call) > 0
++        && call.phase == DSD_CALL_PHASE_ACTIVE && !call.identity_unread
++        && (!call.crc_invalid || (call.heard_noted && call.heard_id == call.ota_target_id))) {
++        tag.epoch = call.epoch;
++        tag.sample_pos_plus_one = state->web_sample_pos_plus_one;
++        tag.tg = (uint32_t)call.ota_target_id;
++        tag.src = (uint32_t)call.ota_source_id;
++        tag.enc = call.crypto == DSD_CALL_CRYPTO_UNKNOWN ? -1 : call.crypto != DSD_CALL_CRYPTO_CLEAR;
++    }
++    return tag;
++}
++
++/* Installed by the host at input-ready. Reading it here keeps the audio library independent of the radio backend. */
++static void
++emit(int slot, dsd_web_voice_tag tag, int reason, double position, const short* pcm) {
++    MAIN_THREAD_EM_ASM({
++        const output = Module['voiceOutput'];
++        if (typeof output === 'function') {
++            const generation = Module['voiceGeneration']?.() ?? 0;
++            const pcm = $8 ? HEAP16.subarray($8 / 2, $8 / 2 + 160) : undefined;
++            output($0, ($1 >>> 0) + ($2 >>> 0) * 4294967296, generation, $3, $4, $5, $6, $7, pcm);
++        }
++    }, slot, (uint32_t)tag.epoch, (uint32_t)(tag.epoch >> 32), tag.tg, tag.src, tag.enc, reason, position, pcm);
++}
++
++void
++dsd_web_voice_pcm(const dsd_state* state, int slot, dsd_web_voice_tag tag, const short* pcm) {
++    if (!tag.epoch || !tag.tg || tag.enc < 0 || state->input_interrupted) {
++        return;
++    }
++    const int native_slot = slot < 0 ? 0 : slot;
++    if (calls[native_slot].tag.epoch != tag.epoch) {
++        if (calls[native_slot].tag.epoch) {
++            emit(calls[native_slot].slot, calls[native_slot].tag, 2, calls[native_slot].position, NULL);
++        }
++        calls[native_slot].position = 0;
++    }
++    calls[native_slot].tag = tag;
++    calls[native_slot].slot = slot;
++    /* The shared clock uses 48 kHz pairs. Ordinary decoder inputs have only a call-local playout clock. */
++    const double position = tag.sample_pos_plus_one ? (double)((tag.sample_pos_plus_one - 1U) / 6U)
++                                                    : calls[native_slot].position;
++    emit(slot, tag, 0, position, pcm);
++    calls[native_slot].position += 160;
++}
++
++/* Called after native playout had a chance to drain a terminator's queued frames. */
++void
++dsd_web_voice_end(const dsd_state* state, int reset) {
++    if (!enabled) {
++        return;
++    }
++    for (int slot = 0; slot < 2; slot++) {
++        if (!calls[slot].tag.epoch) {
++            continue;
++        }
++        dsd_call_snapshot call;
++        const int same = dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.epoch == calls[slot].tag.epoch;
++        if (!reset && same && call.phase == DSD_CALL_PHASE_ACTIVE) {
++            continue;
++        }
++        const int terminator = same && (call.end_reason == DSD_CALL_END_TERMINATOR
++                                       || call.end_reason == DSD_CALL_END_UNVERIFIED_TERMINATOR);
++        const int reason = reset ? 3 : terminator ? 1 : 2;
++        emit(calls[slot].slot, calls[slot].tag, reason, calls[slot].position, NULL);
++        calls[slot].tag.epoch = 0;
++    }
++}
++#endif
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index d0b400cc..8861da7d 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -4952,12 +4952,18 @@ live_scanner_process_synced_frames(dsd_opts* opts, dsd_state* state, dsd_engine_
+          * controls, since a guarded command apply would self-deadlock (#554). */
+         p25_sm_tick_guard_enter();
+         const int frame_dispatchable = live_scanner_dispatch_synced_frame_locked(opts, state, frame_tune_generation);
++#ifdef __EMSCRIPTEN__
++        dsd_web_voice_end(state, 0);
++#endif
+         p25_sm_tick_guard_leave();
+         if (state->input_interrupt_reason == DSD_INTERRUPT_STREAM_GAP) {
+             /* Finish the cut frame before resetting, but retire its state before any trunk or scan tick can use it.
+              * Keep the interrupted flag for the outer loop so it does not run a second carrier-loss boundary. */
+             state->input_interrupt_reason = DSD_INTERRUPT_NONE;
+             dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_STREAM_GAP, 0);
++#ifdef __EMSCRIPTEN__
++            dsd_web_voice_end(state, 1);
++#endif
+             state->synctype = DSD_SYNC_NONE;
+             break;
+         }
+@@ -5140,6 +5146,7 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
+         if (dsd_web_complex_assignment(&generation, &seed_hi, &seed_lo)) {
+             dsd_web_complex_reset_demod();
+             dsd_p25p2_playout_reset(state, -1);
++            dsd_web_voice_end(state, 1);
+             dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_INPUT_SWITCH, 0);
+             dsd_engine_reset_no_carrier_state(opts, state);
+             state->p2_wacn = (seed_hi << 12) | (seed_lo >> 20);
+@@ -5161,6 +5168,9 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
+            the gap ended, before anything this pass may wait on (a pending scan tune). The boundary takes the tick
+            guard. */
+         dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_STREAM_GAP, 0);
++#ifdef __EMSCRIPTEN__
++        dsd_web_voice_end(state, 1);
++#endif
+     }
+     if (dsd_engine_input_fallback(opts, state) != 0) {
+         return;
+@@ -5206,6 +5216,9 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
+             dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_INPUT_SWITCH, 0);
+         }
+         noCarrier(opts, state);
++#ifdef __EMSCRIPTEN__
++        dsd_web_voice_end(state, 0);
++#endif
+         dsd_engine_end_input_boundary(opts, state);
+     }
+     if (dsd_engine_channel_scan_pending(opts, state)) {
+@@ -5347,6 +5360,9 @@ dsd_engine_finalize_calls(dsd_opts* opts, dsd_state* state) {
+     // ends silently. Deliberately not inside the snapshot helper: its first call above runs while
+     // calls may still be active.
+     dsd_event_flush_pending_alerts(opts, state);
++#ifdef __EMSCRIPTEN__
++    dsd_web_voice_end(state, 1);
++#endif
+ }
+ 
+ static void
+diff --git a/src/protocol/p25/phase2/p25p2_frame.c b/src/protocol/p25/phase2/p25p2_frame.c
+index 04f61fa9..504d4fa1 100644
+--- a/src/protocol/p25/phase2/p25p2_frame.c
++++ b/src/protocol/p25/phase2/p25p2_frame.c
+@@ -259,6 +259,9 @@ static char ambe_fr4[4][24] = {0};
+ /* The timeslot being dispatched within the four a processP2() call collects (0-3). It is not a superframe position:
+    that is (p2_scramble_offset + ts_counter) % 12. */
+ static int ts_counter = 0;
++#ifdef __EMSCRIPTEN__
++static uint64_t web_burst_positions[4];
++#endif
+ int p2bit[4320] = {0};             //4320
+ static uint8_t p2lbit[8640] = {0}; //bits generated by LFSR scrambler, doubling up for offset roll-over
+ static int p2xbit[4320] = {0};     //bits xored from p2bit and p2lbit
+@@ -408,6 +411,11 @@ p2_dibit_buffer(dsd_opts* opts, dsd_state* state) {
+ 
+         /* Capture hard dibits and per-bit soft metrics in parallel. */
+         dibit = getDibitSoft(opts, state, &soft);
++#ifdef __EMSCRIPTEN__
++        if (i == 0 || (i + 20) % 180 == 0) {
++            web_burst_positions[(i + 20) / 180] = state->web_sample_pos_plus_one;
++        }
++#endif
+ 
+         //dibit inversion is handled internally when the sync type is inverted
+         p2bit[((size_t)i * 2)] = (dibit >> 1) & 1;
+@@ -1051,7 +1059,8 @@ p25p2_pair_index(const dsd_state* state) {
+ // Synthesize one frame of the burst and queue it for the slot's playout, or note the gated frame, which closes the
+ // slot's stream: a muted slot plays nothing and fills nothing (issue #651).
+ static void
+-p25p2_decode_and_store_voice_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_soft_bit ambe_soft[4][24]) {
++p25p2_decode_and_store_voice_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_soft_bit ambe_soft[4][24],
++                                   int frame) {
+     int slot = state->currentslot;
+     if (slot != 0 && slot != 1) {
+         return;
+@@ -1068,8 +1077,18 @@ p25p2_decode_and_store_voice_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder
+         return;
+     }
+     processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_P25P2, NULL, ambe_soft, NULL);
++#ifdef __EMSCRIPTEN__
++    const uint64_t previous_position = state->web_sample_pos_plus_one;
++    const uint64_t burst_position = web_burst_positions[ts_counter];
++    state->web_sample_pos_plus_one = burst_position ? burst_position + (uint64_t)frame * 960U : 0U;
++#else
++    UNUSED(frame);
++#endif
+     dsd_p25p2_playout_stage_decided(opts, state, slot, p25p2_pair_index(state), s_burst_serial,
+-                                    p25p2_burst_verdict_for(slot));
++                                     p25p2_burst_verdict_for(slot));
++#ifdef __EMSCRIPTEN__
++    state->web_sample_pos_plus_one = previous_position;
++#endif
+ }
+ 
+ /* What the timeslot being dispatched carried for its slot, for dsd_p25p2_playout_burst_done(). */
+@@ -1092,7 +1111,7 @@ process_4V(dsd_opts* opts, dsd_state* state) {
+     }
+ 
+     for (int frame = 0; frame < 4; frame++) {
+-        p25p2_decode_and_store_voice_frame(opts, state, ambe_soft[frame]);
++        p25p2_decode_and_store_voice_frame(opts, state, ambe_soft[frame], frame);
+     }
+ }
+ 
+@@ -1535,8 +1554,8 @@ process_2V(dsd_opts* opts, dsd_state* state) {
+         DSD_FPRINTF(stderr, "\n");
+     }
+ 
+-    p25p2_decode_and_store_voice_frame(opts, state, ambe_soft[0]);
+-    p25p2_decode_and_store_voice_frame(opts, state, ambe_soft[1]);
++    p25p2_decode_and_store_voice_frame(opts, state, ambe_soft[0], 0);
++    p25p2_decode_and_store_voice_frame(opts, state, ambe_soft[1], 1);
+     p25p2_post_2v_reset_crypto_state(state);
+ }
+ 
+-- 
+2.56.1.windows.2
+

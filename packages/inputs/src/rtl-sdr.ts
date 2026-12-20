@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { InputRing, RtlSdrSettings, RtlSdrSource } from '@dsdweb/shared';
+import { closeRing, type RingDescriptor } from '@dsdweb/channelizer/ring';
 import { rtlFilter, usbApi } from './rtl-device';
-import type { RtlMessage, RtlSetting, RtlStatus, RtlWorkerStart } from './rtl-runtime';
+import type { RtlControlDiagnostic, RtlMessage, RtlSetting, RtlStatus, RtlWorkerStart } from './rtl-runtime';
 import { rtlTransport } from './rtl-transport';
 
 const defaults: RtlSdrSettings = { frequencyHz: 100_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: 1_024_000, autoPpm: false };
 const usbOwners = new Set<string | null>();
+const closeTimeout = 3000;
+const maxControlDiagnostics = 256;
 
 function check(settings: RtlSdrSettings) {
   const { frequencyHz, gainDb, ppm, sampleRate } = settings;
@@ -22,13 +25,16 @@ export class RtlSdrInput implements RtlSdrSource {
   readonly kind = 'rtl-sdr';
   #settings: RtlSdrSettings;
   #worker?: Worker;
-  #ring?: InputRing;
+  #detach?: () => void;
   #command?: (name: string, value: number) => Promise<void>;
   #closed = Promise.resolve();
   #status?: RtlStatus;
+  #controlDiagnostics: RtlControlDiagnostic[] = [];
   #error?: string;
   #nextId = 0;
   #pending = new Map<number, (error?: string) => void>();
+  #rawTap?: RingDescriptor<'cu8'>;
+  readonly #errors = new Set<(message: string) => void>();
 
   static async connect(settings?: Partial<RtlSdrSettings>) {
     const device = await usbApi().requestDevice({ filters: [rtlFilter] });
@@ -48,7 +54,21 @@ export class RtlSdrInput implements RtlSdrSource {
 
   get settings(): Readonly<RtlSdrSettings> { return { ...this.#settings }; }
   get status(): Readonly<RtlStatus> | undefined { return this.#status && { ...this.#status }; }
+  /** A bounded, sanitized USB operation history for the current receiver run. */
+  get controlDiagnostics(): readonly RtlControlDiagnostic[] { return structuredClone(this.#controlDiagnostics); }
   get error() { return this.#error; }
+
+  /** Reuse the selected USB grant and current settings with a fresh attachment. */
+  reopen() {
+    const input = new RtlSdrInput(this.device, this.#settings, this.workerFactory);
+    input.#controlDiagnostics = this.#controlDiagnostics;
+    return input;
+  }
+
+  onError(handler: (message: string) => void) {
+    this.#errors.add(handler);
+    return () => { this.#errors.delete(handler); };
+  }
 
   async #set<K extends Exclude<keyof RtlSdrSettings, 'inband' | 'spanCenterHz'>>(key: K, value: RtlSdrSettings[K]) {
     check({ ...this.#settings, [key]: value });
@@ -100,48 +120,77 @@ export class RtlSdrInput implements RtlSdrSource {
   setAutoPpm(on: boolean) { return this.#set('autoPpm', on); }
   setSampleRate(rate: number) { return this.#set('sampleRate', rate); }
 
+  /** Supply a fresh unrotated CU8 tap for the next attach, before starting the engine. */
+  setRawTap(tap: RingDescriptor<'cu8'> | undefined) {
+    if (this.#worker) throw new Error('Stop the RTL-SDR session before changing its raw tap');
+    this.#rawTap = tap;
+  }
+
   async attach(ring: InputRing, command: (name: string, value: number) => Promise<void>) {
     if (this.#worker) throw new Error('RTL-SDR is already attached or still closing');
     const serialNumber = this.device.serialNumber;
     if (usbOwners.has(serialNumber)) throw new Error('RTL-SDR is already owned by another session');
+    const transport = rtlTransport(ring);
     const worker = this.workerFactory();
+    const rawTap = this.#rawTap;
+    this.#rawTap = undefined;
     usbOwners.add(serialNumber);
     this.#worker = worker;
-    this.#ring = ring;
     this.#command = command;
     this.#error = undefined;
     this.#status = undefined;
     let closed!: () => void;
     this.#closed = new Promise<void>(resolve => { closed = resolve; });
     return new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const finish = () => {
-        rtlTransport(ring).close();
+        if (this.#worker !== worker) return;
+        clearTimeout(timer);
+        transport.close();
+        if (rawTap) closeRing(rawTap);
         worker.terminate();
         usbOwners.delete(serialNumber);
         this.#worker = undefined;
-        this.#ring = undefined;
+        this.#detach = undefined;
         this.#command = undefined;
         for (const complete of this.#pending.values()) complete('RTL-SDR disconnected');
         reject(new Error(this.#error ?? 'RTL-SDR closed before opening'));
         closed();
       };
+      this.#detach = () => {
+        transport.close();
+        // A disconnected USB device may never complete outstanding transfers.
+        timer ??= setTimeout(finish, closeTimeout);
+      };
+      const fail = (message: string) => {
+        if (this.#worker !== worker || this.#error !== undefined) return;
+        this.#error = message;
+        this.#detach?.();
+        reject(new Error(message));
+        for (const handler of [...this.#errors]) handler(message);
+      };
       worker.onmessage = ({ data }: MessageEvent<RtlMessage>) => {
+        if (this.#worker !== worker) return;
         if (data.type === 'ready') resolve();
         if (data.type === 'status') this.#status = data.status;
+        if (data.type === 'control-diagnostic') {
+          this.#controlDiagnostics.push(data.diagnostic);
+          if (this.#controlDiagnostics.length > maxControlDiagnostics) this.#controlDiagnostics.shift();
+        }
         if (data.type === 'applied') this.#pending.get(data.id)?.(data.error);
-        if (data.type === 'error') { this.#error = data.message; reject(new Error(data.message)); }
+        if (data.type === 'error') fail(data.message);
         if (data.type === 'closed') finish();
       };
-      worker.onerror = event => { this.#error = event.message || 'RTL-SDR worker failed'; finish(); };
-      worker.onmessageerror = () => { this.#error = 'RTL-SDR worker message could not be decoded'; finish(); };
+      worker.onerror = event => { fail(event.message || 'RTL-SDR worker failed'); finish(); };
+      worker.onmessageerror = () => { fail('RTL-SDR worker message could not be decoded'); finish(); };
       try { worker.postMessage({ ...ring, serialNumber, sampleRate: this.#settings.sampleRate,
-        autoPpm: this.#settings.autoPpm, ppm: this.#settings.ppm } satisfies RtlWorkerStart); }
-      catch (error) { this.#error = String(error); finish(); }
+        autoPpm: this.#settings.autoPpm, ppm: this.#settings.ppm, rawTap } satisfies RtlWorkerStart); }
+      catch (error) { fail(String(error)); finish(); }
     });
   }
 
   detach() {
-    if (this.#ring) rtlTransport(this.#ring).close();
+    this.#detach?.();
   }
 
   async close() { this.detach(); await this.#closed; }
