@@ -10,7 +10,7 @@ const optionValue = async (page: import('@playwright/test').Page, text: string) 
   return value!;
 };
 
-test('heard tab lists decoded systems and talkgroups and keeps them across a reload', async ({ page }, info) => {
+test('heard tab exports decoded systems and talkgroups and keeps them across a reload', async ({ page }, info) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(String(info.config.metadata.previewURL));
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
@@ -46,6 +46,15 @@ test('heard tab lists decoded systems and talkgroups and keeps them across a rel
   await expect(dmrRow.locator('td').nth(2)).toHaveText('1');
   await expect(radios.locator('tbody tr').first()).toContainText('1001');
   await expect(radios.locator('tbody tr').first()).toContainText('TG 100');
+
+  const [workbook] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Export to Excel', exact: true }).click(),
+  ]);
+  expect(workbook.suggestedFilename()).toBe('dsdweb-heard.xlsx');
+  expect(await workbook.failure()).toBeNull();
+  await expect(systems).toHaveValue(dmr);
+  await expect(dmrRow.locator('td').nth(2)).toHaveText('1');
 
   const shots = process.env.DSDWEB_SCREENSHOTS;
   if (shots) {

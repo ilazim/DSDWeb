@@ -1,0 +1,4 @@
+xlsx-format 2.5.0 — https://github.com/sebastian-software/xlsx-format
+Copyright (c) 2026 Sebastian Software GmbH
+Copyright (C) 2012-present SheetJS LLC (original work)
+Licensed under the Apache License, Version 2.0 (see Apache-2.0.txt).

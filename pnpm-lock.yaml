@@ -65,6 +65,9 @@ importers:
       react-dom:
         specifier: 19.2.4
         version: 19.2.4(react@19.2.4)
+      xlsx-format:
+        specifier: 2.5.0
+        version: 2.5.0
       zustand:
         specifier: ^5.1.0
         version: 5.1.0(@types/react@19.2.14)(react@19.2.4)
@@ -1564,6 +1567,10 @@ packages:
     engines: {node: '>=8'}
     hasBin: true
 
+  xlsx-format@2.5.0:
+    resolution: {integrity: sha512-UoMz/4nLsxdD2Vxr8aCM99Ek+myDbBt1OHg6NyPVS7l9nuTRNp9DKRmQ7VqVEPdHE3O3US3VO3fLNSble82GiA==}
+    engines: {node: '>=22'}
+
   xml-name-validator@5.0.0:
     resolution: {integrity: sha512-EvGK8EJ3DhaHfbRlETOWAS5pO9MZITeauHKJyb8wyajUfQUenkIg2MvLDTZ4T/TgIcm3HU0TFBgWWboAZ30UHg==}
     engines: {node: '>=18'}
@@ -2735,6 +2742,8 @@ snapshots:
     dependencies:
       siginfo: 2.0.0
       stackback: 0.0.2
+
+  xlsx-format@2.5.0: {}
 
   xml-name-validator@5.0.0: {}
 

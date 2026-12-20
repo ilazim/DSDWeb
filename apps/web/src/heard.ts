@@ -64,6 +64,16 @@ const empty = (): HeardBook => ({});
 export const encryptionFlag = (talkgroup: HeardTalkgroup): EncryptionFlag =>
   talkgroup.encryptedCalls === 0 ? 'Clear' : talkgroup.clearCalls === 0 ? 'Encrypted' : 'Mixed';
 
+export function systemLabel(system: HeardSystem) {
+  const name = system.type || system.protocol || 'Unknown';
+  const detail = system.family === 2
+    ? system.nac != null ? `NAC 0x${system.nac.toString(16).toUpperCase().padStart(3, '0')}` : undefined
+    : system.family === 1
+      ? system.colorCode != null ? `CC ${system.colorCode}` : undefined
+      : undefined;
+  return detail ? `${name} · ${detail}` : name;
+}
+
 export function familyOf(protocol?: string) {
   const value = protocol?.trim() ?? '';
   if (/^(?:P25|X2)/i.test(value)) return 2;
