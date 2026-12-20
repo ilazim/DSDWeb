@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
-import { expectConnected, forceTransportFailure, openApp, openShare, pair } from './remote-helpers';
+import { expectConnected, forceTransportFailure, openApp, openShare, pair, remoteTab } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
@@ -308,6 +308,7 @@ test('a No expiry internet invite stays parked offline, never stops locally, and
     expect(claims).toBe(1);
     await expect(host.page.getByRole('table', { name: 'Internet invites' })).toContainText('No expiry');
 
+    await remoteTab(client.page, 'Listen').click();
     await client.page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await expect(client.page.getByRole('button', { name: `Reconnect to ${name}` })).toBeEnabled();
     expect(offers).toBe(2);

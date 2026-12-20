@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { mockRadioWorker } from './fake-radio';
-import { openApp, openShare, pair } from './remote-helpers';
+import { openApp, openShare, pair, remoteTab } from './remote-helpers';
 
 // The span fixture holds two encrypted calls made with a key that make-wavs.mjs generated for this run (never printed or stored):
 // talkgroup 100 uses key id 7 and talkgroup 101 key id 8, plus a clear call on talkgroup 102. The host's keyring holds key id 7
@@ -104,8 +104,12 @@ test('encrypted calls: a quiet line, Encryption metadata, green and red per call
     await pair(page, quietPhone.page, 'Listener', 'Quiet phone');
     await pair(page, deskPhone.page, 'Encryption desk', 'Desk phone');
     for (const client of [desk.page, hears.page, audioOnly.page, deskPhone.page]) {
+      const listen = remoteTab(client, 'Listen');
+      if (await listen.isVisible()) await listen.click();
       const enable = client.getByRole('button', { name: 'Enable audio' });
       if (await enable.isVisible()) await enable.click();
+      const live = remoteTab(client, 'Live');
+      if (await live.isVisible()) await live.click();
     }
 
     await page.getByRole('tab', { name: 'Channel maps' }).click();

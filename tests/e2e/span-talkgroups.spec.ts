@@ -2,11 +2,11 @@
 import { expect, test, type Page } from '@playwright/test';
 import { resolve } from 'node:path';
 import { mockRadioWorker } from './fake-radio';
-import { openApp, pair, remoteControls } from './remote-helpers';
+import { openApp, pair, remoteTab } from './remote-helpers';
 
 async function select(page: Page, id: number) {
-  await remoteControls(page).click();
-  const panel = page.getByRole('region', { name: 'Talkgroups' });
+  await remoteTab(page, 'Listen').click();
+  const panel = page.getByRole('region', { name: 'Receive preferences' });
   await panel.getByLabel('Receive talkgroups').selectOption('only');
   const group = panel.getByLabel('Talkgroup ID', { exact: true });
   await group.fill(String(id));
@@ -15,6 +15,7 @@ async function select(page: Page, id: number) {
   await expect(panel.getByText('Receive preferences applied.')).toBeVisible();
   const enable = page.getByRole('button', { name: 'Enable audio' });
   if (await enable.isVisible()) await enable.click();
+  await page.locator('summary').filter({ hasText: 'Audio details' }).click();
 }
 
 function getCalls(page: Page) {
@@ -101,9 +102,10 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
     const cards = (client: Page) => client.getByRole('region', { name: 'Current calls' }).getByRole('article');
     const filtered = ([[a.page, 101, 1002], [b.page, 102, 1003]] as const).map(async ([client, tg, source]) => {
       // The voice workers start on the first grants; a busy runner can take longer than the default assertion timeout.
-      await expect(cards(client).locator('dd strong')).toHaveText([String(tg), String(source)], { timeout: 15_000 });
+      const audible = client.getByLabel('Audio status').locator('dd');
+      await expect(audible).toHaveText(`TG ${tg}`, { timeout: 15_000 });
       expect(await getCalls(client)).toEqual({ ok: true, result: { what: 'call', data: {
-        type: 'call', seq: 0, slots: [expect.objectContaining({ tg_id: tg, kind: 2, enc: false, callId: expect.any(String) })],
+        type: 'call', seq: 0, slots: [expect.objectContaining({ tg_id: tg, src_id: source, kind: 2, enc: false, callId: expect.any(String) })],
       } } });
     });
     const allIds = cards(all.page).locator('dl > div:first-child strong');
@@ -132,6 +134,9 @@ test('two clients hear separate overlapping talkgroups from the same span receiv
       return callId;
     });
     expect(ids[0]).not.toBe(ids[1]);
+    await Promise.all([a.page, b.page].map(client => remoteTab(client, 'Live').click()));
+    await Promise.all([expect(cards(a.page).locator('dd strong')).toHaveText(['101', '1002']),
+      expect(cards(b.page).locator('dd strong')).toHaveText(['102', '1003'])]);
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     await Promise.all([a.page, b.page, all.page].map(client => expect(cards(client)).toHaveCount(0)));
   } catch (error) {
