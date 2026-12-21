@@ -25,8 +25,10 @@ The separate [preview site](https://dsdweb-preview.lazim99.workers.dev/) is for 
 
 Start a decode in **Monitor**, open **Share**, and turn on **Share this receiver**. Choose a role
 when you create an invite. The recipient opens its link, scans the QR code, or pastes the key in
-**Remote → Connect with an invite**. Desktop and mobile browsers have a Remote view; decoding runs
-on the desktop host. Neither person needs an account or a separate approval step.
+**Remote → Connect with an invite**. Desktop and mobile browsers have a Remote view; on phones and
+tablets it opens in the Remote client with **Live** first, showing only tabs allowed by the role and
+bandwidth mode. Decoding runs on the desktop host. Neither person needs an account or a separate
+approval step.
 
 - **Internet:** choose **Invite link or key** and register the receiver once in the browser profile
   that will host it. The hosted Supabase backend exchanges connection details, and WebRTC uses STUN to find
@@ -49,8 +51,8 @@ for the transport and permissions.
 | --- | --- |
 | Decoder presets | Auto, P25 Phase 1/2, DMR, NXDN48/96, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA (I/Q only) |
 | RTL-SDR, microphone/line-in, WAV, I/Q and network bridge inputs | The [local bridge](bridge/README.md) accepts rtl_tcp and SDR++ audio and supports rigctl |
-| Desktop Monitor and [Heard](docs/guide/HEARD.md) | A responsive console with spectrum and waterfall plots, signal quality, calls, event logs and a position map; Heard lists systems, talkgroups and radio IDs |
-| Audio, recordings and lists | Play decoded audio, save calls as WAV in the browser, and import or export dsd-neo CSV channel maps and talkgroup lists |
+| Desktop Monitor and [Heard](docs/guide/HEARD.md) | A responsive console with spectrum and waterfall plots, signal quality, calls, event logs and a position map; Heard lists systems, talkgroups and radio IDs and exports the heard data to an Excel workbook |
+| Audio, recordings and lists | Play decoded audio, save calls as WAV in the browser, and create channel maps and talkgroup lists in the app or import and export them as dsd-neo CSV |
 | [Trunk following](docs/guide/TRUNKING_AND_LISTS.md) | In-band follow and opt-in **Simultaneous trunking** with compatible RTL-SDR modes |
 | Receiver sharing | Account-free internet and offline LAN invites; roles govern access to audio, live data and plots, history, recordings and receiver controls. Remote also has alerts and bandwidth modes |
 | Host controls | Manage access, bans, radio names, control locks, audit and receiver health. Use **Share → Receivers → Add receiver** for another source. Wake Lock helps keep a visible host awake on supported browsers |
@@ -64,12 +66,14 @@ share them with permitted clients. See [what stays on the device](https://github
 
 [The production release](https://github.com/ilazim/DSDWeb/pull/122) includes receiver sharing
 alongside the Heard tab, themes and responsive desktop layout. Phone and computer LAN pairing
-was verified before release. Live DMR checks verified that the control channel kept decoding at
-a fixed tuner center during voice calls ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and
-that two listeners with disjoint talkgroup permissions received only their allowed audio
-([#53](https://github.com/ilazim/DSDWeb/issues/53)). Overlapping calls on distinct carriers were
-verified separately with synthetic replay. Live P25 in-span voice following has yet to be verified.
-See the [Wiki verification and known limits](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap).
+was verified before release. Live fixed-span DMR QA verified that control decoding continued
+alongside voice payload at an unchanged tuner center
+([#34](https://github.com/ilazim/DSDWeb/issues/34)) and that two account-free listeners with
+disjoint one-talkgroup roles heard only their own host-confirmed clear calls
+([#53](https://github.com/ilazim/DSDWeb/issues/53)). Overlapping calls on distinct carriers and
+listener reconnect were verified separately with synthetic replay, not as on-air overlap. Live P25
+in-span voice following has yet to be verified. See the
+[Wiki verification and known limits](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap).
 
 ## Screenshots
 

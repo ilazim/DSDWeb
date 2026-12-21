@@ -7,7 +7,7 @@ This guide covers the public DSDWeb app. It links to the detailed setup pages in
 - [Quick start](QUICK_START.md) - start a decode from a source: WAV file, I/Q replay, microphone, RTL-SDR over WebUSB, or the local network bridge.
 - [Operating the Monitor](OPERATING_MONITOR.md) - the Monitor panels: source, system readout, spectrum and scope plots, quality, link status, event log, recording, shortcuts and themes.
 - [Trunking and lists](TRUNKING_AND_LISTS.md) - trunking, channel maps, group lists and follow policies.
-- [Heard](HEARD.md) - systems, talkgroups and radio IDs heard, and adding talkgroups to a list.
+- [Heard](HEARD.md) - systems, talkgroups and radio IDs heard, workbook export, and adding talkgroups to a list.
 - [Troubleshooting and browser support](TROUBLESHOOTING.md)
 
 ## Status

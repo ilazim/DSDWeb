@@ -12,7 +12,7 @@ Trunking follows voice grants. It needs a live source (RTL-SDR, or a network bri
 ## Channel maps and group lists
 
 - Channel maps: create (new empty map), rename, export CSV, delete, import CSV, edit rows, and the span plan. Select the active map in the Trunking block.
-- Group lists: import CSV, filter, and edit rows (Allow, Block, Encrypted lockout).
+- Group lists: select **New group list**, enter a **Group list name**, **First talkgroup ID**, and an optional **Talkgroup name**, then select **Save group list**; the new list is selected. You can also import CSV, filter, and edit rows (Allow, Block, Encrypted lockout).
 - **Apply lists** queues the selected channel map and group list to the decoder. Enabling trunking with a map or group list applies them.
 
 ## Follow policies
@@ -26,6 +26,8 @@ Policies are read when the decoder starts; changes apply on the next start.
 ## In-band follow
 
 **In-band follow** moves to voice channels inside the captured span without retuning the dongle; channels outside the span still retune. Applies on the next start.
+
+With an RTL-SDR in P25 Phase 1, P25 Phase 2 or DMR mode, opt in to **Simultaneous trunking** in the Source panel. Tune to the control channel before connecting; the tuner stays fixed and uses manual PPM correction. For P25 Phase 1, choose C4FM or CQPSK / simulcast modulation. The setting is disabled while a decode is running.
 
 ## Tuner controls
 
