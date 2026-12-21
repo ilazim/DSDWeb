@@ -27,15 +27,21 @@ internal interface SessionListener {
 
 internal class RemoteSession(private val peer: RtcPeer, private val listener: SessionListener) {
     private val replies = mutableMapOf<String, CompletableDeferred<JsonObject>>()
+    private var mode = Bandwidth.LOW
+    private var nowPlaying: NowPlaying? = null
 
-    fun send(frame: JsonObject) = peer.send(frame)
+    fun bandwidth(next: Bandwidth) {
+        peer.send(message("mode") { put("mode", next.wire) })
+        if (next in setOf(Bandwidth.TEXT, Bandwidth.AUDIO) || mode in setOf(Bandwidth.TEXT, Bandwidth.AUDIO)) nowPlaying?.clear()
+        mode = next
+    }
 
     suspend fun request(type: String, fields: JsonObjectBuilder.() -> Unit): JsonObject {
         val id = nonce()
         val reply = CompletableDeferred<JsonObject>()
         replies[id] = reply
         try {
-            send(message(type) { put("id", id); fields() })
+            peer.send(message(type) { put("id", id); fields() })
             val result = withTimeoutOrNull(8_000) { reply.await() }
                 ?: throw RemoteFailure(Failure.NETWORK, "The receiver did not answer this action.")
             if (result.label("type") == "error" || (result.label("type") == "reply" && !result.flag("ok"))) {
@@ -46,6 +52,7 @@ internal class RemoteSession(private val peer: RtcPeer, private val listener: Se
     }
 
     suspend fun authenticate(hostKey: String, identity: DeviceIdentity, offer: String, answer: String, bandwidth: Bandwidth, choice: ReceiveChoice) {
+        mode = bandwidth
         val clientNonce = nonce()
         val hostFp = fingerprint(answer)
         peer.send(message("hello") {
@@ -71,7 +78,8 @@ internal class RemoteSession(private val peer: RtcPeer, private val listener: Se
     suspend fun listen(answer: String): Unit = coroutineScope {
         val ready = expect("ready")
         var role = checkProtocol { ready.role() }
-        val nowPlaying = NowPlaying(role)
+        val playing = NowPlaying(role)
+        nowPlaying = playing
         listener.admitted(role)
         listener.frame(ready, role)
         val hostFp = fingerprint(answer)
@@ -89,10 +97,12 @@ internal class RemoteSession(private val peer: RtcPeer, private val listener: Se
                 when (frame.text("type", 32)) {
                     "ready" -> {
                         role = frame.role()
-                        nowPlaying.updateRole(role)
+                        playing.updateRole(role)
                         listener.roleChanged(role)
                     }
-                    "receive_state", "receivers", "audible", "live", "names" -> listener.audible(nowPlaying.message(frame))
+                    "receive_state", "receivers" -> listener.audible(playing.message(frame))
+                    "audible" -> if (mode != Bandwidth.TEXT) listener.audible(playing.message(frame))
+                    "live", "names" -> if (mode != Bandwidth.AUDIO && mode != Bandwidth.TEXT) listener.audible(playing.message(frame))
                     "rtc" -> {
                         require(frame.keys == setOf("v", "type", "kind", "sdp") && frame.text("kind", 6) == "offer")
                         val sdp = frame.text("sdp", 32 * 1024)

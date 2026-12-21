@@ -293,24 +293,26 @@ class ListeningService : Service() {
                             val samples = if (role.hasAudio) current.opusSamples else 0L
                             val status = when {
                                 !role.hasAudio -> "Connected. This role cannot listen."
+                                bandwidth == Bandwidth.TEXT -> "Connected in text-only mode."
                                 samples > 0 -> "Receiving Opus audio"
                                 else -> "Waiting for Opus audio…"
                             }
-                            val detail = if (current.role == role || current.role == null) current.detail else ReceiverData(
-                                target = current.detail.target, receivers = current.detail.receivers, health = current.detail.health)
-                            if (current.role != null && current.role != role) actionJob?.cancel()
+                            val detail = if (current.role == null) current.detail else ReceiverData(
+                                target = current.detail.target, receivers = current.detail.receivers)
+                            if (current.role != null) actionJob?.cancel()
                             update(current.copy(status = status, role = role, talkgroups = emptyList(), opusSamples = samples, settled = true,
                                 detail = detail, actionBusy = false, actionStatus = ""))
                         }
 
                         override fun audible(calls: List<CallLabel>) {
+                            if (bandwidth == Bandwidth.TEXT) return
                             if (this@ListeningService.calls == calls) return
                             this@ListeningService.calls = calls
                             update(stateValue.value.copy(talkgroups = calls.map { it.group }.distinct()))
                         }
 
                         override fun opusSamples(samples: Long) {
-                            if (samples <= 0 || samples == stateValue.value.opusSamples) return
+                            if (bandwidth == Bandwidth.TEXT || samples <= 0 || samples == stateValue.value.opusSamples) return
                             val firstAudio = stateValue.value.opusSamples == 0L
                             val next = stateValue.value.copy(opusSamples = samples, status = "Receiving Opus audio")
                             if (firstAudio) update(next) else stateValue.value = next
@@ -322,7 +324,8 @@ class ListeningService : Service() {
                                 calls = emptyList()
                                 val current = stateValue.value
                                 if (current.role?.hasAudio == true) stateValue.value = current.copy(
-                                    opusSamples = 0, talkgroups = emptyList(), status = "Waiting for Opus audio…")
+                                    opusSamples = 0, talkgroups = emptyList(), status = if (bandwidth == Bandwidth.TEXT)
+                                        "Connected in text-only mode." else "Waiting for Opus audio…")
                             }
                             else peer?.setVolume(volume)
                             syncPlayout()
@@ -370,11 +373,20 @@ class ListeningService : Service() {
         val session = remote ?: return
         if (value == bandwidth || current.role == null || (value == Bandwidth.AUDIO && !current.role.hasAudio) ||
             (value == Bandwidth.TEXT && !current.role.live)) return
-        try { session.send(message("mode") { put("mode", value.wire) }) }
+        try { session.bandwidth(value) }
         catch (_: RemoteFailure) { return }
         bandwidth = value
-        if (value == Bandwidth.TEXT || value == Bandwidth.AUDIO) calls = emptyList()
-        update(current.copy(bandwidth = value, talkgroups = if (value == Bandwidth.TEXT) emptyList() else current.talkgroups,
+        val textTransition = value == Bandwidth.TEXT || current.bandwidth == Bandwidth.TEXT
+        val clearCalls = textTransition || value == Bandwidth.AUDIO || current.bandwidth == Bandwidth.AUDIO
+        if (clearCalls) calls = emptyList()
+        syncPlayout()
+        val status = when {
+            value == Bandwidth.TEXT -> "Connected in text-only mode."
+            textTransition && current.role.hasAudio -> "Waiting for Opus audio…"
+            else -> current.status
+        }
+        update(current.copy(bandwidth = value, status = status, opusSamples = if (textTransition) 0 else current.opusSamples,
+            talkgroups = if (clearCalls) emptyList() else current.talkgroups,
             detail = current.detail.copy(plots = emptyMap(), system = null, liveCalls = emptyList(), names = emptyMap(),
                 history = emptyList(), before = null, historyLoaded = false)))
     }
@@ -407,7 +419,9 @@ class ListeningService : Service() {
                 if (more) put("before", current.detail.before)
             }
             val refreshed = stateValue.value
-            if (remote == session && refreshed.detail.target == current.detail.target && refreshed.role?.allows("history.events") == true &&
+            if (remote == session && refreshed.detail.controlTarget == current.detail.controlTarget &&
+                refreshed.detail.receiveRevision == current.detail.receiveRevision && refreshed.bandwidth == current.bandwidth &&
+                refreshed.role?.allows("history.events") == true &&
                 result.label("type") == "history_page" && result.label("kind") == "events") {
                 val previous = if (more) refreshed.detail.history else emptyList()
                 stateValue.value = refreshed.copy(detail = refreshed.detail.copy(history = (previous + readHistory(result)).takeLast(180),
@@ -426,17 +440,17 @@ class ListeningService : Service() {
         val current = stateValue.value
         if (!hasReceiverControls(current) || lockAction !in setOf("request", "release", "takeover") ||
             (lockAction == "takeover" && current.role?.allows("members.manage") != true)) return
-        val target = current.detail.target ?: return
+        val target = current.detail.controlTarget ?: return
         action { session -> session.request("lock") { put("action", lockAction); put("target", target.json()) } }
     }
 
     private fun sendControl(command: String, value: Long?) {
         val current = stateValue.value
-        val target = current.detail.target ?: return
+        val target = current.detail.controlTarget ?: return
         val health = current.detail.health ?: return
         if (health.busy || (current.detail.lockHolder != null && !current.detail.lockIsMine)) return
         val allowed = when (command) {
-            "rtl_set_freq" -> canTune(current) && value != null && value in 1..Int.MAX_VALUE.toLong()
+            "rtl_set_freq" -> canTune(current) && value != null && value in 1..MAX_RECEIVER_HZ
             "trunk_set" -> canTrunk(current) && value in setOf(0L, 1L)
             "tg_hold_set" -> canTrunk(current) && value != null && value in 0L..0xffffffL
             "session.start" -> canManageSession(current) && health.armed && !health.up
@@ -470,7 +484,7 @@ class ListeningService : Service() {
     }
 
     private fun syncPlayout() {
-        val shouldRequestFocus = foreground && wantsPlayback && audioAuthorized && audioNegotiated && peer != null
+        val shouldRequestFocus = foreground && wantsPlayback && audioAuthorized && audioNegotiated && peer != null && bandwidth != Bandwidth.TEXT
         if (!shouldRequestFocus) {
             focusRetry?.cancel()
             focusRetry = null
@@ -516,7 +530,7 @@ class ListeningService : Service() {
     }
 
     private fun applyPlayout() {
-        val enabled = foreground && audioAuthorized && audioNegotiated && focused && wantsPlayback && peer != null
+        val enabled = foreground && audioAuthorized && audioNegotiated && focused && wantsPlayback && peer != null && bandwidth != Bandwidth.TEXT
         if (enabled != outputEnabled) {
             outputEnabled = enabled
             peer?.setPlayout(enabled)
@@ -559,10 +573,10 @@ class ListeningService : Service() {
         if (!foreground) return
         val playback = when {
             outputEnabled && outputTrackActive && stateValue.value.opusSamples > 0 -> PlaybackState.STATE_PLAYING
-            wantsPlayback && (audioAuthorized || stateValue.value.role == null) -> PlaybackState.STATE_BUFFERING
+            wantsPlayback && bandwidth != Bandwidth.TEXT && (audioAuthorized || stateValue.value.role == null) -> PlaybackState.STATE_BUFFERING
             else -> PlaybackState.STATE_PAUSED
         }
-        val privateLabels = if (outputEnabled && power.isInteractive && !keyguard.isKeyguardLocked) mediaLabels(calls) else null
+        val privateLabels = if (playback == PlaybackState.STATE_PLAYING && power.isInteractive && !keyguard.isKeyguardLocked) mediaLabels(calls) else null
         val card = MediaCard(playback, wantsPlayback, privateLabels ?: genericLabels)
         if (card == lastMediaState) return
         if (card.labels != lastMediaState?.labels) media.setMetadata(MediaMetadata.Builder()

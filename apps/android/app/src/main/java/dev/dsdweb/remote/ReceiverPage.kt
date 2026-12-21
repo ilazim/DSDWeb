@@ -22,8 +22,11 @@ internal fun canTune(state: ListeningState) = state.role?.allows("control.tune")
     it.up && it.input in setOf("rtl-sdr", "bridge")
 } == true
 internal fun canTrunk(state: ListeningState) = state.role?.allows("control.trunking") == true && state.detail.health?.up == true
-internal fun canManageSession(state: ListeningState) = state.role?.allows("control.session") == true && state.detail.health?.let { it.up || it.armed } == true
-internal fun hasReceiverControls(state: ListeningState) = state.detail.target != null && (canTune(state) || canTrunk(state) || canManageSession(state) ||
+internal const val MAX_RECEIVER_HZ = 6_000_000_000L
+internal fun canManageSession(state: ListeningState) = state.role?.allows("control.session") == true && state.detail.health?.let {
+    it.hasSessionControls && (it.up || it.armed)
+} == true
+internal fun hasReceiverControls(state: ListeningState) = state.detail.controlTarget != null && (canTune(state) || canTrunk(state) || canManageSession(state) ||
     (state.role?.allows("control.session") == true && state.detail.receivers.size > 1))
 
 private enum class ReceiverTab(val label: String) { LIVE("Live"), LISTEN("Listen"), SIGNAL("Signal"), HISTORY("History"), CONTROLS("Controls") }
@@ -53,7 +56,7 @@ internal fun ReceiverPage(state: ListeningState, controls: ListeningService.Cont
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (tab in tabs) FilterChip(selected = current == tab, onClick = { selection = tab }, label = { Text(tab.label) })
             }
-            key(current, state.detail.target) {
+            key(current, state.detail.controlTarget) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (current) {
@@ -202,7 +205,8 @@ private fun ControlsPane(state: ListeningState, controls: ListeningService.Contr
             onClick = { controls?.receiver(receiver.id) }, label = { Text(receiver.name) })
     }
     if (canTune(state)) {
-        val hertz = frequency.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 2147 }?.times(1_000_000)?.roundToLong()
+        val hertz = frequency.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= MAX_RECEIVER_HZ / 1_000_000.0 }
+            ?.times(1_000_000)?.roundToLong()?.takeIf { it > 0 }
         OutlinedTextField(frequency, { frequency = it.take(14) }, label = { Text("Frequency (MHz)") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
         Button(enabled = actionsEnabled && hertz != null, onClick = { controls?.control("rtl_set_freq", hertz) }) { Text("Tune") }

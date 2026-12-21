@@ -19,7 +19,8 @@ internal data class ReceiverTarget(val id: String, val revision: Long) {
 }
 
 internal data class ReceiverEntry(val id: String, val name: String)
-internal data class ReceiverHealth(val name: String, val up: Boolean, val input: String, val busy: Boolean, val armed: Boolean,
+internal data class ReceiverHealth(val id: String, val name: String, val up: Boolean, val input: String, val busy: Boolean, val armed: Boolean,
+    val hasSessionControls: Boolean,
     val throttled: Boolean, val lastDecodeMs: Long?)
 internal data class Plot(val kind: String, val seq: Long, val points: List<Float>, val samplesPerSymbol: Int)
 internal data class ReceiverData(
@@ -28,13 +29,17 @@ internal data class ReceiverData(
     val effective: ReceiveChoice = ReceiveChoice(), val receiveRevision: Long = -1, val plots: Map<String, Plot> = emptyMap(),
     val lockHolder: String? = null, val lockIsMine: Boolean = false,
     val history: List<String> = emptyList(), val before: Long? = null, val historyLoaded: Boolean = false,
-)
+) {
+    // A single-receiver host sends health without a receivers announcement; its initial selection is zero.
+    val controlTarget: ReceiverTarget? get() = target ?: health?.let { ReceiverTarget(it.id, 0) }
+}
 
 internal fun ReceiverData.update(frame: JsonObject, role: Role, mode: Bandwidth): ReceiverData = when (frame.label("type")) {
     "receivers" -> {
         val id = frame.label("current")
         val next = frame.number("selection")?.let { revision -> id?.let { ReceiverTarget(it, revision) } }
-        val base = if (target == next || (target == null && next != null)) this else ReceiverData()
+        val initial = target == null && next?.revision == 0L && (health == null || health.id == next.id)
+        val base = if (target == next || initial) this else ReceiverData()
         base.copy(target = next, receivers = frame.objects("list", 16).mapNotNull { value ->
             val entry = value.label("id") ?: return@mapNotNull null
             ReceiverEntry(entry, value.label("name") ?: entry)
@@ -42,10 +47,11 @@ internal fun ReceiverData.update(frame: JsonObject, role: Role, mode: Bandwidth)
     }
     "health" -> {
         val receiver = frame.obj("receiver")
-        if (target != null && receiver?.label("id") != target.id) this else {
+        val id = receiver?.label("id")
+        if (id == null || (target != null && id != target.id)) this else {
             val session = frame.obj("controls")?.obj("session")
-            copy(health = ReceiverHealth(receiver?.label("name") ?: "Receiver", frame.flag("up"), frame.label("input") ?: "none",
-                session?.flag("busy") == true, session?.flag("armed") == true, frame.flag("throttled"), frame.number("lastDecodeAgoMs")))
+            copy(health = ReceiverHealth(id, receiver.label("name") ?: "Receiver", frame.flag("up"), frame.label("input") ?: "none",
+                session?.flag("busy") == true, session?.flag("armed") == true, session != null, frame.flag("throttled"), frame.number("lastDecodeAgoMs")))
         }
     }
     "live" -> if (!role.live || mode == Bandwidth.AUDIO) this else frame.obj("data")?.let { data ->
@@ -60,7 +66,7 @@ internal fun ReceiverData.update(frame: JsonObject, role: Role, mode: Bandwidth)
             else -> this
         }
     } ?: this
-    "names" -> if (role.live || role.hasAudio) copy(names = frame.objects("talkgroups", 1000).mapNotNull {
+    "names" -> if (mode != Bandwidth.AUDIO && (role.live || role.hasAudio)) copy(names = frame.objects("talkgroups", 1000).mapNotNull {
         val id = it.id("id") ?: return@mapNotNull null
         it.label("name", 49)?.let { name -> id to name }
     }.toMap()) else this
@@ -70,7 +76,9 @@ internal fun ReceiverData.update(frame: JsonObject, role: Role, mode: Bandwidth)
             copy(effective = choice, receiveRevision = revision, liveCalls = emptyList(), history = emptyList(), before = null, historyLoaded = false)
         }
     } ?: this
-    "lock_state" -> frame.obj("state")?.obj("holder").let { holder -> copy(lockHolder = holder?.label("name"), lockIsMine = holder?.flag("you") == true) }
+    "lock_state" -> frame.obj("state")?.obj("holder").let { holder ->
+        copy(lockHolder = holder?.let { it.label("name") ?: "Another controller" }, lockIsMine = holder?.flag("you") == true)
+    }
     else -> this
 }
 

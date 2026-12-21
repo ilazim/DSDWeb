@@ -71,7 +71,7 @@ internal class NowPlaying(private var role: Role) {
         }.distinct()
     }
 
-    private fun clear() {
+    fun clear() {
         seen.clear()
         heard = emptyList()
         names = emptyMap()
