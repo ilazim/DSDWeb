@@ -19,8 +19,8 @@ internal fun mediaLabels(calls: List<CallLabel>): MediaLabels? {
 
 /** Correlates only the host's filtered frames. A current slot or system cannot identify delayed audio. */
 internal class NowPlaying(private var role: Role) {
-    private data class Heard(val id: String?, val slot: Int, val group: Int, val name: String?, val encrypted: Boolean)
-    private data class Seen(val slot: Int, val group: Int, val system: String?, val radio: String?, val encrypted: Boolean)
+    private data class Heard(val id: String?, val slot: Int, val group: Int, val name: String?, val privateCall: Boolean, val encrypted: Boolean)
+    private data class Seen(val slot: Int, val group: Int, val system: String?, val radio: String?, val privateCall: Boolean, val encrypted: Boolean)
 
     private val seen = LinkedHashMap<String, Seen>()
     private var heard = emptyList<Heard>()
@@ -41,7 +41,7 @@ internal class NowPlaying(private var role: Role) {
                 val slot = it.id("slot", 7) ?: return@mapNotNull null
                 val encrypted = it.flag("enc")
                 if (encrypted && (!role.encryption || !it.flag("decrypted"))) return@mapNotNull null
-                Heard(it.label("callId", 128), slot, group, it.label("tg_text"), encrypted)
+                Heard(it.label("callId", 128), slot, group, it.label("tg_text"), it.isPrivateCall(), encrypted)
             } else emptyList()
             "names" -> if (role.hasAudio) names = frame.objects("talkgroups", 1000).mapNotNull {
                 val id = it.id("id") ?: return@mapNotNull null
@@ -65,9 +65,9 @@ internal class NowPlaying(private var role: Role) {
         // For simultaneous calls, show the names independently without guessing which radio belongs to which group.
         return heard.map { call ->
             val match = if (role.live) seen[call.id]?.takeIf {
-                it.slot == call.slot && it.group == call.group && it.encrypted == call.encrypted
+                it.slot == call.slot && it.group == call.group && it.privateCall == call.privateCall && it.encrypted == call.encrypted
             } else null
-            CallLabel(names[call.group] ?: call.name ?: "Talkgroup ${call.group}", match?.system, match?.radio)
+            CallLabel(callTargetLabel(call.group, call.name, call.privateCall, names), match?.system, match?.radio)
         }.distinct()
     }
 
@@ -90,14 +90,15 @@ internal class NowPlaying(private var role: Role) {
                 if (encrypted && (!role.encryption || !slot.flag("decrypted"))) continue
                 val group = slot.id("tg_id") ?: continue
                 val index = slot.id("slot", 7) ?: continue
-                val prior = seen[id]?.takeIf { it.slot == index && it.group == group && it.encrypted == encrypted }
+                val privateCall = slot.isPrivateCall()
+                val prior = seen[id]?.takeIf { it.slot == index && it.group == group && it.privateCall == privateCall && it.encrypted == encrypted }
                 // Remember the system at the first matching live frame, never backfill with a later system.
                 val protocol = slot.label("protocol_label")?.uppercase().orEmpty()
                 val currentSystem = system?.takeIf { protocol.isBlank() || protocol.startsWith(it.protocol) }?.label
                 val originalSystem = if (prior == null) currentSystem else prior.system
                 val radio = slot.label("src_label") ?: slot.label("src_text")
                     ?: slot.id("src_id")?.takeIf { it > 0 }?.let { "Radio $it" }
-                seen[id] = Seen(index, group, originalSystem, radio, encrypted)
+                seen[id] = Seen(index, group, originalSystem, radio, privateCall, encrypted)
                 if (seen.size > 256) seen.remove(seen.keys.first())
             }
         }
@@ -127,6 +128,9 @@ private fun identifiedSystem(data: JsonObject): SystemLabel? {
 }
 
 private fun hex(value: Int) = value.toString(16).uppercase().padStart(3, '0')
+internal fun JsonObject.isPrivateCall() = number("kind") == 3L || label("kind") == "private"
+internal fun callTargetLabel(id: Int, text: String?, privateCall: Boolean, names: Map<Int, String>) =
+    if (privateCall) text ?: "Destination radio $id" else names[id] ?: text ?: "Talkgroup $id"
 internal fun JsonObject.obj(key: String) = this[key] as? JsonObject
 internal fun JsonObject.objects(key: String, limit: Int) = (this[key] as? JsonArray)?.take(limit)?.filterIsInstance<JsonObject>().orEmpty()
 internal fun JsonObject.id(key: String, max: Int = 0xffffff) = number(key)?.takeIf { it in 0..max.toLong() }?.toInt()

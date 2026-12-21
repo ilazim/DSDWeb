@@ -38,6 +38,14 @@ class NowPlayingTest {
         assertTrue(playing.feed(audible).isEmpty())
     }
 
+    @Test fun privateCallDestinationDoesNotInheritATalkgroupAlias() {
+        val playing = NowPlaying(live)
+        playing.feed("""{"type":"names","talkgroups":[{"id":7,"name":"Dispatch"}]}""")
+        playing.feed("""{"type":"live","topic":"call","data":{"slots":[{"callId":"one","slot":0,"state":2,"kind":3,"tg_id":7,"src_id":22}]}}""")
+        val labels = playing.feed("""{"type":"audible","delayMs":0,"calls":[{"callId":"one","slot":0,"kind":"private","tg_id":7}]}""")
+        assertEquals(listOf(CallLabel("Destination radio 7", null, "Radio 22")), labels)
+    }
+
     @Test fun savedInternetRowsExcludePendingExpiredAndUnavailableRecords() {
         assertNull(savedInternetReceiver(null, 50))
         assertNull(savedInternetReceiver(InternetAccess("scope", "host", "credential", "pending"), 50))

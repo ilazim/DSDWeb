@@ -60,7 +60,7 @@ internal fun ReceiverData.update(frame: JsonObject, role: Role, mode: Bandwidth)
             "call" -> copy(liveCalls = data.objects("slots", 16).filter { it.id("state", 2) == 2 }
                 .filter { !it.flag("enc") || role.encryption }.mapNotNull { slot ->
                     val group = slot.id("tg_id") ?: return@mapNotNull null
-                    CallLabel(names[group] ?: slot.label("tg_text") ?: "Talkgroup $group", null,
+                    CallLabel(callTargetLabel(group, slot.label("tg_text"), slot.isPrivateCall(), names), null,
                         slot.label("src_label") ?: slot.label("src_text") ?: slot.id("src_id")?.takeIf { it > 0 }?.let { "Radio $it" })
                 }.distinct())
             else -> this
