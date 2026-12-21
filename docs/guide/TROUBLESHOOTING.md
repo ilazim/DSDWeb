@@ -2,9 +2,9 @@
 
 ## Browser support
 
-- Chrome and Edge are supported, including live input (WebUSB for RTL-SDR, getUserMedia for microphone).
+- Use desktop Chrome or Edge for local decoding and live input (WebUSB for RTL-SDR, getUserMedia for microphone). Windows 10/11 is the primary target.
 - The app needs cross-origin isolation (COOP and COEP) for the decoder; without it nothing decodes. See [Deployment and hosting](../../apps/web/DEPLOY.md).
-- Firefox and Safari are not supported by the app.
+- To join a shared receiver, the browser **Remote** client needs WebRTC (`RTCPeerConnection`, data channels and audio), WebCrypto and IndexedDB, plus Web Audio for audio playback; it needs no WebUSB or SharedArrayBuffer. On phones and tablets the app opens directly in the Remote client, showing only tabs allowed by the role and bandwidth mode. A local Firefox Listener fixture test is verified; Safari/WebKit end-to-end support, wider physical-device coverage and routed-network parity are not established.
 
 ## Live input problems
 

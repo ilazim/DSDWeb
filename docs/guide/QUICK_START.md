@@ -24,5 +24,7 @@ The app works without an account; data stays in the browser. Account sign-in is 
 ## Remote access
 
 To share a receiver, open **Share** and create an invite. The other device opens the link, scans the
-QR code, or pastes the invite key in **Remote**. Use the [HTTPS bridge](../../bridge/README.md#one-step-lan-invites)
-for a LAN without internet. See [receiver sharing](../../README.md#connect-with-one-invite).
+QR code, or pastes the invite key in **Remote**. On phones and tablets the app opens in the **Remote
+client** with **Live** as the default tab; only tabs allowed by the role and bandwidth mode are
+shown. Use the [HTTPS bridge](../../bridge/README.md#one-step-lan-invites) for a LAN without
+internet. See [receiver sharing](../../README.md#share-a-receiver-with-one-invite).

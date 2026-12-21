@@ -4,11 +4,10 @@ This describes browser receiver sharing and the roadmap for dedicated client app
 
 ## Goal
 
-A DSDWeb instance with a radio (the **host**) can be shared with invited **clients**. Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. If it can't find a direct route, the connection can fail; TURN relay support is deferred. The DSDWeb site serves the app, and Supabase or the local HTTPS bridge helps the two browsers connect.
+A DSDWeb instance with a radio (the **host**) can be shared with invited **clients**. Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history travel over encrypted WebRTC between host and client. Production uses direct WebRTC paths with STUN and has no TURN relay; if it can't find a direct route, the connection can fail. The DSDWeb site serves the app, and Supabase or the local HTTPS bridge helps the two browsers connect.
 
-Client apps never decode:
-- an Android app, first built with Capacitor and later rewritten natively in Kotlin;
-- a client mode in the web app.
+Client apps never decode. The web app has a browser client mode; a dedicated Android app is a later,
+unreleased milestone.
 
 ## How it works
 
@@ -20,7 +19,8 @@ Client apps never decode:
    - Signaling carries no radio data.
 3. **Connection.** WebRTC, with DTLS/SRTP encryption.
    - Public STUN finds routes through home routers.
-    - On the same LAN, the HTTPS bridge can pair devices without internet. Local network isolation can prevent a direct connection.
+   - On the same LAN, the HTTPS bridge can pair devices without internet. Local network isolation can prevent a direct connection.
+   - Production has no TURN relay; the preview can gather optional relay candidates alongside direct candidates for approved receivers (see [Relay](#relay-turn-on-a-dedicated-vm)).
 4. **Trust, without trusting our servers.**
    - The host signs its connection fingerprint with its identity key. Clients pin that key from the invite, which shows a short code and a QR code. A tampered signaling server can't impersonate the host.
    - Each client device gets its own key when it joins and signs a challenge bound to the connection.
@@ -91,47 +91,38 @@ Each role also has two settings:
 
 ## Relay (TURN on a dedicated VM)
 
-**Deferred.** The production and preview builds use direct WebRTC with STUN. Routed networks that
+**Production has no TURN relay.** Production uses direct WebRTC with STUN. Routed networks that
 require a relay remain a known limitation ([#116](https://github.com/ilazim/DSDWeb/issues/116)).
 
-- A coturn server on a Linux VM, separate from the web hosting. The relay forwards only encrypted WebRTC traffic and can't read it.
-- **Access is limited to an allow-list of accounts while the relay is tested.** Short-lived TURN credentials are issued only to those accounts. Everyone else gets direct and LAN connections only.
-- The credential service signs TURN usernames with a shared secret (the TURN REST API scheme). It runs on the same VM, so the web hosting stays static.
-- **Hardening:**
-  - TLS on 443 (TURNS) and UDP 3478;
-  - relay ports limited to a fixed range;
-  - private and loopback addresses denied;
-  - per-user quotas and bandwidth caps;
-  - fail2ban;
-  - automatic security updates;
-  - firewall: only the TURN ports plus SSH by key.
-- **Monitoring:** active sessions and bandwidth, with no payload logging.
-- **Setup:** the main agent sets the VM up with the access the maintainer provides, using scripts kept in the repo (`relay/`) so it can be rebuilt. Addresses and secrets stay out of the repo.
+The `remote-access` preview branch adds optional self-hosted TURN relay support for receivers an
+operator explicitly approves:
 
-### Relay VM requirements
-
-| Item | Requirement |
-| --- | --- |
-| OS | Debian 12 (bookworm) cloud image or netinstall, minimal, no desktop |
-| CPU / RAM / disk | 2 vCPU (type `host`), 2 GB RAM, 20 GB disk (VirtIO SCSI, thin provisioned) |
-| Network | One VirtIO NIC. Best is a public IPv4 directly on the VM (bridged or routed). Behind NAT, forward the ports below to it and give the VM a fixed private address |
-| Ports in | UDP and TCP 3478 (TURN), TCP 443 (TURNS over TLS), TCP 80 (only for certificate renewal), UDP 49160–49359 (relay range, 200 ports), TCP 22 (SSH, ideally limited to the owner's address or a VPN) |
-| IPv6 | Optional; if available, a routed /64 or one static address |
-| DNS | A subdomain (e.g. `relay.<your-domain>`) pointing at the public IPv4, for a Let's Encrypt certificate |
-| Access | A sudo user with SSH key login only (password login off), QEMU guest agent enabled |
-| Hypervisor | Firewall on the VM allowing only the ports above, a snapshot before setup, and a backup schedule |
-| Bandwidth | Low while access is restricted (about 50–150 kb/s per relayed client); set a monthly cap with the provider or uplink if possible |
+- No receiver gets relay credentials by default. Existing STUN and offline LAN paths remain
+  available when the relay is unconfigured or unavailable.
+- A browser configures optional TURN alongside its direct STUN configuration, so UDP and
+  TLS-over-TCP relay candidates are gathered alongside direct candidates rather than only after a
+  direct attempt fails. WebRTC prefers a direct candidate pair when available and uses a relay path
+  only if it selects a relayed pair. Receiving credentials or a TURN allocation does not by itself
+  mean traffic is relayed. The relay forwards only encrypted WebRTC traffic and can't read it; the
+  host still enforces invites and roles.
+- Account-free invites still work as a single key, link or QR.
+- On preview `337de8e`, an offline same-subnet LAN check passed with the real HTTPS pairing bridge,
+  no internet uplink and no ICE servers: a signed-out Listener selected a direct host/host pair,
+  played the clear fixture over Opus, automatically reconnected saved access after a reload, and
+  was refused after the host revoked the active invite
+  ([#116 comment](https://github.com/ilazim/DSDWeb/issues/116#issuecomment-7896756682)).
+- Routed/off-site browser TURN acceptance remains open ([#116](https://github.com/ilazim/DSDWeb/issues/116)).
+  Default browser cases obtained relay credentials and an answer but selected no ICE candidate pair;
+  an independent external test verified authenticated bidirectional TURN transport over UDP and TLS,
+  but browser relay selection, playback, saved-access reconnect and revocation on routed paths are
+  not yet established. A deployment-specific local-network routing issue is tracked in
+  [#129](https://github.com/ilazim/DSDWeb/issues/129). Self-hosting guidance is in the
+  [preview relay runbook](https://github.com/ilazim/DSDWeb/blob/remote-access/relay/README.md) on that branch.
 
 ## Clients
 
-- **Web client.** Client mode runs in any modern browser, because it needs no WebUSB or SharedArrayBuffer. So Firefox, Safari and iPhone browsers work as clients.
-- **Android app, Capacitor first.** Built from the same React client code. Sideload only (signed APK from the project's releases, no Play Store). Minimum Android 8 (API 26).
-  - **Background audio** through a foreground service.
-  - **Persistent notification** while connected in the background. It shows live activity (current talkgroup or alias, the system, the last event time) and has buttons for mute, next talkgroup and disconnect. It can be turned off in the app's settings, in which case the app still keeps the minimal notification Android requires for background audio.
-  - **Alerts** and **automatic reconnect**.
-  - **LAN pairing** by scanning a QR code.
-  - **No third-party push notifications.**
-- **Android app, native Kotlin later.** Same protocol and features, written natively for battery life, Android Auto and widgets, with media-session controls. The Capacitor app stays until the native one matches it.
+- **Web client.** Client mode needs WebRTC (`RTCPeerConnection`, data channels and audio), WebCrypto and IndexedDB, plus Web Audio for audio playback; it needs no WebUSB or SharedArrayBuffer. A local Firefox Listener fixture test is verified; Safari/WebKit end-to-end support, wider physical-device coverage and routed-network parity are not established.
+- **Dedicated Android app.** A dedicated Android app is a later, unreleased milestone; it is not part of the current web client or production release.
 
 ## Extras
 
@@ -172,7 +163,7 @@ require a relay remain a known limitation ([#116](https://github.com/ilazim/DSDW
 
 - A browser host's tab must stay open and awake. The headless host removes this limit.
 - Capacity per browser host is an estimate to verify: around 10 clients. Each needs about 32 kb/s of audio plus live data upload, and a per-client audio mix. A headless host should scale further.
-- **Relay costs** bandwidth on the VM, which is why it's limited to the owner while it's tested.
+- **Relay bandwidth:** a self-hosted TURN relay uses the operator's VM and bandwidth; the preview limits relay credentials to explicitly approved receivers.
 - Laws on monitoring and on sharing what was received, decrypted audio included, differ by country. The host owner is responsible for what they share.
 
 ## Milestones
@@ -180,21 +171,23 @@ require a relay remain a known limitation ([#116](https://github.com/ilazim/DSDW
 Phase 7 (hardening) comes first. Remote access is developed on the `remote-access` branch. Each push to it deploys a
 preview build, separate from the production site, and all live remote access tests run on that preview.
 
-Phone and computer LAN pairing and the isolated live DMR checks for simultaneous span lanes and
-per-listener audio ([#34](https://github.com/ilazim/DSDWeb/issues/34), [#53](https://github.com/ilazim/DSDWeb/issues/53))
-passed before promotion. This does not establish direct connectivity from a public-IP host or across routed networks.
+Phone and computer LAN pairing and the isolated live DMR QA checks for fixed-span control-plus-payload
+decoding ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and mutually scoped clear audio
+([#53](https://github.com/ilazim/DSDWeb/issues/53)) passed before promotion. Overlapping calls on
+distinct carriers and listener reconnect were verified separately with synthetic replay, not as
+on-air overlap; live P25 in-span voice following remains unverified on air. This does not establish
+direct connectivity from a public-IP host or across routed networks.
 
-**Basic functionality** is everything in this plan except the relay. It is built and tested in the web app on the
-preview site first: Phases 8, 9, 10 and 12. The Android app (Phase 11) starts once that works. The headless host
-(Phase 13) and the native Android app (Phase 14) follow.
+**Basic functionality** is everything in this plan except the relay. Phases 8, 9, 10 and 12 were built and
+tested in the web app on the preview site before promotion. The headless host and Android client remain
+later, unreleased milestones.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | 8. Host and protocol | Identity keys, one-invite signaling through Supabase or the LAN bridge, WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client uses a single key, receives live data and audio from a real dongle, and cannot access denied streams or commands |
 | 9. Membership and roles | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation | A removed member is cut off immediately; each built-in role sees exactly its permissions |
 | 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
-| 11. Android app (Capacitor) | Background audio, persistent activity notification (toggle), notification controls, alerts, reconnect, LAN QR pairing, signed APK packaging (sideload) | The app stays connected with the screen off for 30 minutes, and the notification follows the active call |
+| 11. Android client | Dedicated Android app | Later, unreleased milestone |
 | 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
 | 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet |
-| 14. Native Android (Kotlin) | Native rewrite with the same protocol: media session, widgets, Android Auto | Matches the Capacitor app's tests; the Capacitor app is retired |
-| Relay, deferred | TURN VM with credentials for allow-listed accounts (see [Relay](#relay-turn-on-a-dedicated-vm)) | An allow-listed account connects through the relay from a mobile network |
+| Relay (preview) | Optional self-hosted TURN with temporary credentials for an approved receiver's host and invite devices (see [Relay](#relay-turn-on-a-dedicated-vm)) | A signed-out invite recipient connects through a selected relayed pair from an independent network; routed/off-site browser acceptance is pending ([#116](https://github.com/ilazim/DSDWeb/issues/116)) |
