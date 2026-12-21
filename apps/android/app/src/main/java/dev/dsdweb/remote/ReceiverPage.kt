@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontFamily
@@ -458,17 +459,7 @@ private fun DecoderSetup(state: ListeningState, target: ReceiverTarget, health: 
     }
     FieldPanel {
         PanelBar("Decoder setup") { FieldLabel("Host settings") }
-        if (mode != null) Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FieldLabel("Mode")
-            Text(decoderModes[mode] ?: mode, style = MaterialTheme.typography.titleMedium)
-            if (health.modes.isNotEmpty()) {
-                FieldDropdown(selected?.let { decoderModes[it] ?: it } ?: "Select mode", health.modes,
-                    { decoderModes[it] ?: it }, enabled) { selected = it }
-                FieldKey("Apply mode", Modifier.fillMaxWidth(), enabled = enabled && selected != mode) { selected?.let { controls?.mode(target, it) } }
-            }
-        }
         health.simultaneous?.let { simultaneous ->
-            if (mode != null) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -484,7 +475,31 @@ private fun DecoderSetup(state: ListeningState, target: ReceiverTarget, health: 
                     Switch(simultaneous.enabled, { controls?.simultaneous(target, it) }, Modifier.heightIn(min = 48.dp)
                         .semantics { contentDescription = "Simultaneous trunking" }, enabled = enabled)
                 }
-                FieldNote("Decode multiple channels in one capture. This switch does not start the decoder.")
+                FieldNote("Decode multiple channels in one capture at the next start.")
+            }
+        }
+        if (mode != null) {
+            if (health.simultaneous != null) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val pendingMode = selected != mode
+                FieldLabel(if (pendingMode) "Mode · Current: ${decoderModes[mode] ?: mode}" else "Mode")
+                if (health.modes.isEmpty()) Text(decoderModes[mode] ?: mode, style = MaterialTheme.typography.titleMedium)
+                else {
+                    val choose: @Composable (Modifier) -> Unit = { modifier ->
+                        FieldDropdown(selected?.let { decoderModes[it] ?: it } ?: "Select mode", health.modes,
+                            { decoderModes[it] ?: it }, enabled, modifier) { selected = it }
+                    }
+                    val apply: @Composable () -> Unit = {
+                        FieldKey("Apply mode", enabled = enabled && pendingMode) { selected?.let { controls?.mode(target, it) } }
+                    }
+                    if (LocalDensity.current.fontScale >= 1.25f) {
+                        choose(Modifier.fillMaxWidth())
+                        if (pendingMode) apply()
+                    } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        choose(Modifier.weight(1f))
+                        if (pendingMode) apply()
+                    }
+                }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -495,9 +510,10 @@ private fun DecoderSetup(state: ListeningState, target: ReceiverTarget, health: 
 }
 
 @Composable
-private fun <T> FieldDropdown(label: String, choices: List<T>, option: (T) -> String, enabled: Boolean, onSelect: (T) -> Unit) {
+private fun <T> FieldDropdown(label: String, choices: List<T>, option: (T) -> String, enabled: Boolean,
+    modifier: Modifier = Modifier.fillMaxWidth(), onSelect: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
+    Box(modifier) {
         OutlinedButton({ open = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled, shape = panelShape) {
             Text(label, Modifier.weight(1f))
             FieldIcon(Glyph.Down)
