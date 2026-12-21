@@ -1,5 +1,7 @@
 # DSDWeb — Remote Access Preview
 
+![DSDWeb banner: the Eye D logo and DSDWeb wordmark with the tagline Browser-based digital voice decoder](docs/images/dsdweb-banner.svg)
+
 [![Preview: dsdweb-preview.lazim99.workers.dev](https://img.shields.io/badge/Preview-dsdweb--preview.lazim99.workers.dev-blue)](https://dsdweb-preview.lazim99.workers.dev/)
 [![Production: dsdweb.inteser.xyz](https://img.shields.io/badge/Production-dsdweb.inteser.xyz-brightgreen)](https://dsdweb.inteser.xyz/)
 [![CI (remote-access)](https://img.shields.io/github/actions/workflow/status/ilazim/DSDWeb/ci.yml?branch=remote-access&label=CI%20(remote-access))](https://github.com/ilazim/DSDWeb/actions/workflows/ci.yml?query=branch%3Aremote-access)

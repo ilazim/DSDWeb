@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { Account } from './account-panel';
 import { defaultAdapter } from './account-sync';
+import { BrandMark } from './brand-mark';
 import { RemotePage } from './remote-page';
 import { useRemote } from './remote-client';
 import { ThemePicker, useTheme } from './theme';
@@ -12,7 +13,7 @@ export function MobileRemote() {
 
   return <div className="mobile-remote">
     <header className="topbar">
-      <h1 className="wordmark">DSDWEB</h1>
+      <h1 className="wordmark"><BrandMark />DSDWEB</h1>
       <span className="mobile-mode" aria-label="App mode">Remote client</span>
       <ThemePicker theme={theme} onChange={setTheme} />
     </header>
