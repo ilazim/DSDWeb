@@ -35,13 +35,13 @@ internal fun rtcFactory(context: Context, attributes: AudioAttributes): PeerConn
     finally { audioDevice.release() }
 }
 
-internal class RtcPeer(factory: PeerConnectionFactory) : AutoCloseable {
+internal class RtcPeer(factory: PeerConnectionFactory, iceServers: List<PeerConnection.IceServer> = emptyList()) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val frames = Channel<ByteArray>(capacity = 64)
     private val iceGathered = CompletableDeferred<Unit>()
     private val liveOpen = MutableStateFlow(false)
     private val spectrumOpen = MutableStateFlow(false)
-    private val peer = factory.createPeerConnection(PeerConnection.RTCConfiguration(emptyList()).apply {
+    private val peer = factory.createPeerConnection(PeerConnection.RTCConfiguration(iceServers).apply {
         sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
     }, object : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
@@ -185,6 +185,13 @@ internal class RtcPeer(factory: PeerConnectionFactory) : AutoCloseable {
             }
         } ?: throw routeFailure()
         return result.description
+    }
+}
+
+internal fun internetIceServers(relay: Relay?): List<PeerConnection.IceServer> = buildList {
+    add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
+    if (relay != null) {
+        add(PeerConnection.IceServer.builder(relay.urls).setUsername(relay.username).setPassword(relay.credential).createIceServer())
     }
 }
 

@@ -3,6 +3,8 @@ package dev.dsdweb.remote
 
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import org.junit.Assert.*
 import org.junit.Test
 import java.security.KeyPairGenerator
@@ -19,6 +21,19 @@ private const val INVITE = "dsdweb-invite1.eyJ2IjoxLCJoIjoiQkd2azlQOWhsQzhwb1B5Y
 internal const val FIXTURE_ANSWER = "dsdweb1.q1YqqSxIVbJSSswrLk8tUtJRKk4pULJSKrM1iCmKyUu0TcvMS08tKijKzCuxKs5I1DUyNVMwMLQyMrYyMbUyM7eysLRydLJydrFydbOikjjIYqVaAA"
 
 class WireTest {
+    @Test fun cameraDecoderAcceptsRenderedBrowserJoinFormats() {
+        val internet = "https://app.example.test/#join=aF_BRDOP745sCfoeKD4v_Q.$KEY"
+        assertEquals(KEY, parseInternetInvite(scan(internet)!!).hostKey)
+        assertEquals(KEY, parseInvite(scan("https://receiver.example.test/#join=$INVITE")!!, "", now = 1).receiver.hostKey)
+        assertThrows(RemoteFailure::class.java) { inviteMode(scan("https://example.test/unrelated")!!) }
+        assertNull(decodeQr(ByteArray(128 * 128) { -1 }, 128, 128, 128))
+    }
+
+    private fun scan(text: String): String? {
+        val qr = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 480, 480)
+        val y = ByteArray(qr.width * qr.height) { index -> if (qr[index % qr.width, index / qr.width]) 0 else -1 }
+        return decodeQr(y, qr.width, qr.height, qr.width)
+    }
     @Test fun acceptsExistingInviteLinkAndRejectsChangedOrExpiredInvite() {
         val invite = parseInvite("https://app.example.test/#join=$INVITE", "", now = 1)
         assertEquals("Fixture \u2013 r\u00e9seau \uD83D\uDCFB", invite.receiver.label)
@@ -53,7 +68,7 @@ class WireTest {
         val identity = DeviceIdentity(pair.public as ECPublicKey, pair.private)
         val sdp = readAnswer(FIXTURE_ANSWER)
         for (id in listOf(invite.id, null)) {
-            val code = pairOffer(sdp, invite.receiver, id, identity)
+            val code = pairOffer(sdp, invite.receiver.hostKey, id, identity)
             assertTrue(code.startsWith("dsdweb-pair1."))
             val inflater = Inflater(true)
             val wire = try {

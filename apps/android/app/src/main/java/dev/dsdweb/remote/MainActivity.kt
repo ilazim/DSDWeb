@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.dsdweb.remote
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +34,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,7 +45,32 @@ class MainActivity : ComponentActivity() {
             var invite by remember { mutableStateOf("") }
             var origin by remember { mutableStateOf("") }
             var inputError by remember { mutableStateOf("") }
+            var scanning by remember { mutableStateOf(false) }
+            val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+                if (allowed) scanning = true else inputError = "Camera permission is unavailable. You can still paste the invite."
+            }
+            val mode = remember(invite) { runCatching { inviteMode(invite) }.getOrNull() }
             MaterialTheme {
+                if (scanning && !state.active) InviteCamera(
+                    onClose = { scanning = false },
+                    onResult = { result ->
+                        if (scanning) {
+                            scanning = false
+                            try {
+                                if (result.length > 4096) throw RemoteFailure(Failure.INVITE, "That QR code is not a DSDWeb invite.")
+                                when (inviteMode(result)) {
+                                    ConnectionMode.INTERNET -> parseInternetInvite(result)
+                                    ConnectionMode.LAN -> parseInvite(result, "")
+                                }
+                                invite = result
+                                inputError = ""
+                            } catch (error: RemoteFailure) { inputError = error.message.orEmpty() }
+                        }
+                    }, onUnavailable = {
+                        scanning = false
+                        inputError = "No usable camera was found. You can still paste the invite."
+                    },
+                )
                 Surface(Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -62,8 +92,17 @@ class MainActivity : ComponentActivity() {
                             }
                         } else {
                             OutlinedTextField(value = invite, onValueChange = { invite = it.take(4096); inputError = "" },
-                                modifier = Modifier.fillMaxWidth(), label = { Text("LAN invite or link") }, minLines = 2, maxLines = 4)
-                            OutlinedTextField(value = origin, onValueChange = { origin = it.take(251); inputError = "" },
+                                modifier = Modifier.fillMaxWidth(), label = { Text("Internet or LAN invite or link") }, minLines = 2, maxLines = 4)
+                            OutlinedButton(onClick = {
+                                inputError = ""
+                                if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                                    inputError = "No usable camera was found. You can still paste the invite."
+                                } else if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                    scanning = true
+                                } else cameraPermission.launch(Manifest.permission.CAMERA)
+                            }) { Text("Scan invite QR") }
+                            if (mode != null) Text("${mode.display} invite")
+                            if (mode == ConnectionMode.LAN) OutlinedTextField(value = origin, onValueChange = { origin = it.take(251); inputError = "" },
                                 modifier = Modifier.fillMaxWidth(), label = { Text("Browser origin (optional)") }, singleLine = true,
                                 supportingText = { Text("Use the exact bridge-configured origin if the browser app runs at another address.") })
                             if (inputError.isNotEmpty()) Text(inputError, color = MaterialTheme.colorScheme.error)
@@ -72,8 +111,11 @@ class MainActivity : ComponentActivity() {
                                 else inputError = "Android did not start playback. Keep this app open and try again."
                             }) { Text("Start listening") }
                             OutlinedButton(onClick = {
-                                if (!startListening("", "")) inputError = "Android did not start playback. Keep this app open and try again."
-                            }) { Text("Reconnect to saved receiver") }
+                                if (!startListening("", "", ConnectionMode.INTERNET)) inputError = "Android did not start playback. Keep this app open and try again."
+                            }) { Text("Reconnect to saved Internet receiver") }
+                            OutlinedButton(onClick = {
+                                if (!startListening("", "", ConnectionMode.LAN)) inputError = "Android did not start playback. Keep this app open and try again."
+                            }) { Text("Reconnect to saved LAN receiver") }
                         }
                     }
                 }
@@ -81,9 +123,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startListening(invite: String, origin: String): Boolean = try {
+    private fun startListening(invite: String, origin: String, mode: ConnectionMode? = null): Boolean = try {
         startForegroundService(command(ListeningService.CONNECT)
-            .putExtra(ListeningService.INVITE, invite).putExtra(ListeningService.ORIGIN, origin))
+            .putExtra(ListeningService.INVITE, invite).putExtra(ListeningService.ORIGIN, origin)
+            .putExtra(ListeningService.INTERNET, mode == ConnectionMode.INTERNET))
         true
     } catch (_: IllegalStateException) { false }
     catch (_: SecurityException) { false }

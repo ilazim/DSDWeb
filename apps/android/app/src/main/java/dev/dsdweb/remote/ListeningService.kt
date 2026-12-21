@@ -27,10 +27,11 @@ import java.io.PrintWriter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.webrtc.PeerConnection
 
 internal data class ListeningState(
     val active: Boolean = false,
-    val status: String = "Paste a LAN invite to listen.",
+    val status: String = "Paste or scan an Internet or LAN invite to listen.",
     val receiver: String = "",
     val role: Role? = null,
     val talkgroups: List<String> = emptyList(),
@@ -41,6 +42,7 @@ internal data class ListeningState(
 class ListeningService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mailbox = LanMailbox()
+    private val internet by lazy { InternetMailbox() }
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private val audio by lazy { getSystemService(AudioManager::class.java) }
@@ -103,6 +105,7 @@ class ListeningService : Service() {
                     update(ListeningState(active = true, status = "Opening receiver access…"))
                     val invite = intent.getStringExtra(INVITE).orEmpty()
                     val origin = intent.getStringExtra(ORIGIN).orEmpty()
+                    val savedMode = if (intent.getBooleanExtra(INTERNET, false)) ConnectionMode.INTERNET else ConnectionMode.LAN
                     val previous = job
                     job = scope.launch(start = CoroutineStart.LAZY) {
                         previous?.join()
@@ -113,7 +116,7 @@ class ListeningService : Service() {
                                     delay(WAKE_LOCK_MS / 2)
                                 }
                             }
-                            try { runSession(invite, origin) } finally { keepAwake.cancel() }
+                            try { runSession(invite, origin, savedMode) } finally { keepAwake.cancel() }
                         }
                     }
                     job?.start()
@@ -128,16 +131,25 @@ class ListeningService : Service() {
         return START_NOT_STICKY
     }
 
-    private suspend fun runSession(input: String, origin: String) {
+    private suspend fun runSession(input: String, origin: String, savedMode: ConnectionMode) {
         var factory: org.webrtc.PeerConnectionFactory? = null
         try {
-            val invite = if (input.isBlank()) null else parseInvite(input, origin)
             val store = secure { AccessStore(this@ListeningService) }
-            val receiver = invite?.receiver ?: secure { store.load() }
-                ?: throw RemoteFailure(Failure.INVITE, "There is no saved receiver. Paste a LAN invite first.")
-            val identity = secure { store.identity() }
+            val mode = if (input.isBlank()) savedMode else inviteMode(input)
+            val target = when (mode) {
+                ConnectionMode.LAN -> lanTarget(store, input, origin)
+                ConnectionMode.INTERNET -> internetTarget(store, input)
+            }
             factory = rtcFactory(applicationContext, attributes)
-            connect(store, receiver, invite?.id, identity, factory)
+            val expiry = target.expires?.let { it - System.currentTimeMillis() }
+            if (expiry == null) connect(target, factory)
+            else {
+                val ended = expiry > 0 && withTimeoutOrNull(expiry) { connect(target, factory); true } == true
+                if (!ended) {
+                    withContext(NonCancellable) { target.revoke() }
+                    throw RemoteFailure(Failure.REVOKED, "Saved Internet access has expired.")
+                }
+            }
         } catch (failure: RemoteFailure) {
             finish(failure.message.orEmpty())
         } catch (cancelled: CancellationException) {
@@ -151,27 +163,65 @@ class ListeningService : Service() {
         }
     }
 
-    private suspend fun connect(store: AccessStore, receiver: Receiver, inviteId: String?, identity: DeviceIdentity,
-        factory: org.webrtc.PeerConnectionFactory) {
-        var unusedInvite = inviteId
+    private class PlaybackTarget(val mode: ConnectionMode, val hostKey: String, val label: String, val identity: DeviceIdentity,
+        val exchange: suspend (String) -> String, val revoke: suspend () -> Unit, val admit: (suspend () -> Unit)? = null,
+        val iceServers: suspend () -> List<PeerConnection.IceServer> = { emptyList() }, val expires: Long? = null)
+
+    private suspend fun lanTarget(store: AccessStore, input: String, origin: String): PlaybackTarget {
+        val invite = if (input.isBlank()) null else parseInvite(input, origin)
+        val receiver = invite?.receiver ?: secure { store.load() }
+            ?: throw RemoteFailure(Failure.INVITE, "There is no saved LAN receiver. Paste or scan a LAN invite first.")
+        val identity = secure { store.identity() }
+        var inviteId = invite?.id
+        return PlaybackTarget(ConnectionMode.LAN, receiver.hostKey, receiver.label, identity,
+            exchange = { offer -> mailbox.exchange(receiver, pairOffer(offer, receiver.hostKey, inviteId, identity)) },
+            revoke = { secure { store.clear() } }, admit = if (invite == null) null else suspend {
+                secure { store.save(receiver) }
+                inviteId = null
+            })
+    }
+
+    private suspend fun internetTarget(store: AccessStore, input: String): PlaybackTarget {
+        val project = internet.project
+        val pending = if (input.isBlank()) secure { store.loadInternet(project) }
+        else {
+            val invite = parseInternetInvite(input)
+            secure { store.prepareInternet(project, invite) }
+        }
+        val access = pending ?: throw RemoteFailure(Failure.INVITE, "There is no saved Internet receiver. Paste or scan an Internet invite first.")
+        val identity = secure { store.identity(access.scope) }
+        val joined = if (access.pendingToken == null) access else {
+            update(stateValue.value.copy(status = "Claiming Internet invite…"))
+            val grant = try { internet.claim(access, identity) } catch (error: RemoteFailure) {
+                if (error.reason == Failure.REFUSED) secure { store.rejectInternetClaim(project, access) }
+                throw error
+            }
+            secure { store.saveInternet(project, grant) }
+            grant
+        }
+        return PlaybackTarget(ConnectionMode.INTERNET, joined.hostKey, joined.label, identity,
+            exchange = { offer -> internet.exchange(joined, offer, identity) },
+            revoke = { secure { store.clearInternetSelection(project) } },
+            iceServers = { internetIceServers(internet.relay(joined)) }, expires = joined.expires)
+    }
+
+    private suspend fun connect(target: PlaybackTarget, factory: org.webrtc.PeerConnectionFactory) {
+        var admit = target.admit
         var failures = 0
         while (true) {
             try {
-                RtcPeer(factory).use { connection ->
+                update(ListeningState(active = true, status = "Connecting to the ${target.mode.display} receiver…", receiver = target.label, muted = muted))
+                RtcPeer(factory, target.iceServers()).use { connection ->
                     peer = connection
-                    update(ListeningState(active = true, status = "Connecting to the LAN receiver…", receiver = receiver.label, muted = muted))
                     val offer = connection.offer()
-                    val answer = mailbox.exchange(receiver, pairOffer(offer, receiver, unusedInvite, identity))
+                    val answer = target.exchange(offer)
                     update(stateValue.value.copy(status = "Opening the WebRTC route…"))
                     connection.complete(answer)
                     update(stateValue.value.copy(status = "Verifying receiver access…"))
                     val session = RemoteSession(connection, object : SessionListener {
                         override suspend fun admitted(role: Role) {
-                            if (unusedInvite != null) {
-                                // Admission is proven only after the signed handshake and ready frame.
-                                secure { store.save(receiver) }
-                                unusedInvite = null
-                            }
+                            admit?.invoke()
+                            admit = null
                             failures = 0
                             roleChanged(role)
                         }
@@ -206,7 +256,7 @@ class ListeningService : Service() {
                             applyPlayout()
                         }
                     })
-                    session.authenticate(receiver, identity, offer, answer)
+                    session.authenticate(target.hostKey, target.identity, offer, answer)
                     session.listen(answer)
                 }
             } catch (failure: RemoteFailure) {
@@ -215,10 +265,11 @@ class ListeningService : Service() {
                 audioAuthorized = false
                 audioNegotiated = false
                 abandonFocus()
-                if (failure.reason == Failure.REVOKED) withContext(NonCancellable) { secure { store.clear() } }
-                if (!failure.retryable || unusedInvite != null || failures >= RETRY_DELAYS.size) throw failure
-                update(ListeningState(active = true, status = "${failure.message} Reconnecting…", receiver = receiver.label, muted = muted))
-                delay(RETRY_DELAYS[failures++])
+                if (failure.reason == Failure.REVOKED) withContext(NonCancellable) { target.revoke() }
+                if (!failure.retryable || admit != null || failures >= RETRY_DELAYS.size) throw failure
+                update(ListeningState(active = true, status = "${failure.message} Reconnecting…", receiver = target.label, muted = muted))
+                val backoff = RETRY_DELAYS[failures++]
+                delay(if (failure.reason == Failure.BUSY && target.mode == ConnectionMode.INTERNET) maxOf(backoff, 8_000) else backoff)
             } finally {
                 peer = null
             }
@@ -226,7 +277,8 @@ class ListeningService : Service() {
     }
 
     private suspend fun <T> secure(block: () -> T): T = withContext(Dispatchers.IO) {
-        try { block() } catch (_: Exception) { throw storageFailure() }
+        try { block() } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { throw storageFailure() }
     }
 
     private fun requestFocus() {
@@ -325,6 +377,7 @@ class ListeningService : Service() {
         const val MUTE = "dev.dsdweb.remote.MUTE"
         const val INVITE = "invite"
         const val ORIGIN = "origin"
+        const val INTERNET = "internet"
         private const val CHANNEL = "receiver-playback"
         private const val NOTIFICATION = 1
         private const val WAKE_LOCK_MS = 600_000L

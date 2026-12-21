@@ -20,7 +20,7 @@ internal interface SessionListener {
 }
 
 internal class RemoteSession(private val peer: RtcPeer, private val listener: SessionListener) {
-    suspend fun authenticate(receiver: Receiver, identity: DeviceIdentity, offer: String, answer: String) {
+    suspend fun authenticate(hostKey: String, identity: DeviceIdentity, offer: String, answer: String) {
         val clientNonce = nonce()
         val hostFp = fingerprint(answer)
         peer.send(message("hello") {
@@ -29,13 +29,13 @@ internal class RemoteSession(private val peer: RtcPeer, private val listener: Se
         val hello = expect("host_hello")
         checkProtocol {
             require(hello.keys == setOf("v", "type", "hostKey", "nonce", "signature"))
-            require(hello.token("hostKey", 87..87) == receiver.hostKey)
+            require(hello.token("hostKey", 87..87) == hostKey)
             val hostNonce = hello.token("nonce", 22..43)
-            val proof = hostStatement(hostFp, clientNonce, hostNonce, receiver.hostKey, identity.publicKey)
-            if (!verifySignature(receiver.hostKey, proof, hello.token("signature", 86..86))) {
+            val proof = hostStatement(hostFp, clientNonce, hostNonce, hostKey, identity.publicKey)
+            if (!verifySignature(hostKey, proof, hello.token("signature", 86..86))) {
                 throw RemoteFailure(Failure.PROTOCOL, "The receiver did not prove the identity in the invite.")
             }
-            val signature = identity.sign(clientStatement(hostFp, fingerprint(offer), clientNonce, hostNonce, receiver.hostKey, identity.publicKey))
+            val signature = identity.sign(clientStatement(hostFp, fingerprint(offer), clientNonce, hostNonce, hostKey, identity.publicKey))
             peer.send(message("auth") {
                 put("signature", signature)
                 putJsonObject("receivePreferences") {
