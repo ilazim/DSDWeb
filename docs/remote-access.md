@@ -1,14 +1,15 @@
 # Remote access and client apps
 
-This document describes receiver sharing in the web app and the roadmap for other clients.
+This document describes receiver sharing in the web app and the roadmap for other clients. Setup,
+controls and troubleshooting are in the canonical
+[DSDWeb operating guide](https://github.com/ilazim/DSDWeb/blob/main/docs/guide/README.md) on `main`.
 
 ## Goal
 
-A DSDWeb instance with a radio (the **host**) can be shared by invite with other devices (**clients**). Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history go **directly between host and client** over an encrypted peer-to-peer connection. For an approved receiver with no direct route, a self-hosted TURN relay can carry the encrypted traffic. The DSDWeb site only serves the app and helps the two sides find each other.
+A DSDWeb instance with a radio (the **host**) can be shared by invite with other devices (**clients**). Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history travel over encrypted WebRTC between host and client. Production has no TURN relay and uses direct paths with STUN. On preview, an operator-approved receiver's host and invite devices can also receive optional TURN credentials; the browser gathers relay candidates alongside direct candidates and prefers a direct pair, using a relay only if WebRTC selects a relayed pair. The DSDWeb site only serves the app and helps the two sides find each other.
 
-Client apps never decode:
-- an Android app, first built with Capacitor and later rewritten natively in Kotlin;
-- a client mode in the web app.
+Client apps never decode. The web app has a browser client mode; a dedicated Android app is a later,
+unreleased milestone.
 
 ## How it works
 
@@ -20,8 +21,8 @@ Client apps never decode:
    - Signaling carries no radio data.
 3. **Connection.** WebRTC, with DTLS/SRTP encryption.
    - Public STUN finds routes through home routers.
-    - When no direct route exists and the hosted receiver is approved for TURN, an optional self-hosted relay carries the encrypted traffic.
-   - On the same LAN, a direct connection always works.
+   - For an operator-approved preview receiver, browsers also gather optional UDP and TLS-over-TCP TURN candidates alongside direct candidates. WebRTC prefers a direct candidate pair and uses a relay path only if it selects a relayed pair; production has no TURN relay.
+   - On the same LAN, the HTTPS bridge can pair devices without internet. Local network isolation can prevent a direct connection.
 4. **Trust, without trusting our servers.**
    - The host signs its connection fingerprint with its identity key. Clients pin that key from the invite, which shows a short code and a QR code. A tampered signaling server can't impersonate the host.
    - Each client device gets its own key when it joins and signs a challenge bound to the connection.
@@ -92,20 +93,16 @@ Each role also has two settings:
 
 ## Relay (TURN on a dedicated VM)
 
-TURN is off until the operator configures a self-hosted coturn server and approves the receiver. A receiver managed from the host browser and a recipient using its valid invite get temporary TURN credentials through the signaling database. The account-free invite still works as a single key, link or QR. Browser WebRTC prefers direct ICE candidate pairs; UDP TURN and TLS-over-TCP TURN provide alternatives where a direct route fails. The relay carries encrypted WebRTC packets, while the host still verifies device identity and enforces the invite role. The active-client dashboard shows whether the selected path is relayed.
+TURN is off until the operator configures a self-hosted coturn server and approves the receiver. A receiver managed from the host browser and a recipient using its valid invite get temporary TURN credentials through the signaling database. The account-free invite still works as a single key, link or QR. The browser configures TURN alongside its existing STUN configuration, so UDP and TLS-over-TCP relay candidates are gathered alongside direct candidates rather than only after a direct attempt fails; it prefers a direct candidate pair and uses a relay path only if WebRTC selects a relayed pair. Receiving credentials or a TURN allocation does not by itself mean traffic is relayed. The relay carries encrypted WebRTC packets, while the host still verifies device identity and enforces the invite role. The active-client dashboard shows whether the selected path is relayed.
 
 An absent or unavailable relay leaves direct internet connectivity using the existing STUN configuration. The local HTTPS bridge works without TURN or hosted signaling. See the [coturn runbook](../relay/README.md) for private endpoint configuration, rate limits, and rollout checks.
 
+On preview `337de8e`, an offline same-subnet check with the real HTTPS bridge, no internet uplink and no ICE servers passed direct host/host playback of the clear Opus fixture, automatic saved-access reconnect after a reload, and refusal after host revocation of the active invite ([#116 comment](https://github.com/ilazim/DSDWeb/issues/116#issuecomment-7896756682)). Routed/off-site browser TURN acceptance remains open ([#116](https://github.com/ilazim/DSDWeb/issues/116)): default browser cases obtained relay credentials and answers but selected no ICE pair; an independent external test verified authenticated bidirectional TURN transport over UDP and TLS, but browser relay selection, playback, saved-access reconnect and revocation on routed paths remain unverified. A deployment-specific routing issue is tracked in [#129](https://github.com/ilazim/DSDWeb/issues/129).
+
 ## Clients
 
-- **Web client.** Client mode runs in any modern browser, because it needs no WebUSB or SharedArrayBuffer. So Firefox, Safari and iPhone browsers work as clients.
-- **Android app, Capacitor first.** Built from the same React client code. Sideload only (signed APK from the project's releases, no Play Store). Minimum Android 8 (API 26).
-  - **Background audio** through a foreground service.
-  - **Persistent notification** while connected in the background. It shows live activity (current talkgroup or alias, the system, the last event time) and has buttons for mute, next talkgroup and disconnect. It can be turned off in the app's settings, in which case the app still keeps the minimal notification Android requires for background audio.
-  - **Alerts** and **automatic reconnect**.
-  - **LAN pairing** by scanning a QR code.
-  - **No third-party push notifications.**
-- **Android app, native Kotlin later.** Same protocol and features, written natively for battery life, Android Auto and widgets, with media-session controls. The Capacitor app stays until the native one matches it.
+- **Web client.** Client mode needs WebRTC (`RTCPeerConnection`, data channels and audio), WebCrypto and IndexedDB, plus Web Audio for audio playback; it needs no WebUSB or SharedArrayBuffer. A local Firefox Listener fixture test is verified; Safari/WebKit end-to-end support, wider physical-device coverage and routed-network parity are not established.
+- **Dedicated Android app.** A dedicated Android app is a later, unreleased milestone; it is not part of the current web client or production release.
 
 ## Extras
 
@@ -146,7 +143,7 @@ An absent or unavailable relay leaves direct internet connectivity using the exi
 
 - A browser host's tab must stay open and awake. The headless host removes this limit.
 - Capacity per browser host is an estimate to verify: around 10 clients. Each needs about 32 kb/s of audio plus live data upload, and a per-client audio mix. A headless host should scale further.
-- **Relay costs** bandwidth on the VM, which is why it's limited to the owner while it's tested.
+- **Relay bandwidth:** a self-hosted TURN relay uses the operator's VM and bandwidth; relay access is limited to approved receivers.
 - Laws on monitoring and on sharing what was received, decrypted audio included, differ by country. The host owner is responsible for what they share.
 
 ## Milestones
@@ -156,17 +153,16 @@ preview build, separate from the production site, and all live remote access tes
 
 Testing order: first on a LAN; then with a direct internet route; then with a relay-required route on an approved preview receiver.
 
-**Basic functionality** is everything in this plan except the relay. It is built and tested in the web app on the
-preview site first: Phases 8, 9, 10 and 12. The Android app (Phase 11) starts once that works. The headless host
-(Phase 13) and the native Android app (Phase 14) follow.
+**Basic functionality** is everything in this plan except the relay. Phases 8, 9, 10 and 12 were built and
+tested in the web app on the preview site. The headless host and Android client remain later, unreleased
+milestones.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | 8. Host and protocol | Identity keys, one-invite signaling through Supabase or the LAN bridge, WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client uses a single key, receives live data and audio from a real dongle, and cannot access denied streams or commands |
 | 9. Membership and roles | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation | A removed member is cut off immediately; each built-in role sees exactly its permissions |
 | 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
-| 11. Android app (Capacitor) | Background audio, persistent activity notification (toggle), notification controls, alerts, reconnect, LAN QR pairing, signed APK packaging (sideload) | The app stays connected with the screen off for 30 minutes, and the notification follows the active call |
+| 11. Android client | Dedicated Android app | Later, unreleased milestone |
 | 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
 | 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet |
-| 14. Native Android (Kotlin) | Native rewrite with the same protocol: media session, widgets, Android Auto | Matches the Capacitor app's tests; the Capacitor app is retired |
-| Relay | Self-hosted TURN with temporary credentials for an approved receiver's host and invite devices | A signed-out invite recipient can connect through the relay from a mobile network |
+| Relay | Self-hosted TURN with temporary credentials for an approved receiver's host and invite devices | A signed-out invite recipient connects through a selected relayed pair from an independent network; routed/off-site browser acceptance is pending ([#116](https://github.com/ilazim/DSDWeb/issues/116)) |

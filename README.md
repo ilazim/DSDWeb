@@ -8,15 +8,22 @@
 Decode digital radio voice in your browser with [dsd-neo](https://github.com/arancormonk/dsd-neo),
 running in WebAssembly on your device. Use an RTL-SDR over WebUSB, a microphone or line-in
 (including virtual audio cables), a WAV or I/Q file, or a network stream through the local bridge.
-The `remote-access` preview adds receiver sharing and optional account sync. Decryption keys stay
-on the device; hosts can share recordings with permitted clients.
+Account-free receiver sharing is available on both the [production site](https://dsdweb.inteser.xyz/)
+and the `remote-access` preview. This preview branch adds optional account sign-in and optional
+self-hosted TURN relay support for operator-approved receivers. Decryption keys stay on the device;
+hosts can share recordings with permitted clients.
 
 ## Try the preview
 
 Open the [preview site](https://dsdweb-preview.lazim99.workers.dev/) in desktop Chrome or Edge to host
-a receiver. Receiver sharing and account sign-in are unavailable on the
-[production site](https://dsdweb.inteser.xyz/). See the
-[production README](https://github.com/ilazim/DSDWeb/blob/main/README.md) for local decoding.
+a receiver. Account-free receiver sharing is also available on the
+[production site](https://dsdweb.inteser.xyz/); optional account sign-in is preview-only. See the
+[production README](https://github.com/ilazim/DSDWeb/blob/main/README.md) for local decoding and
+production receiver sharing. Main-only features such as Heard, the expanded themes, in-app group
+list creation, Heard workbook export and the redesigned mobile Remote are not on this branch. For
+setup, controls, troubleshooting and browser support, use the canonical
+[DSDWeb operating guide](https://github.com/ilazim/DSDWeb/blob/main/docs/guide/README.md)
+maintained on `main`; this branch does not contain `docs/guide`.
 
 ### Connect with one invite
 
@@ -29,13 +36,19 @@ a receiver. Receiver sharing and account sign-in are unavailable on the
    neither device needs an account and the app pairs automatically, with no manual exchange of
    connection details or separate host approval ([#89](https://github.com/ilazim/DSDWeb/pull/89)).
 
-Both modes pin the host public key ([#68](https://github.com/ilazim/DSDWeb/pull/68)) and use direct
-WebRTC for radio data. The host enforces roles, revocation and control locks. Hosted sharing uses
-STUN; TURN relay is planned.
+Both modes pin the host public key ([#68](https://github.com/ilazim/DSDWeb/pull/68)) and carry radio
+data and audio over encrypted WebRTC. The host enforces roles, revocation and control locks. Hosted
+sharing uses STUN for direct candidates. On preview, operator-approved receivers also get optional
+TURN credentials; browsers gather relay candidates alongside direct candidates and prefer a direct
+pair when available, using a relay only if WebRTC selects a relayed pair. Production has no TURN
+relay. A missing or unavailable relay leaves direct connectivity available. Routed/off-site browser
+relay playback, saved reconnect and revocation remain pending
+([#116](https://github.com/ilazim/DSDWeb/issues/116)); the offline same-subnet bridge check and
+independent TURN transport check passed separately (see Verification status).
 
 Plan and test milestones: [docs/remote-access.md](docs/remote-access.md) ·
 Core package: [packages/remote/README.md](packages/remote/README.md) ·
-User guide (on `main`): [docs/guide](https://github.com/ilazim/DSDWeb/blob/main/docs/guide/README.md) ·
+Canonical operating guide (on `main`): [docs/guide/README.md](https://github.com/ilazim/DSDWeb/blob/main/docs/guide/README.md) ·
 [Wiki](https://github.com/ilazim/DSDWeb/wiki)
 
 Configure the first source in **Monitor** and use **Share → Add receiver** for another source.
@@ -43,58 +56,83 @@ A client can switch receivers only when its role allows it.
 
 ## What works, by branch
 
-**Status as of 16 December 2026.** **✓** available · **◐** partially available · **—** unavailable.
+**Status as of 21 December 2026.** **✓** available · **◐** partially available · **—** unavailable.
 
 | Feature | Production (`main`) | Preview (`remote-access`) | Notes |
 | --- | :-: | :-: | --- |
 | WebAssembly decoder presets (P25 Phase 1/2, DMR, NXDN, D-STAR, YSF, dPMR, M17, EDACS, ProVoice, TETRA) | ✓ | ✓ | Recorded-fixture and browser replay coverage; TETRA requires I/Q |
 | Five inputs: RTL-SDR over WebUSB, microphone/line-in, WAV file, I/Q file, local bridge/network | ✓ | ✓ | Network input uses the [local bridge](bridge/README.md) |
 | Monitor, plots (spectrum, waterfall, constellation, eye) and map | ✓ | ✓ | Includes calls, events and signal quality |
-| Audio playback, local WAV recordings and CSV channel/talkgroup lists | ✓ | ✓ | Browser-local storage works without an account |
+| Audio playback, local WAV recordings and CSV channel/talkgroup lists | ✓ | ✓ | Browser-local storage works without an account. Production `main` also creates group lists directly in the app; preview imports and edits them. |
 | Device-only decryption keys and encrypted key-file transfer | ✓ | ✓ | Key material stays out of account sync and remote sharing |
-| Single-voice in-band follow | ✓ | ✓ | Works on live DMR; P25 in-span voice follow still needs on-air validation |
-| Heard tab ([#60](https://github.com/ilazim/DSDWeb/pull/60)) | ✓ | — | Main only |
+| Single-voice in-band follow | ✓ | ✓ | Works on live DMR; live P25 in-span voice follow still needs on-air validation |
+| Heard tab ([#60](https://github.com/ilazim/DSDWeb/pull/60)) | ✓ | — | Main only; production also exports Heard data to an Excel workbook ([#126](https://github.com/ilazim/DSDWeb/issues/126)) |
 | Five new dark themes with Graphite as default ([#64](https://github.com/ilazim/DSDWeb/pull/64)) | ✓ | — | Preview keeps dark, light, amber, red and OLED themes |
 | Hosted email sign-in and sync | — | ✓ | The preview offers sign-in and sync for channel maps, talkgroup lists and theme preference. The production site has sign-in disabled. |
-| Single-receiver WebRTC Share/Remote, host-pinned identity | — | ✓ | Hosted preview Chrome fixture flow verified (see Verification status); real-RF qualification still pending |
-| One-step LAN invites ([#89](https://github.com/ilazim/DSDWeb/pull/89)) | — | ✓ | HTTPS bridge; neither device needs an account. A same-machine smoke test used the real bridge |
-| Internet sharing with one-step invites | — | ✓ | Neither device needs an account ([#101](https://github.com/ilazim/DSDWeb/pull/101)). Direct WebRTC uses STUN; TURN relay is planned. |
-| Invites, roles, revocation, audit, control lock and persistent bans | — | ✓ | Host-enforced; tested with paired browsers and live access-control checks. Bans persist on the host profile for LAN devices and internet accounts ([#78](https://github.com/ilazim/DSDWeb/pull/78)) |
-| Client live data/audio, event history, local recording, alerts and bandwidth modes | — | ✓ | Tested with browser replays. Alerts cover talkgroups, emergencies, radio IDs and text keywords ([#71](https://github.com/ilazim/DSDWeb/pull/71)); bandwidth modes are Full, Low, Audio only and Text only, with per-mode bitrate caps ([#72](https://github.com/ilazim/DSDWeb/pull/72)) |
-| Remote receiver controls ([#77](https://github.com/ilazim/DSDWeb/pull/77)) | — | ✓ | Permission-gated tuning, gain and PPM, trunking actions, CSV list edits and session controls. Starting or changing decode mode requires host opt-in |
-| Host-managed radio names ([#81](https://github.com/ilazim/DSDWeb/pull/81)) | — | ✓ | Appear in permitted calls and events; browser replay covered importing and clearing names |
-| Remote-only view for phones and tablets ([#85](https://github.com/ilazim/DSDWeb/pull/85)) | — | ✓ | Mobile-sized browser tests passed. No local decoder or receiver hosting in this view; physical-device acceptance is pending |
-| Remote waterfall, constellation and eye plots ([#74](https://github.com/ilazim/DSDWeb/pull/74)) | — | ✓ | Available to permitted clients on the preview site; local Monitor plots are separate |
-| Browsing, playing and downloading recordings from the host ([#76](https://github.com/ilazim/DSDWeb/pull/76)) | — | ✓ | Permitted clients can browse, play and download host recordings (role-scoped, including WAV download); separate from recording received audio locally on a permitted client |
-| Listener delay | — | ✓ | Configurable per role; exercised in the #65 browser tests |
-| Multiple receivers, host dashboard, receiver health and Wake Lock ([#65](https://github.com/ilazim/DSDWeb/pull/65)) | — | ✓ | Two replay sources tested; two-radio validation pending |
-| RTL-SDR recovery after a USB fault ([#79](https://github.com/ilazim/DSDWeb/pull/79)) | — | ✓ | Retries on the same authorized dongle when it has an unambiguous serial number; physical unplug/replug validation pending |
-| Simultaneous voice decoders within one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | — | — | [#94](https://github.com/ilazim/DSDWeb/pull/94) passed CI and merged into `multi-decoder`. On-air validation is pending. Host-managed talkgroup permissions already work on preview. |
-| TURN relay | — | — | Deferred to the public remote-access launch |
-| Android (Capacitor), Linux headless host and native Kotlin client | — | — | Later milestones |
+| Single-receiver WebRTC Share/Remote, host-pinned identity | ✓ | ✓ | Promoted to production in [#122](https://github.com/ilazim/DSDWeb/pull/122). Hosted preview Chrome fixture flow and live fixed-span DMR QA ([#34](https://github.com/ilazim/DSDWeb/issues/34), [#53](https://github.com/ilazim/DSDWeb/issues/53)) verified (see Verification status); routed/WAN limits remain ([#116](https://github.com/ilazim/DSDWeb/issues/116)). |
+| One-step LAN invites ([#89](https://github.com/ilazim/DSDWeb/pull/89)) | ✓ | ✓ | HTTPS bridge; neither device needs an account. A same-machine smoke test used the real bridge; preview also passed an offline same-subnet LAN check with the real bridge, direct audio, saved reconnect and revocation ([#116](https://github.com/ilazim/DSDWeb/issues/116)). |
+| Internet sharing with one-step invites | ✓ | ✓ | Neither device needs an account ([#101](https://github.com/ilazim/DSDWeb/pull/101)). Production uses direct WebRTC with STUN and no TURN; preview can also offer optional TURN to approved receivers alongside direct candidates. |
+| Invites, roles, revocation, audit, control lock and persistent bans | ✓ | ✓ | Host-enforced; tested with paired browsers and live access-control checks. Bans persist on the host profile for LAN devices and internet accounts ([#78](https://github.com/ilazim/DSDWeb/pull/78)) |
+| Client live data/audio, event history, local recording, alerts and bandwidth modes | ✓ | ✓ | Tested with browser replays. Alerts cover talkgroups, emergencies, radio IDs and text keywords ([#71](https://github.com/ilazim/DSDWeb/pull/71)); bandwidth modes are Full, Low, Audio only and Text only, with per-mode bitrate caps ([#72](https://github.com/ilazim/DSDWeb/pull/72)) |
+| Remote receiver controls ([#77](https://github.com/ilazim/DSDWeb/pull/77)) | ✓ | ✓ | Permission-gated tuning, gain and PPM, trunking actions, CSV list edits and session controls. Starting or changing decode mode requires host opt-in |
+| Host-managed radio names ([#81](https://github.com/ilazim/DSDWeb/pull/81)) | ✓ | ✓ | Appear in permitted calls and events; browser replay covered importing and clearing names |
+| Remote-only view for phones and tablets ([#85](https://github.com/ilazim/DSDWeb/pull/85)) | ✓ | ✓ | Mobile-sized browser tests passed. Production `main` uses the role-aware redesign ([#125](https://github.com/ilazim/DSDWeb/pull/125)) with Live as the default tab; preview has the earlier view. No local decoder or receiver hosting in this view; Firefox has a local Listener fixture test, while Safari/WebKit and wider device coverage are not established. |
+| Remote waterfall, constellation and eye plots ([#74](https://github.com/ilazim/DSDWeb/pull/74)) | ✓ | ✓ | Available to permitted clients; local Monitor plots are separate |
+| Browsing, playing and downloading recordings from the host ([#76](https://github.com/ilazim/DSDWeb/pull/76)) | ✓ | ✓ | Permitted clients can browse, play and download host recordings (role-scoped, including WAV download); separate from recording received audio locally on a permitted client |
+| Listener delay | ✓ | ✓ | Configurable per role; exercised in the #65 browser tests |
+| Multiple receivers, host dashboard, receiver health and Wake Lock ([#65](https://github.com/ilazim/DSDWeb/pull/65)) | ✓ | ✓ | Two replay sources tested; two-radio validation pending |
+| RTL-SDR recovery after a USB fault ([#79](https://github.com/ilazim/DSDWeb/pull/79)) | ✓ | ✓ | Retries on the same authorized dongle when it has an unambiguous serial number; physical unplug/replug validation pending |
+| Simultaneous voice decoders within one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | ✓ | ✓ | Both branches include [#121](https://github.com/ilazim/DSDWeb/pull/121) and the opt-in **Simultaneous trunking** toggle. Live QA passed fixed-span DMR control-plus-payload decoding and mutually scoped clear audio for two account-free listeners. Distinct-carrier overlap and listener reconnect were verified separately with synthetic replay, not as on-air overlap; live P25 in-span voice follow remains pending. |
+| TURN relay | — | ◐ | Preview: optional self-hosted TURN for operator-approved receivers, advertised alongside direct candidates; no receiver gets relay credentials by default. WebRTC prefers direct and uses a relay only if it selects a relayed pair. Production excluded TURN in [#122](https://github.com/ilazim/DSDWeb/pull/122) and has no TURN. Offline same-subnet bridge playback, saved reconnect and revocation passed on preview; routed/off-site browser relay acceptance remains pending ([#116](https://github.com/ilazim/DSDWeb/issues/116)), while an independent external test passed authenticated UDP/TLS TURN transport. A deployment-specific routing issue is tracked in [#129](https://github.com/ilazim/DSDWeb/issues/129). |
+| Android client | — | — | Later, unreleased milestone |
+| Headless host and Linux server | — | — | Later, unreleased milestone |
 | Installable app with offline startup (PWA) | — | — | Not implemented |
 
 ## Verification status
 
+- **Production:** [#122](https://github.com/ilazim/DSDWeb/pull/122) promoted account-free internet and
+  offline LAN receiver sharing, roles, revocation, recordings and receiver controls to `main`; TURN was
+  excluded. Production has no TURN relay and has sign-in disabled.
 - **Hosted preview:** a Chrome fixture test verified invite-based joining, Listener permissions (no tuning
   or event-history access), receipt of replayed system and call data, and owner revocation cutting off the
   client. Supabase access-control checks also passed. The one-step invite flow is deployed for hosted and
   LAN use ([#89 deployment](https://github.com/ilazim/DSDWeb/actions/runs/49746009686)).
 - **Account-free hosting:** Chrome and Edge fixture tests exercised signed-out hosting and joining
   with migrated PostgreSQL and real WebRTC ([#101](https://github.com/ilazim/DSDWeb/pull/101)).
+- **Offline LAN (preview):** on preview `337de8e`, with the real HTTPS pairing bridge, no internet
+  uplink and no ICE servers, a signed-out Listener selected a direct host/host pair and played the
+  clear fixture over Opus. After a reload, saved access reconnected automatically and played the same
+  fixture; host revocation closed the active peer and refused a saved-access reconnect
+  ([#116 comment](https://github.com/ilazim/DSDWeb/issues/116#issuecomment-7896756682)).
+- **TURN transport and routed browser acceptance (preview):**
+  [#120](https://github.com/ilazim/DSDWeb/pull/120) deployed optional self-hosted TURN for
+  operator-approved receivers; the migration enables no receivers by default. An independent external
+  test verified authenticated bidirectional TURN transport over UDP and TLS. In the guarded browser
+  retry, default cases obtained relay credentials and an answer but selected no ICE candidate pair;
+  browser relayed audio, saved-access reconnect and revocation on routed/off-site paths remain
+  unverified ([#116](https://github.com/ilazim/DSDWeb/issues/116)). A deployment-specific local-network
+  routing issue is tracked in [#129](https://github.com/ilazim/DSDWeb/issues/129).
 - **LAN and mobile tests:** Chrome/Edge replay tests used a simulated LAN mailbox. A same-machine smoke
   test used the real Go HTTPS bridge with outside-network requests blocked, paired a signed-out client,
-  and verified revocation. The mobile view has browser-emulation coverage; Firefox has a local Listener test.
-- **Pending:** two-device offline LAN, physical RF on a LAN and from a public-IP host, real phones and
-  wider browser acceptance, multiple radios, the full permission matrix, and hosted guest expiry for
-  the deployed membership recheck ([#80](https://github.com/ilazim/DSDWeb/pull/80)).
-- **Multi-decoder development:** the [channelizer](https://github.com/ilazim/DSDWeb/pull/66) landed on
-  `multi-decoder`. [#94](https://github.com/ilazim/DSDWeb/pull/94) combines receiver integration and the
-  talkgroup picker; the combined development checkout has Chrome/Edge replay and remote unit-test
-  evidence, including isolation of overlapping audio and metadata.
+  and verified revocation; the preview offline same-subnet LAN check above extends this. The mobile view
+  has browser-emulation coverage; Firefox has a local Listener fixture test. Phone-and-computer LAN
+  pairing is reported in the [release verification](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap#what-was-verified);
+  Safari/WebKit, broader physical-device coverage and routed-network parity are not established.
+- **Pending:** physical RF on a LAN and from a public-IP host, broader physical-device and browser
+  coverage, multiple radios, the full permission matrix, routed/off-site browser TURN relay
+  selection, playback, saved reconnect and revocation ([#116](https://github.com/ilazim/DSDWeb/issues/116)),
+  and hosted guest expiry for the deployed membership recheck
+  ([#80](https://github.com/ilazim/DSDWeb/pull/80)).
+- **Simultaneous trunking and per-client talkgroups:** both branches contain
+  [#121](https://github.com/ilazim/DSDWeb/pull/121) and the opt-in **Simultaneous trunking** toggle.
+  QA passed live fixed-span DMR control-plus-payload decoding
+  ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and mutually scoped clear audio for two
+  account-free listeners ([#53](https://github.com/ilazim/DSDWeb/issues/53)); distinct-carrier
+  overlap and listener reconnect were verified separately with synthetic replay, not as on-air
+  overlap. Live P25 in-span voice-follow validation remains pending.
 - **Foundation:** The core from phases 0–6 is implemented; account availability depends on the
   deployment, and hardening continues. Still pending: longer
-  hardware runs ([#37](https://github.com/ilazim/DSDWeb/issues/37)), P25 in-span voice-follow
+  hardware runs ([#37](https://github.com/ilazim/DSDWeb/issues/37)), live P25 in-span voice-follow
   validation, hours-long hardening runs, and wider browser coverage. The public site, the user
   guide on `main`, and the [Wiki](https://github.com/ilazim/DSDWeb/wiki) have shipped.
 
