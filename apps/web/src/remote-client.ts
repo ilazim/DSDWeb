@@ -84,7 +84,7 @@ export const useRemote = create<RemoteView>(() => ({ phase: 'idle', error: '', l
   recording: { active: false, bytes: 0, saved: '', error: '' }, rules: loadRules(), alerts: [] }));
 
 export interface SavedReceiver { host: string; label: string; endpoint?: string }
-export type ReconnectTarget = `lan:${string}` | `invite:${string}`;
+export type ReconnectTarget = `lan:${string}` | `invite:${string}` | `receiver:${string}`;
 const reconnectKey = 'dsdweb.remote.reconnect';
 const retryKey = 'dsdweb.remote.retry';
 const retryDelays = [1000, 4000, 12_000, 24_000];
@@ -99,7 +99,7 @@ const reconnectDocumentEvents = ['visibilitychange', 'resume'] as const;
 export function loadReconnectTarget(): ReconnectTarget | undefined {
   try {
     const value = localStorage.getItem(reconnectKey);
-    if (value?.startsWith('lan:') || value?.startsWith('invite:')) return value as ReconnectTarget;
+    if (value?.startsWith('lan:') || value?.startsWith('invite:') || value?.startsWith('receiver:')) return value as ReconnectTarget;
   } catch { /* Storage may be disabled. */ }
 }
 
@@ -147,7 +147,7 @@ export interface ReconnectAccess {
   signaling: Signaling;
   relay?: (signal: AbortSignal) => Promise<RTCIceServer | undefined>;
   expiresAt?: number;
-  onConnected?: () => void;
+  onConnected?: () => void | Promise<void>;
 }
 interface ConnectionOptions {
   identityName?: string;
@@ -299,9 +299,14 @@ async function establish(pending: ClientOffer, answer: SignalDescription, curren
   abort.signal.throwIfAborted();
   assertAccess(current);
   if (ended) throw ended;
-  if (server.endpoint) { try { localStorage.setItem(savedKey, JSON.stringify(server)); } catch { /* Storage may be disabled. */ } }
+  await current.access?.onConnected?.();
+  abort.signal.throwIfAborted();
+  assertAccess(current);
+  if (ended) throw ended;
+  if (server.endpoint && !current.access?.target.startsWith('receiver:')) {
+    try { localStorage.setItem(savedKey, JSON.stringify(server)); } catch { /* Storage may be disabled. */ }
+  }
   if (current.access) rememberReconnectTarget(current.access.target);
-  current.access?.onConnected?.();
   established = true;
   stopWatching = watchConnection(next, current);
   useRemote.setState({ phase: 'connected', role: next.role ?? session.role, error: '', retry: undefined });

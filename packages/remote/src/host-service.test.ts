@@ -11,6 +11,7 @@ import {
   encodeConstellation, encodeEye, eyeSamples, trimEye,
 } from './spectrum';
 import type { BuiltinRoleId } from './permissions';
+import { encodePairOffer } from './pairing';
 import type { SignalDescription, SignalingAdapter } from './signaling';
 
 let counter = 0;
@@ -282,6 +283,45 @@ function fakePeer() {
   };
   return peer;
 }
+
+test('a hosted receiver offer uses the same admission and loses access on local revocation', async () => {
+  const [host, phone] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const db = await openHostDb(`svc-${counter++}`);
+  const mailbox = '2c1743bb-0db8-45cf-9b01-ec863b85b8dc';
+  const inviteId = 'fixture-receiver-invite';
+  const makePeer = vi.fn(() => fakePeer() as unknown as RTCPeerConnection);
+  const service = new HostService({ db, identity: host, command: vi.fn(async () => ({})), peer: { createPeer: makePeer, timeoutMs: 5 } });
+  const relay = vi.fn(async () => undefined);
+  service.setEnabled(true);
+  try {
+    await service.invites.add({ id: inviteId, label: 'Receiver', role: 'listener', expires: null,
+      boundAccess: true, routes: { lan: true, mailbox } });
+    const code = await encodePairOffer(phone, { hostKey: host.publicKey, name: 'Phone', inviteId, offer: { type: 'offer', sdp: sdpWith(1) } });
+    await expect(service.answerHostedInvite(code, '6afb28d3-9930-4fae-b03d-ed40a253bfcd', relay)).rejects.toThrow(/route/);
+    expect(makePeer).not.toHaveBeenCalled();
+    expect(relay).not.toHaveBeenCalled();
+    await expect(service.answerLanInvite(code)).resolves.toMatch(/^dsdweb1\./);
+    await expect(service.answerHostedInvite(code, mailbox, relay)).resolves.toMatch(/^dsdweb1\./);
+    expect(relay).toHaveBeenCalledExactlyOnceWith(phone.publicKey);
+    expect((await service.invites.get(inviteId))?.useCount).toBe(1);
+
+    const connected = async () => {
+      const { host: serverLink, client } = linkPair();
+      service.attach(serverLink, phone.publicKey, undefined, inviteId);
+      const connection = new ClientConnection({ link: client, identity: phone, pinnedHostKey: host.publicKey });
+      await connection.connect();
+      const close = vi.fn();
+      connection.onClose(close);
+      return close;
+    };
+    const sessions = await Promise.all([connected(), connected()]);
+    await service.revokeReceiverInvite(inviteId);
+    for (const close of sessions) expect(close).toHaveBeenCalledOnce();
+    await expect(service.answerHostedInvite(code, mailbox, relay)).rejects.toThrow();
+    await expect(service.answerLanInvite(code)).rejects.toThrow();
+    expect(relay).toHaveBeenCalledOnce();
+  } finally { service.close(); db.close(); }
+});
 
 async function signaled(role: BuiltinRoleId | undefined, sharing = true, relay?: Parameters<HostService['serveSignaling']>[2]) {
   const [hostId, clientId] = await Promise.all([generateIdentity(), generateIdentity()]);

@@ -21,6 +21,17 @@ test('new invites carry the token and pinned host key in the fragment; old invit
   expect(parseJoinLink('')).toBeUndefined();
 });
 
+test('receiver invites keep their fragment and parse separately from both legacy formats', () => {
+  const receiver = `dsdweb-invite2.${token}`;
+  const bridge = 'https://receiver.test:8766/';
+  const link = inviteLink(receiver, undefined, bridge);
+  expect(link).toBe(`${bridge}#join=${receiver}`);
+  expect(parseJoinLink(link)).toEqual({ receiver });
+  expect(parseJoinLink(`dsdweb-invite2.\n${token}`)).toEqual({ receiver });
+  expect(parseJoinLink(`dsdweb-invite1.${token}`)).toEqual({ lan: `dsdweb-invite1.${token}` });
+  expect(parseJoinLink(`${receiver}.extra`)).toBeUndefined();
+});
+
 test('an invite pin survives a directory mismatch and cannot be bypassed by reconnecting', () => {
   expect(() => internetHostKey('new-receiver', otherKey, hostKey)).toThrow('does not match');
   expect(() => internetHostKey('new-receiver', otherKey)).toThrow('does not match');

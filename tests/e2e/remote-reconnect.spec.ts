@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
-import { expectConnected, forceTransportFailure, openApp, openShare, pair } from './remote-helpers';
+import { expectConnected, forceTransportFailure, openApp, openShare, pair, pairReceiverInvite } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
@@ -9,6 +9,33 @@ const signalNetwork = (page: Page, online: boolean) => page.evaluate((online) =>
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: online });
   window.dispatchEvent(new Event(online ? 'online' : 'offline'));
 }, online);
+
+test('the receiver invite opens offline, remembers the same device after reload and stops on revocation', async ({ browser }, info) => {
+  test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses a local mailbox fixture');
+  const url = String(info.config.metadata.previewURL);
+  const offline = async (context: Awaited<ReturnType<typeof openApp>>['context']) => {
+    await context.addInitScript(() => Object.defineProperty(navigator, 'onLine', { configurable: true, value: false }));
+    await context.route('**/*', (route) => route.request().url().startsWith(url) ? route.fallback() : route.abort());
+  };
+  const [host, client] = await Promise.all([openApp(browser, url, false, undefined, undefined, offline),
+    openApp(browser, `${url}/?remote=1`, false, undefined, undefined, offline)]);
+  try {
+    const { invite } = await pairReceiverInvite(host.page, client.page, 'Receiver invite phone');
+    const issued = host.page.getByRole('table', { name: 'Open invites' });
+    await expect(issued).toContainText('1/1');
+    await expect(client.page).not.toHaveURL(/#join=/);
+    await client.page.reload();
+    await expectConnected(client.page, host.page);
+    await expect(issued).toContainText('1/1');
+    await host.page.getByRole('button', { name: 'Revoke invite Roof receiver' }).click();
+    await expect(client.page.getByRole('alert')).toContainText('This device no longer has access.');
+    await client.page.getByRole('button', { name: 'Reconnect to Roof receiver' }).click();
+    await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
+    await client.page.getByLabel('Invite key or link').fill(invite);
+    await client.page.getByRole('button', { name: 'Connect with invite' }).click();
+    await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
+  } finally { await Promise.all([host.context.close(), client.context.close()]); }
+});
 
 test('LAN reconnects after a dropped peer and reload; Forget, sharing off, and a ban stop it', async ({ browser }, info) => {
   const url = String(info.config.metadata.previewURL);

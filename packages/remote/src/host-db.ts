@@ -14,8 +14,10 @@ export interface MemberRecord {
   /** Host-only attribution. The key is the issued invite ID, not the device or grant ID. */
   inviteId?: string;
   inviteName?: string;
-  /** New LAN memberships also end if their issuing invite is revoked. */
+  /** Access ends when the issuing invite is revoked. */
   boundInvite?: true;
+  /** When present, only the routes of this local receiver invite may reconnect the device. */
+  receiverInvite?: true;
   /** `internet` members are listed by the account directory, which also decides their role and expiry. */
   source?: 'internet';
   /** The account that holds the device, for internet members. */
@@ -40,6 +42,8 @@ export interface InviteRecord {
   usedBy?: string[];
   /** Guest invite: members it adds are removed this many seconds after they join. */
   guestSeconds?: number;
+  /** Missing for legacy LAN invites. The mailbox is a receiver ID, not an admission authority. */
+  routes?: { lan?: true; mailbox?: string };
 }
 
 export interface RoleRecord {

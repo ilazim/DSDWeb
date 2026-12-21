@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { builtinRoles, createInvite, keyFingerprint, lanPairingEndpoint, serveLanMailbox, type AuditFilter, type AuditRecord, type InviteRecord, type MemberBan, type MemberRecord } from '@dsdweb/remote';
+import { builtinRoles, createInvite, createReceiverInvite, keyFingerprint, lanPairingEndpoint, serveLanMailbox, type AuditFilter, type AuditRecord, type InviteRecord, type MemberBan, type MemberRecord } from '@dsdweb/remote';
 import { useEffect, useState } from 'react';
 import { AuditSection } from './audit-section';
 import { InternetShare } from './internet-share';
@@ -15,6 +15,7 @@ const roleLabel = (id: string, custom: RoleEntry[] = []) =>
   (builtinRoles as Record<string, { name: string }>)[id]?.name ?? custom.find((entry) => entry.id === id)?.role.name ?? id;
 const when = (time?: number) => time ? new Date(time).toLocaleString() : 'never';
 const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
+const testReceiverInvites = import.meta.env.VITE_DSDWEB_UNIFIED_INVITES === 'on';
 
 function RoleSelect({ label, value, onChange, custom, disabled }: { label: string; value: string; onChange(role: string): void; custom: RoleEntry[]; disabled?: boolean }) {
   return <select aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
@@ -36,7 +37,8 @@ export function SharePanel() {
   const [typeFilter, setTypeFilter] = useState('');
   const [memberFilter, setMemberFilter] = useState('');
   const [label, setLabel] = useState('');
-  const [invite, setInvite] = useState('');
+  const [invite, setInvite] = useState<{ id: string; key: string; link: string }>();
+  const [receiverInvite, setReceiverInvite] = useState(false);
   const [bridgeAddress, setBridgeAddress] = useState(() => {
     try { return localStorage.getItem('dsdweb.lan.endpoint') ?? ''; } catch { return ''; }
   });
@@ -97,7 +99,7 @@ export function SharePanel() {
           void pairing.run(async () => {
             const endpoint = lanPairingEndpoint(bridgeAddress);
             try { localStorage.setItem('dsdweb.lan.endpoint', endpoint); } catch { /* Storage may be disabled. */ }
-            setVerifiedBridge(undefined); setBridgeError(''); setInvite('');
+            setVerifiedBridge(undefined); setBridgeError(''); setInvite(undefined);
             setBridge({ endpoint, token: bridgeToken.trim() });
             setBridgeToken('');
           }, '');
@@ -115,10 +117,12 @@ export function SharePanel() {
             if (!enabled || !bridge || !bridgeReady) throw new Error('Connect the LAN pairing bridge first.');
             if (!(await service.roles.resolve(role))) throw new Error('Unknown role.');
             const { hours, noExpiry, guest, guestMinutes, inviteName, hostComment } = fields;
-            const { invite: made, text } = await createInvite(service.identity, { role, label, ttlMs: noExpiry ? null : hours * 3600_000, endpoint: bridge.endpoint });
+            const options = { role, label, ttlMs: noExpiry ? null : hours * 3600_000, endpoint: bridge.endpoint };
+            const { invite: made, text } = await (receiverInvite ? createReceiverInvite(service.identity, options) : createInvite(service.identity, options));
             await service.invites.add({ id: made.id, role: made.role, label: made.label, expires: made.expires, maxUses: uses,
-              boundAccess: true, inviteName, hostComment, ...(guest ? { guestSeconds: guestMinutes * 60 } : {}) });
-            setInvite(text);
+              boundAccess: true, inviteName, hostComment, ...(guest ? { guestSeconds: guestMinutes * 60 } : {}),
+              ...(receiverInvite && { routes: { lan: true } }) });
+            setInvite({ id: made.id, key: text, link: receiverInvite ? inviteLink(text, undefined, `${bridge.endpoint}/`) : inviteLink(text) });
             setOpenInvites(await service.invites.list());
           }, 'Invite created.');
         }}>
@@ -127,6 +131,8 @@ export function SharePanel() {
           <Row label="Receiver name"><input type="text" aria-label="Receiver name" value={label} maxLength={64} placeholder="Shown to the invited device"
             onChange={(event) => setLabel(event.target.value)} /></Row>
           <InviteFields fields={fields} onChange={setFields} />
+          {testReceiverInvites && <Row label="Test format"><label><input type="checkbox" checked={receiverInvite}
+            onChange={(event) => { setReceiverInvite(event.target.checked); setInvite(undefined); }} /> Receiver invite (LAN only)</label></Row>}
           <div className="btns single"><button className="btn" type="submit" disabled={!enabled || !bridgeReady || invites.busy || !label.trim()}>Create invite</button></div>
         </form>
         <Outcome message={invites.message} error={invites.error} />
@@ -137,16 +143,19 @@ export function SharePanel() {
             <td className="wrap">{row.label}</td><td>{roleLabel(row.role, custom)}{row.guestSeconds ? ` · guest ${row.guestSeconds / 60} min` : ''}</td><td>{row.useCount ?? 0}/{row.maxUses ?? 1}</td>
             <td className="muted">{row.expires === null ? 'No expiry' : when(row.expires)}</td>
             <td><button type="button" className="btn small" aria-label={`Revoke invite ${row.inviteName || row.label}`}
-              onClick={() => void actions.run(() => service.revokeLanInvite(row.id), 'Invite revoked.')}>Revoke</button></td>
+              onClick={() => void actions.run(async () => {
+                await service.revokeReceiverInvite(row.id);
+                setInvite((shown) => shown?.id === row.id ? undefined : shown);
+              }, 'Invite revoked.')}>Revoke</button></td>
           </tr>)}</tbody>
         </table>}
         {invite && <div className="invite">
-          <textarea className="code" aria-label="Invite text" readOnly rows={4} value={invite} onFocus={(event) => event.currentTarget.select()} />
+          <textarea className="code" aria-label="Invite text" readOnly rows={4} value={invite.key} onFocus={(event) => event.currentTarget.select()} />
           <div className="btns">
-            <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(invite)}>Copy invite key</button>
-            <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(inviteLink(invite))}>Copy link</button>
+            <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(invite.key)}>Copy invite key</button>
+            <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(invite.link)}>Copy link</button>
           </div>
-          <QrCode text={inviteLink(invite)} label="Invite QR code" />
+          <QrCode text={invite.link} label="Invite QR code" />
         </div>}
         </>}
       </section>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { invitePrefix, maxInviteText, type RealtimeClientLike } from '@dsdweb/remote';
+import { invitePrefix, maxInviteText, receiverInvitePrefix, type RealtimeClientLike } from '@dsdweb/remote';
 import { createDeviceHost, createInviteAccess, createRemoteDirectory, createSyncClient, enableLocalHost, hostCredential, type AccountSession } from '@dsdweb/sync';
 import { useEffect, useState } from 'react';
 import { defaultAdapter, syncClient } from './account-sync';
@@ -37,13 +37,19 @@ const tokenPattern = /^[A-Za-z0-9_-]{22,64}$/;
 // 65-byte uncompressed NIST P-256 point, encoded by openIdentity as unpadded base64url.
 const hostKeyPattern = /^B[A-P][A-Za-z0-9_-]{84}[AEIMQUYcgkosw048]$/;
 
-export type InternetInvite = { token: string; hostKey?: string; lan?: never } | { lan: string; token?: never; hostKey?: never };
+export type InternetInvite = { token: string; hostKey?: string; lan?: never; receiver?: never }
+  | { lan: string; token?: never; hostKey?: never; receiver?: never }
+  | { receiver: string; token?: never; hostKey?: never; lan?: never };
 
 /** New invites carry the host identity with the token. Old links and bare tokens still redeem. */
 export function parseJoinLink(text: string): InternetInvite | undefined {
   const trimmed = text.trim();
   const match = /[#&]join=([^&\s]+)/.exec(trimmed);
   const key = match?.[1] ?? trimmed;
+  if (key.startsWith(receiverInvitePrefix)) {
+    const receiver = match ? key : key.replace(/\s+/g, '');
+    return receiver.length <= maxInviteText && /^[A-Za-z0-9_-]+$/.test(receiver.slice(receiverInvitePrefix.length)) ? { receiver } : undefined;
+  }
   if (key.startsWith(invitePrefix) && key.length <= maxInviteText && /^[A-Za-z0-9_-]+$/.test(key.slice(invitePrefix.length))) return { lan: key };
   const [token, hostKey, extra] = key.split('.');
   if (!token || !tokenPattern.test(token) || extra !== undefined) return undefined;
@@ -93,7 +99,8 @@ export function clearPendingJoin() {
 }
 export function setPendingJoin(invite: InternetInvite) {
   pending = invite;
-  try { sessionStorage.setItem(joinKey, invite.lan ?? (invite.hostKey ? `${invite.token}.${invite.hostKey}` : invite.token)); } catch { /* Storage may be disabled. */ }
+  const key = invite.receiver ?? invite.lan ?? (invite.hostKey ? `${invite.token}.${invite.hostKey}` : invite.token);
+  try { if (key !== undefined) sessionStorage.setItem(joinKey, key); } catch { /* Storage may be disabled. */ }
 }
 
 const connectedHostKeys = new Map<string, string>();

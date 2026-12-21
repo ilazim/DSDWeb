@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { HostDatabase, InviteRecord, MemberBan, MemberRecord } from './host-db';
+import { receiverMailboxSchema } from './invite';
 import { customRoleSchema, isBuiltinRoleId, parseRoleId, type RolesStore } from './roles';
 import { publicKeySchema } from './protocol';
 
@@ -74,8 +75,11 @@ export class MembersStore {
     const bans = tx.objectStore('bans');
     const members = tx.objectStore('members');
     const blocked = await bans.get(deviceBanId(clientKey)) || (member.userId && await bans.get(accountBanId(member.userId)));
-    if (blocked) { await tx.done; throw new Error('This member is banned by the host.'); }
     const existing = await members.get(clientKey);
+    if (blocked || existing?.receiverInvite) {
+      await tx.done;
+      throw new Error(blocked ? 'This member is banned by the host.' : 'This device is bound to a receiver invite.');
+    }
     const record: MemberRecord = {
       clientKey, role: member.role, name: clean(member.name, 'Device'), addedAt: existing?.addedAt ?? this.now(),
       ...(existing?.lastSeen === undefined ? {} : { lastSeen: existing.lastSeen }),
@@ -93,19 +97,33 @@ export class MembersStore {
 
   /** Spends a LAN invite and registers the device together, so a failed write never spends the invite. */
   async admitLan(clientKey: string, name: string, inviteId?: string): Promise<{ member: MemberRecord; changed: boolean }> {
+    return this.#admit(clientKey, name, inviteId);
+  }
+
+  /** Hosted signaling supplies its verified receiver ID; the local transaction still owns admission. */
+  async admitHostedInvite(clientKey: string, name: string, inviteId: string, mailbox: string): Promise<{ member: MemberRecord; changed: boolean }> {
+    return this.#admit(clientKey, name, inviteId, mailbox);
+  }
+
+  async #admit(clientKey: string, name: string, inviteId?: string, mailbox?: string): Promise<{ member: MemberRecord; changed: boolean }> {
     publicKeySchema.parse(clientKey);
     const tx = this.db.transaction(['members', 'bans', 'invites', 'roles'], 'readwrite');
     const members = tx.objectStore('members');
     const invites = tx.objectStore('invites');
     const now = this.now();
     const before = await members.get(clientKey);
-    const revoked = before?.boundInvite && (!before.inviteId || !(await invites.get(before.inviteId)));
+    const binding = before?.boundInvite && before.inviteId ? await invites.get(before.inviteId) : undefined;
+    const revoked = before?.boundInvite && !binding;
     const current = before && !revoked && !this.expired(before) ? before : undefined;
     const invite = inviteId === undefined ? undefined : await invites.get(inviteId);
+    const routes = (invite ?? binding)?.routes;
     const used = invite?.usedBy?.includes(clientKey) ?? false;
     let reason: string | undefined;
     if (await tx.objectStore('bans').get(deviceBanId(clientKey))) reason = 'This device is banned by the host.';
     else if (before?.source) reason = 'This device does not have a LAN role.';
+    else if (mailbox !== undefined ? invite?.routes?.mailbox !== mailbox : routes && !routes.lan) reason = 'This invite is not available on this route.';
+    else if ((before?.receiverInvite && inviteId !== undefined && before.inviteId !== inviteId)
+      || (invite?.routes && before && before.inviteId !== inviteId)) reason = 'This device is bound to another invite.';
     else if (inviteId && (!invite || inviteExpired(invite, now)
       || (used ? !current || ((invite.boundAccess || current.boundInvite) && current.inviteId !== invite.id) : usedUp(invite)))) {
       reason = 'The invite is unknown, already used or expired.';
@@ -130,7 +148,8 @@ export class MembersStore {
     const member: MemberRecord = { clientKey, name: deviceName, role, addedAt: before?.addedAt ?? now,
       ...(before?.lastSeen !== undefined && { lastSeen: before.lastSeen }),
       ...(deadline !== undefined && Number.isFinite(deadline) && { expiresAt: deadline }),
-      ...(invite && { inviteId: invite.id }), ...(invite?.boundAccess && { boundInvite: true }) };
+      ...(invite && { inviteId: invite.id }), ...(invite?.boundAccess && { boundInvite: true }),
+      ...(invite?.routes && { receiverInvite: true }) };
     await members.put(member);
     if (invite) await invites.put(useInvite(invite, clientKey, now));
     await tx.done;
@@ -204,12 +223,14 @@ export class InviteStore {
       throw new RangeError('Invalid guest duration.');
     }
     if (invite.expires === null ? !invite.boundAccess : !Number.isSafeInteger(invite.expires)) throw new RangeError('Invalid invite expiry.');
+    if (invite.routes && (!invite.boundAccess || (!invite.routes.lan && !invite.routes.mailbox)
+      || (invite.routes.mailbox !== undefined && !receiverMailboxSchema.safeParse(invite.routes.mailbox).success))) throw new TypeError('Invalid receiver invite routes.');
     const inviteName = clean(invite.inviteName ?? '', '');
     const hostComment = (invite.hostComment ?? '').trim().slice(0, 500);
     const tx = this.db.transaction('invites', 'readwrite');
     // Expired invites are of no use to anyone; drop them as new ones are made.
     for (const old of await tx.store.getAll()) if (inviteExpired(old, this.now())) await tx.store.delete(old.id);
-    await tx.store.put({ ...invite, inviteName, hostComment, maxUses });
+    await tx.store.add({ ...invite, inviteName, hostComment, maxUses });
     await tx.done;
   }
 
@@ -248,7 +269,7 @@ export class InviteStore {
     const tx = this.db.transaction('invites', 'readwrite');
     const invite = await tx.store.get(id);
     let result: InviteRecord | undefined;
-    if (invite && !inviteExpired(invite, this.now())) {
+    if (invite && !invite.routes && !inviteExpired(invite, this.now())) {
       if (invite.usedBy?.includes(clientKey)) result = invite;
       else if (!usedUp(invite)) {
         result = useInvite(invite, clientKey, this.now());

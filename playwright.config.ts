@@ -38,6 +38,7 @@ export default defineConfig({
         VITE_SUPABASE_URL: SUPABASE_TEST_URL,
         VITE_SUPABASE_ANON_KEY: SUPABASE_TEST_KEY,
       } : {
+        VITE_DSDWEB_UNIFIED_INVITES: 'on',
         VITE_SUPABASE_URL: 'https://dsdweb-rpc.test',
         VITE_SUPABASE_ANON_KEY: 'sb_publishable_local_e2e',
         VITE_DSDWEB_ACCOUNTS: 'off',
