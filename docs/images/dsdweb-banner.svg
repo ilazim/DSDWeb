@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320" viewBox="0 0 960 320"
+     role="img" aria-labelledby="dsdweb-banner-title dsdweb-banner-desc"
+     preserveAspectRatio="xMidYMid meet">
+  <title id="dsdweb-banner-title">DSDWeb — Eye D</title>
+  <desc id="dsdweb-banner-desc">Charcoal banner. The Eye D mark, a D whose counter is crossed by two overlaid symbol transitions, sits left of the drawn DSDWeb wordmark. One line below reads: Browser-based digital voice decoder.</desc>
+
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1d20"/>
+      <stop offset="1" stop-color="#0d0e10"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5cb8ff" stop-opacity="0.13"/>
+      <stop offset="0.5" stop-color="#5cb8ff" stop-opacity="0.045"/>
+      <stop offset="1" stop-color="#5cb8ff" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="eye-counter" clipPathUnits="userSpaceOnUse">
+      <path d="M18 18h11c15 0 24 6.8 24 18S44 54 29 54H18Z"/>
+    </clipPath>
+  </defs>
+
+  <rect width="960" height="320" fill="url(#ground)"/>
+  <circle cx="183" cy="160" r="260" fill="url(#halo)"/>
+
+  <g transform="translate(104 80) scale(2.22222)" fill="#e8ebe5">
+    <path fill-rule="evenodd" d="M7 7h22c21 0 35 11.8 35 29S50 65 29 65H7Zm11 11h11c15 0 24 6.8 24 18S44 54 29 54H18Z"/>
+    <g clip-path="url(#eye-counter)">
+      <path d="M15 22c11 0 14 21 22 21h2c8 0 11-20 17-20v4c-4 0-8 20-17 20h-2c-10 0-14-21-22-21Z"/>
+      <path fill="#5cb8ff" d="M15 50c11 0 14-21 22-21h2c8 0 11 20 17 20v-4c-4 0-8-20-17-20h-2c-10 0-14 21-22 21Z"/>
+    </g>
+  </g>
+
+  <g transform="translate(304 88) scale(2.77778)" fill="#e8ebe5">
+    <path fill-rule="evenodd" d="M0 0h13c10.7 0 17 6.1 17 16s-6.3 16-17 16H0Zm6 5.5v21h7c7.1 0 11-4 11-10.5S20.1 5.5 13 5.5Z"/>
+    <path fill-rule="evenodd" transform="translate(65 0)" d="M0 0h13c10.7 0 17 6.1 17 16s-6.3 16-17 16H0Zm6 5.5v21h7c7.1 0 11-4 11-10.5S20.1 5.5 13 5.5Z"/>
+    <path d="M40 0h20v5.5H42l-2 2v4l2 2h12l7 6v6l-7 6.5H34v-5.5h18l3-2.5v-2l-3-2.5H40l-6-5.5V6ZM98 0h6l5.2 23 6.8-19h5.5l6.7 19L133.5 0h6l-8.4 32h-5.9l-6.5-18.5-6.7 18.5h-5.8Z"/>
+    <path fill-rule="evenodd" d="M163.8 22h-17.6c.7 3.7 3.1 5.8 6.9 5.8 3 0 5.2-1 7.2-2.8l3.1 3.5c-2.6 2.8-6.1 4.1-10.4 4.1-7.7 0-12.5-5.1-12.5-12.4s4.9-12.4 12-12.4c7 0 11.3 4.7 11.3 11.8Zm-17.5-4.4h12.1c-.4-3.2-2.5-5.1-5.9-5.1-3.1 0-5.4 1.9-6.2 5.1ZM169 0h5.6v11.3c1.8-2.2 4.3-3.5 7.6-3.5 6.7 0 11.1 5 11.1 12.4s-4.4 12.4-11.1 12.4c-3.4 0-6-1.3-7.8-3.6v3H169Zm11.9 12.9c-3.9 0-6.4 3-6.4 7.3s2.5 7.3 6.4 7.3 6.6-2.8 6.6-7.3-2.6-7.3-6.6-7.3Z"/>
+  </g>
+
+  <text x="304" y="225" fill="#b9c4be" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="30" letter-spacing="0.4">Browser-based digital voice decoder</text>
+</svg>

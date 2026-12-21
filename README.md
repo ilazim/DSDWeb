@@ -1,5 +1,7 @@
 # DSDWeb — Browser-based digital voice decoder (P25, DMR, NXDN, D-STAR, YSF, M17, TETRA)
 
+![DSDWeb banner: the Eye D logo and DSDWeb wordmark with the tagline Browser-based digital voice decoder](docs/images/dsdweb-banner.svg)
+
 [![Production: dsdweb.inteser.xyz](https://img.shields.io/badge/Production-dsdweb.inteser.xyz-brightgreen)](https://dsdweb.inteser.xyz/)
 [![Preview: dsdweb-preview.lazim99.workers.dev](https://img.shields.io/badge/Preview-dsdweb--preview.lazim99.workers.dev-blue)](https://dsdweb-preview.lazim99.workers.dev/)
 [![CI (main)](https://img.shields.io/github/actions/workflow/status/ilazim/DSDWeb/ci.yml?branch=main&label=CI%20(main))](https://github.com/ilazim/DSDWeb/actions/workflows/ci.yml?query=branch%3Amain)

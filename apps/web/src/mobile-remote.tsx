@@ -3,6 +3,7 @@ import type { BandwidthMode, Permission, ReceiverTarget } from '@dsdweb/remote';
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Account } from './account-panel';
 import { defaultAdapter } from './account-sync';
+import { BrandMark } from './brand-mark';
 import { modeView } from './client-rules';
 import { unshownEncrypted } from './encryption';
 import { EncryptionDetail, EncryptionFlag, EncryptionStatus } from './encryption-flag';
@@ -296,7 +297,7 @@ export function MobileRemote() {
   const role = useRemote((state) => state.phase === 'connected' ? state.role?.name : undefined);
   return <div className="mobile-remote" data-connected={Boolean(role)}>
     <header className="topbar">
-      <span className="wordmark">DSDWEB</span><span className="mobile-mode mobile-label">Remote client</span>
+      <span className="wordmark"><BrandMark />DSDWEB</span><span className="mobile-mode mobile-label">Remote client</span>
       {role ? <div className="mobile-role mono" role="group" aria-label="Connection"><span>{role}</span></div>
         : <ThemePicker theme={theme.theme} onChange={theme.setTheme} />}
     </header>
