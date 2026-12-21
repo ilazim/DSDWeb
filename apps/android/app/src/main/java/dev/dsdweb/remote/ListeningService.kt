@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -16,6 +17,7 @@ import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -27,16 +29,27 @@ import java.io.PrintWriter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.*
 import org.webrtc.PeerConnection
+import org.webrtc.audio.JavaAudioDeviceModule.AudioTrackStateCallback
+
+internal const val INITIAL_CONNECTION_STATUS = "Paste or scan an Internet or LAN invite to listen."
 
 internal data class ListeningState(
     val active: Boolean = false,
-    val status: String = "Paste or scan an Internet or LAN invite to listen.",
+    val status: String = INITIAL_CONNECTION_STATUS,
     val receiver: String = "",
     val role: Role? = null,
     val talkgroups: List<String> = emptyList(),
     val opusSamples: Long = 0,
     val muted: Boolean = false,
+    val settled: Boolean = false,
+    val detail: ReceiverData = ReceiverData(),
+    val choice: ReceiveChoice = ReceiveChoice(),
+    val bandwidth: Bandwidth = Bandwidth.LOW,
+    val volume: Float = 1f,
+    val actionBusy: Boolean = false,
+    val actionStatus: String = "",
 )
 
 class ListeningService : Service() {
@@ -48,7 +61,7 @@ class ListeningService : Service() {
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val focusRequest by lazy {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attributes)
-            .setWillPauseWhenDucked(true).setOnAudioFocusChangeListener(::focusChanged).build()
+            .setAcceptsDelayedFocusGain(true).setWillPauseWhenDucked(true).setOnAudioFocusChangeListener(::focusChanged).build()
     }
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     private val wakeLock by lazy {
@@ -58,16 +71,30 @@ class ListeningService : Service() {
     private lateinit var media: MediaSession
     private var job: Job? = null
     private var peer: RtcPeer? = null
+    private var remote: RemoteSession? = null
+    private var actionJob: Job? = null
+    private var choice = ReceiveChoice()
+    private var bandwidth = Bandwidth.LOW
+    private var volume = 1f
     private var audioAuthorized = false
     private var audioNegotiated = false
     private var focused = false
     private var focusRequested = false
+    private var focusRetry: Job? = null
     private var foreground = false
-    private var muted = false
+    private var wantsPlayback = false
+    private var outputEnabled = false
+    private var outputTrackActive = false
+    private var outputSession = 0
+    private var calls = emptyList<CallLabel>()
+    private var lastMediaState: MediaCard? = null
+    private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
+    private val power by lazy { getSystemService(PowerManager::class.java) }
 
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) setMuted(true)
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) requestPlayback(false)
+            else if (foreground) updateMedia()
         }
     }
 
@@ -76,25 +103,43 @@ class ListeningService : Service() {
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Receiver playback", NotificationManager.IMPORTANCE_LOW))
         media = MediaSession(this, "DSDWeb Remote").apply {
             setSessionActivity(activityIntent())
+            setPlaybackToLocal(attributes)
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = setMuted(false)
-                override fun onPause() = setMuted(true)
+                override fun onPlay() = requestPlayback(true)
+                override fun onPause() = requestPlayback(false)
                 override fun onStop() = disconnect()
             })
         }
-        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY).apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(noisy, filter)
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    internal inner class ControlsBinder : android.os.Binder() {
+        fun bandwidth(value: Bandwidth) = setBandwidth(value)
+        fun volume(value: Float) = setVolume(value)
+        fun receive(value: ReceiveChoice) = chooseAudio(value)
+        fun history(more: Boolean) = loadHistory(more)
+        fun receiver(id: String) = switchReceiver(id)
+        fun control(command: String, value: Long? = null) = sendControl(command, value)
+        fun lock(action: String) = changeLock(action)
+    }
+
+    override fun onBind(intent: Intent?): IBinder = ControlsBinder()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             DISCONNECT -> disconnect()
-            MUTE -> if (job?.isActive == true) setMuted(!muted) else stopSelf(startId)
+            MUTE -> if (job?.isActive == true) requestPlayback(!wantsPlayback) else stopSelf(startId)
             CONNECT -> if (job?.isActive != true) {
-                muted = false
+                wantsPlayback = true
+                choice = ReceiveChoice()
+                bandwidth = Bandwidth.LOW
+                volume = 1f
                 try {
                     val notification = notification()
                     if (Build.VERSION.SDK_INT >= 29) {
@@ -102,6 +147,7 @@ class ListeningService : Service() {
                     } else startForeground(NOTIFICATION, notification)
                     foreground = true
                     media.isActive = true
+                    lastMediaState = null
                     update(ListeningState(active = true, status = "Opening receiver access…"))
                     val invite = intent.getStringExtra(INVITE).orEmpty()
                     val origin = intent.getStringExtra(ORIGIN).orEmpty()
@@ -140,7 +186,19 @@ class ListeningService : Service() {
                 ConnectionMode.LAN -> lanTarget(store, input, origin)
                 ConnectionMode.INTERNET -> internetTarget(store, input)
             }
-            factory = rtcFactory(applicationContext, attributes)
+            val session = ++outputSession
+            factory = rtcFactory(applicationContext, attributes, object : AudioTrackStateCallback {
+                override fun onWebRtcAudioTrackStart() = outputTrack(true)
+                override fun onWebRtcAudioTrackStop() = outputTrack(false)
+
+                private fun outputTrack(active: Boolean) {
+                    scope.launch {
+                        if (session != outputSession) return@launch
+                        outputTrackActive = active
+                        updateMedia()
+                    }
+                }
+            })
             val expiry = target.expires?.let { it - System.currentTimeMillis() }
             if (expiry == null) connect(target, factory)
             else {
@@ -210,7 +268,8 @@ class ListeningService : Service() {
         var failures = 0
         while (true) {
             try {
-                update(ListeningState(active = true, status = "Connecting to the ${target.mode.display} receiver…", receiver = target.label, muted = muted))
+                update(ListeningState(active = true, status = "Connecting to the ${target.mode.display} receiver…", receiver = target.label,
+                    muted = !wantsPlayback, choice = choice, bandwidth = bandwidth, volume = volume))
                 RtcPeer(factory, target.iceServers()).use { connection ->
                     peer = connection
                     val offer = connection.offer()
@@ -229,49 +288,178 @@ class ListeningService : Service() {
                         override fun roleChanged(role: Role) {
                             val current = stateValue.value
                             audioAuthorized = role.hasAudio
-                            if (role.hasAudio) requestFocus() else abandonFocus()
-                            applyPlayout()
+                            calls = emptyList()
+                            syncPlayout()
                             val samples = if (role.hasAudio) current.opusSamples else 0L
                             val status = when {
                                 !role.hasAudio -> "Connected. This role cannot listen."
                                 samples > 0 -> "Receiving Opus audio"
                                 else -> "Waiting for Opus audio…"
                             }
-                            update(current.copy(status = status, role = role, talkgroups = emptyList(), opusSamples = samples))
+                            val detail = if (current.role == role || current.role == null) current.detail else ReceiverData(
+                                target = current.detail.target, receivers = current.detail.receivers, health = current.detail.health)
+                            if (current.role != null && current.role != role) actionJob?.cancel()
+                            update(current.copy(status = status, role = role, talkgroups = emptyList(), opusSamples = samples, settled = true,
+                                detail = detail, actionBusy = false, actionStatus = ""))
                         }
 
-                        override fun audible(talkgroups: List<String>) {
-                            stateValue.value = stateValue.value.copy(talkgroups = talkgroups)
+                        override fun audible(calls: List<CallLabel>) {
+                            if (this@ListeningService.calls == calls) return
+                            this@ListeningService.calls = calls
+                            update(stateValue.value.copy(talkgroups = calls.map { it.group }.distinct()))
                         }
 
                         override fun opusSamples(samples: Long) {
-                            if (samples <= stateValue.value.opusSamples) return
+                            if (samples <= 0 || samples == stateValue.value.opusSamples) return
                             val firstAudio = stateValue.value.opusSamples == 0L
                             val next = stateValue.value.copy(opusSamples = samples, status = "Receiving Opus audio")
                             if (firstAudio) update(next) else stateValue.value = next
                         }
 
-                        override fun negotiated() {
-                            audioNegotiated = true
-                            applyPlayout()
+                        override fun negotiated(receivingAudio: Boolean) {
+                            audioNegotiated = receivingAudio
+                            if (!receivingAudio) {
+                                calls = emptyList()
+                                val current = stateValue.value
+                                if (current.role?.hasAudio == true) stateValue.value = current.copy(
+                                    opusSamples = 0, talkgroups = emptyList(), status = "Waiting for Opus audio…")
+                            }
+                            else peer?.setVolume(volume)
+                            syncPlayout()
+                            updateMedia()
+                        }
+
+                        override fun frame(frame: JsonObject, role: Role) {
+                            val current = stateValue.value
+                            val detail = current.detail.update(frame, role, bandwidth)
+                            if (detail != current.detail) stateValue.value = current.copy(detail = detail)
+                        }
+
+                        override fun spectrum(frame: ByteArray) {
+                            val current = stateValue.value
+                            if (bandwidth != Bandwidth.FULL || current.role?.allows("live.spectrum") != true) return
+                            val plot = parsePlot(frame, current.detail.target) ?: return
+                            if ((current.detail.plots[plot.kind]?.seq ?: -1) >= plot.seq) return
+                            stateValue.value = current.copy(detail = current.detail.copy(plots = current.detail.plots + (plot.kind to plot)))
                         }
                     })
-                    session.authenticate(target.hostKey, target.identity, offer, answer)
+                    remote = session
+                    session.authenticate(target.hostKey, target.identity, offer, answer, bandwidth, choice)
                     session.listen(answer)
                 }
             } catch (failure: RemoteFailure) {
                 Log.d("DSDWebRemote", "Session ended: ${failure.reason}; ${failure.cause?.javaClass?.simpleName.orEmpty()}")
                 peer = null
-                audioAuthorized = false
-                audioNegotiated = false
-                abandonFocus()
+                resetOutput()
                 if (failure.reason == Failure.REVOKED) withContext(NonCancellable) { target.revoke() }
                 if (!failure.retryable || admit != null || failures >= RETRY_DELAYS.size) throw failure
-                update(ListeningState(active = true, status = "${failure.message} Reconnecting…", receiver = target.label, muted = muted))
+                update(ListeningState(active = true, status = "${failure.message} Reconnecting…", receiver = target.label,
+                    muted = !wantsPlayback, choice = choice, bandwidth = bandwidth, volume = volume))
                 val backoff = RETRY_DELAYS[failures++]
                 delay(if (failure.reason == Failure.BUSY && target.mode == ConnectionMode.INTERNET) maxOf(backoff, 8_000) else backoff)
             } finally {
                 peer = null
+                remote = null
+                actionJob?.cancel()
+            }
+        }
+    }
+
+    private fun setBandwidth(value: Bandwidth) {
+        val current = stateValue.value
+        val session = remote ?: return
+        if (value == bandwidth || current.role == null || (value == Bandwidth.AUDIO && !current.role.hasAudio) ||
+            (value == Bandwidth.TEXT && !current.role.live)) return
+        try { session.send(message("mode") { put("mode", value.wire) }) }
+        catch (_: RemoteFailure) { return }
+        bandwidth = value
+        if (value == Bandwidth.TEXT || value == Bandwidth.AUDIO) calls = emptyList()
+        update(current.copy(bandwidth = value, talkgroups = if (value == Bandwidth.TEXT) emptyList() else current.talkgroups,
+            detail = current.detail.copy(plots = emptyMap(), system = null, liveCalls = emptyList(), names = emptyMap(),
+                history = emptyList(), before = null, historyLoaded = false)))
+    }
+
+    private fun setVolume(value: Float) {
+        if (!value.isFinite() || stateValue.value.role?.hasAudio != true) return
+        volume = value.coerceIn(0f, 1f)
+        if (audioNegotiated) peer?.setVolume(volume)
+        stateValue.value = stateValue.value.copy(volume = volume)
+    }
+
+    private fun chooseAudio(value: ReceiveChoice) {
+        if (stateValue.value.role?.hasAudio != true || value.ids?.let { it.size > 256 || it.any { id -> id !in 0..0xffffff } } == true) return
+        action { session ->
+            val result = session.request("receive_preferences") { value.fields().forEach { (name, field) -> put(name, field) } }
+            if (remote != session) return@action
+            choice = value
+            val current = stateValue.value
+            val effective = result.obj("result")?.let(::readChoice) ?: current.detail.effective
+            stateValue.value = current.copy(choice = choice, detail = current.detail.copy(effective = effective))
+        }
+    }
+
+    private fun loadHistory(more: Boolean) {
+        val current = stateValue.value
+        if (current.role?.allows("history.events") != true || bandwidth == Bandwidth.AUDIO || (more && current.detail.before == null)) return
+        action { session ->
+            val result = session.request("history") {
+                put("kind", "events"); put("limit", 30)
+                if (more) put("before", current.detail.before)
+            }
+            val refreshed = stateValue.value
+            if (remote == session && refreshed.detail.target == current.detail.target && refreshed.role?.allows("history.events") == true &&
+                result.label("type") == "history_page" && result.label("kind") == "events") {
+                val previous = if (more) refreshed.detail.history else emptyList()
+                stateValue.value = refreshed.copy(detail = refreshed.detail.copy(history = (previous + readHistory(result)).takeLast(180),
+                    before = result.number("next"), historyLoaded = true))
+            }
+        }
+    }
+
+    private fun switchReceiver(id: String) {
+        val current = stateValue.value
+        if (current.role?.allows("control.session") != true || current.detail.receivers.none { it.id == id }) return
+        action { session -> session.request("receiver") { put("receiver", id); put("receivePreferences", choice.fields()) } }
+    }
+
+    private fun changeLock(lockAction: String) {
+        val current = stateValue.value
+        if (!hasReceiverControls(current) || lockAction !in setOf("request", "release", "takeover") ||
+            (lockAction == "takeover" && current.role?.allows("members.manage") != true)) return
+        val target = current.detail.target ?: return
+        action { session -> session.request("lock") { put("action", lockAction); put("target", target.json()) } }
+    }
+
+    private fun sendControl(command: String, value: Long?) {
+        val current = stateValue.value
+        val target = current.detail.target ?: return
+        val health = current.detail.health ?: return
+        if (health.busy || (current.detail.lockHolder != null && !current.detail.lockIsMine)) return
+        val allowed = when (command) {
+            "rtl_set_freq" -> canTune(current) && value != null && value in 1..Int.MAX_VALUE.toLong()
+            "trunk_set" -> canTrunk(current) && value in setOf(0L, 1L)
+            "tg_hold_set" -> canTrunk(current) && value != null && value in 0L..0xffffffL
+            "session.start" -> canManageSession(current) && health.armed && !health.up
+            "quit" -> canManageSession(current) && health.up
+            else -> false
+        }
+        if (!allowed) return
+        action { session -> session.request("request") {
+            put("command", command); put("target", target.json())
+            if (value != null) putJsonObject("params") { put("value", value) }
+        } }
+    }
+
+    private fun action(run: suspend (RemoteSession) -> Unit) {
+        val session = remote ?: return
+        if (actionJob?.isActive == true) return
+        stateValue.value = stateValue.value.copy(actionBusy = true, actionStatus = "")
+        actionJob = scope.launch {
+            try { run(session) }
+            catch (error: RemoteFailure) {
+                if (remote == session) stateValue.value = stateValue.value.copy(actionStatus = error.message.orEmpty())
+            } finally {
+                if (remote == session) stateValue.value = stateValue.value.copy(actionBusy = false)
             }
         }
     }
@@ -281,10 +469,30 @@ class ListeningService : Service() {
         catch (_: Exception) { throw storageFailure() }
     }
 
-    private fun requestFocus() {
-        if (muted || focusRequested || !audioAuthorized) return
-        focused = audio.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        focusRequested = focused
+    private fun syncPlayout() {
+        val shouldRequestFocus = foreground && wantsPlayback && audioAuthorized && audioNegotiated && peer != null
+        if (!shouldRequestFocus) {
+            focusRetry?.cancel()
+            focusRetry = null
+            abandonFocus()
+        } else if (!focusRequested && focusRetry?.isActive != true) {
+            takeFocus()
+            if (!focusRequested) focusRetry = scope.launch {
+                while (isActive && !focusRequested) {
+                    delay(2_000)
+                    takeFocus()
+                    applyPlayout()
+                    updateMedia()
+                }
+            }
+        }
+        applyPlayout()
+    }
+
+    private fun takeFocus() {
+        val result = audio.requestAudioFocus(focusRequest)
+        focused = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        focusRequested = focused || result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
     }
 
     private fun abandonFocus() {
@@ -296,19 +504,32 @@ class ListeningService : Service() {
     private fun focusChanged(change: Int) {
         if (!focusRequested) return
         focused = change == AudioManager.AUDIOFOCUS_GAIN
-        if (change == AudioManager.AUDIOFOCUS_LOSS) setMuted(true)
-        else { applyPlayout(); if (foreground) update(stateValue.value) }
+        if (change == AudioManager.AUDIOFOCUS_LOSS) requestPlayback(false)
+        else { applyPlayout(); updateMedia() }
     }
 
-    private fun setMuted(value: Boolean) {
+    private fun requestPlayback(value: Boolean) {
         if (!foreground) return
-        muted = value
-        if (muted) abandonFocus() else requestFocus()
-        applyPlayout()
-        update(stateValue.value.copy(muted = muted))
+        wantsPlayback = value
+        syncPlayout()
+        update(stateValue.value.copy(muted = !wantsPlayback))
     }
 
-    private fun applyPlayout() { peer?.setPlayout(audioAuthorized && audioNegotiated && focused && !muted) }
+    private fun applyPlayout() {
+        val enabled = foreground && audioAuthorized && audioNegotiated && focused && wantsPlayback && peer != null
+        if (enabled != outputEnabled) {
+            outputEnabled = enabled
+            peer?.setPlayout(enabled)
+        }
+    }
+
+    private fun resetOutput() {
+        audioAuthorized = false
+        audioNegotiated = false
+        calls = emptyList()
+        syncPlayout()
+        updateMedia()
+    }
 
     private fun disconnect() {
         job?.cancel()
@@ -316,10 +537,10 @@ class ListeningService : Service() {
     }
 
     private fun finish(text: String) {
-        audioAuthorized = false
-        applyPlayout()
-        abandonFocus()
+        wantsPlayback = false
+        resetOutput()
         stateValue.value = ListeningState(status = text)
+        updateMedia()
         stopForeground(STOP_FOREGROUND_REMOVE)
         foreground = false
         media.isActive = false
@@ -329,11 +550,31 @@ class ListeningService : Service() {
 
     private fun update(next: ListeningState) {
         stateValue.value = next
-        val playing = next.opusSamples > 0 && audioAuthorized && focused && !muted
-        media.setPlaybackState(PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-            PlaybackState.ACTION_STOP).setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-            PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (playing) 1f else 0f).build())
-        if (foreground) updateMediaNotification()
+        updateMedia()
+    }
+
+    private data class MediaCard(val playback: Int, val requested: Boolean, val labels: MediaLabels)
+
+    private fun updateMedia() {
+        if (!foreground) return
+        val playback = when {
+            outputEnabled && outputTrackActive && stateValue.value.opusSamples > 0 -> PlaybackState.STATE_PLAYING
+            wantsPlayback && (audioAuthorized || stateValue.value.role == null) -> PlaybackState.STATE_BUFFERING
+            else -> PlaybackState.STATE_PAUSED
+        }
+        val privateLabels = if (outputEnabled && power.isInteractive && !keyguard.isKeyguardLocked) mediaLabels(calls) else null
+        val card = MediaCard(playback, wantsPlayback, privateLabels ?: genericLabels)
+        if (card == lastMediaState) return
+        if (card.labels != lastMediaState?.labels) media.setMetadata(MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, card.labels.title)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, card.labels.title)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, card.labels.subtitle)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, card.labels.subtitle).build())
+        if (card.playback != lastMediaState?.playback) media.setPlaybackState(PlaybackState.Builder()
+            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP)
+            .setState(playback, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (playback == PlaybackState.STATE_PLAYING) 1f else 0f).build())
+        lastMediaState = card
+        updateMediaNotification()
     }
 
     // MediaSession notifications are exempt from the runtime notification permission.
@@ -342,16 +583,20 @@ class ListeningService : Service() {
 
     override fun dump(fd: FileDescriptor, writer: PrintWriter, args: Array<out String>) {
         val current = stateValue.value
-        writer.println("active=${current.active} opusSamples=${current.opusSamples} muted=${current.muted}")
+        writer.println("active=${current.active} opusSamples=${current.opusSamples} muted=${current.muted} outputEnabled=$outputEnabled outputTrackActive=$outputTrackActive")
     }
 
     private fun notification(): Notification = Notification.Builder(this, CHANNEL)
-        .setSmallIcon(R.drawable.ic_radio).setContentTitle("DSDWeb Remote").setContentText("Receiver playback")
+        .setSmallIcon(R.drawable.ic_eye_notification).setContentTitle((lastMediaState?.labels ?: genericLabels).title)
+        .setContentText((lastMediaState?.labels ?: genericLabels).subtitle)
         .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setOngoing(true)
+        .setPublicVersion(Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_eye_notification)
+            .setContentTitle(genericLabels.title).setContentText(genericLabels.subtitle).build())
         .setContentIntent(activityIntent())
         .setStyle(Notification.MediaStyle().setMediaSession(media.sessionToken).setShowActionsInCompactView(0, 1))
-        .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_radio), if (muted) "Unmute" else "Mute", action(MUTE, 1)).build())
-        .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_radio), "Disconnect", action(DISCONNECT, 2)).build())
+        .addAction(Notification.Action.Builder(Icon.createWithResource(this, if (wantsPlayback) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play),
+            if (wantsPlayback) "Pause" else "Play", action(MUTE, 1)).build())
+        .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_eye_notification), "Disconnect", action(DISCONNECT, 2)).build())
         .build()
 
     private fun activityIntent() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -361,9 +606,7 @@ class ListeningService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        audioAuthorized = false
-        applyPlayout()
-        abandonFocus()
+        resetOutput()
         if (wakeLock.isHeld) wakeLock.release()
         if (stateValue.value.active) stateValue.value = ListeningState(status = "Playback ended.")
         unregisterReceiver(noisy)
@@ -379,6 +622,7 @@ class ListeningService : Service() {
         const val ORIGIN = "origin"
         const val INTERNET = "internet"
         private const val CHANNEL = "receiver-playback"
+        private val genericLabels = MediaLabels("DSDWeb Remote", "Receiver playback")
         private const val NOTIFICATION = 1
         private const val WAKE_LOCK_MS = 600_000L
         private val RETRY_DELAYS = longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000, 30_000)

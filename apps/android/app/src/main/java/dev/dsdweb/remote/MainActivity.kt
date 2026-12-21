@@ -3,44 +3,71 @@ package dev.dsdweb.remote
 
 import android.Manifest
 import android.content.Intent
+import android.content.ComponentName
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private var controls by mutableStateOf<ListeningService.ControlsBinder?>(null)
+    private var bound = false
+    private val service = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) { controls = binder as ListeningService.ControlsBinder }
+        override fun onServiceDisconnected(name: ComponentName) { controls = null }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        bound = bindService(Intent(this, ListeningService::class.java), service, BIND_AUTO_CREATE)
+    }
+
+    override fun onStop() {
+        if (bound) unbindService(service)
+        bound = false
+        controls = null
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val settings = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
             val state by ListeningService.state.collectAsStateWithLifecycle()
+            var theme by remember { mutableStateOf(AppTheme.entries.find { it.name == settings.getString("theme", null) } ?: AppTheme.DARK) }
+            val changeTheme: (AppTheme) -> Unit = { next -> theme = next; settings.edit().putString("theme", next.name).apply() }
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            var saved by remember { mutableStateOf<SavedAuthorizations?>(null) }
+            LaunchedEffect(lifecycle, state.active) {
+                if (!state.active) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (true) {
+                        val current = withContext(Dispatchers.IO) {
+                            runCatching { AccessStore(applicationContext).authorizations() }
+                                .getOrElse { SavedAuthorizations(storageUnavailable = true) }
+                        }
+                        saved = current
+                        val expiry = current.receivers.mapNotNull { it.expires }.minOrNull() ?: break
+                        delay((expiry - System.currentTimeMillis()).coerceAtLeast(1))
+                    }
+                }
+            }
             // Keep the invite in memory until the user starts listening. Do not put it in saved instance state.
             var invite by remember { mutableStateOf("") }
             var origin by remember { mutableStateOf("") }
@@ -50,7 +77,7 @@ class MainActivity : ComponentActivity() {
                 if (allowed) scanning = true else inputError = "Camera permission is unavailable. You can still paste the invite."
             }
             val mode = remember(invite) { runCatching { inviteMode(invite) }.getOrNull() }
-            MaterialTheme {
+            DsdWebTheme(theme) {
                 if (scanning && !state.active) InviteCamera(
                     onClose = { scanning = false },
                     onResult = { result ->
@@ -71,54 +98,25 @@ class MainActivity : ComponentActivity() {
                         inputError = "No usable camera was found. You can still paste the invite."
                     },
                 )
-                Surface(Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Text("DSDWeb Remote", style = MaterialTheme.typography.headlineMedium)
-                        Text(state.status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                        if (state.active) {
-                            if (state.receiver.isNotBlank()) Text(state.receiver, style = MaterialTheme.typography.titleLarge)
-                            state.role?.let { Text("Role: ${it.name}") }
-                            if (state.talkgroups.isNotEmpty()) Text("Audible: ${state.talkgroups.joinToString()}")
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Button(onClick = { startService(command(ListeningService.DISCONNECT)) }) { Text("Disconnect") }
-                                if (state.role?.hasAudio == true) {
-                                    OutlinedButton(onClick = { startService(command(ListeningService.MUTE)) }) {
-                                        Text(if (state.muted) "Unmute" else "Mute")
-                                    }
-                                }
-                            }
-                        } else {
-                            OutlinedTextField(value = invite, onValueChange = { invite = it.take(4096); inputError = "" },
-                                modifier = Modifier.fillMaxWidth(), label = { Text("Internet or LAN invite or link") }, minLines = 2, maxLines = 4)
-                            OutlinedButton(onClick = {
-                                inputError = ""
-                                if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
-                                    inputError = "No usable camera was found. You can still paste the invite."
-                                } else if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                    scanning = true
-                                } else cameraPermission.launch(Manifest.permission.CAMERA)
-                            }) { Text("Scan invite QR") }
-                            if (mode != null) Text("${mode.display} invite")
-                            if (mode == ConnectionMode.LAN) OutlinedTextField(value = origin, onValueChange = { origin = it.take(251); inputError = "" },
-                                modifier = Modifier.fillMaxWidth(), label = { Text("Browser origin (optional)") }, singleLine = true,
-                                supportingText = { Text("Use the exact bridge-configured origin if the browser app runs at another address.") })
-                            if (inputError.isNotEmpty()) Text(inputError, color = MaterialTheme.colorScheme.error)
-                            Button(enabled = invite.isNotBlank(), onClick = {
-                                if (startListening(invite, origin)) invite = ""
-                                else inputError = "Android did not start playback. Keep this app open and try again."
-                            }) { Text("Start listening") }
-                            OutlinedButton(onClick = {
-                                if (!startListening("", "", ConnectionMode.INTERNET)) inputError = "Android did not start playback. Keep this app open and try again."
-                            }) { Text("Reconnect to saved Internet receiver") }
-                            OutlinedButton(onClick = {
-                                if (!startListening("", "", ConnectionMode.LAN)) inputError = "Android did not start playback. Keep this app open and try again."
-                            }) { Text("Reconnect to saved LAN receiver") }
-                        }
-                    }
-                }
+                if (!state.settled) ConnectionPage(state, saved, invite, origin, theme, changeTheme, inputError, mode,
+                    onInvite = { invite = it.take(4096); inputError = "" },
+                    onOrigin = { origin = it.take(251); inputError = "" },
+                    onStart = {
+                        if (startListening(invite, origin)) invite = ""
+                        else inputError = START_ERROR
+                    },
+                    onScan = {
+                        inputError = ""
+                        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                            inputError = "No usable camera was found. You can still paste the invite."
+                        } else if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            scanning = true
+                        } else cameraPermission.launch(Manifest.permission.CAMERA)
+                    }, onSaved = { if (!startListening("", "", it)) inputError = START_ERROR },
+                    onCancel = { startService(command(ListeningService.DISCONNECT)) },
+                ) else ReceiverPage(state, controls, theme, changeTheme,
+                    onDisconnect = { startService(command(ListeningService.DISCONNECT)) },
+                    onMute = { startService(command(ListeningService.MUTE)) })
             }
         }
     }
@@ -133,3 +131,5 @@ class MainActivity : ComponentActivity() {
 
     private fun command(action: String) = Intent(this, ListeningService::class.java).setAction(action)
 }
+
+private const val START_ERROR = "Android did not start playback. Keep this app open and try again."

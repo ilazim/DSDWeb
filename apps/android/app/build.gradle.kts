@@ -17,8 +17,8 @@ android {
         applicationId = "dev.dsdweb.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         val published = Properties().apply {
             rootProject.file("../web/.env.production").inputStream().use(::load)
         }

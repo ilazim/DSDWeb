@@ -16,6 +16,8 @@ import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
+import org.webrtc.RtpTransceiver.RtpTransceiverDirection
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.SdpObserver
@@ -25,10 +27,12 @@ import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal fun rtcFactory(context: Context, attributes: AudioAttributes): PeerConnectionFactory {
+internal fun rtcFactory(context: Context, attributes: AudioAttributes,
+    outputState: JavaAudioDeviceModule.AudioTrackStateCallback): PeerConnectionFactory {
     PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())
     val audioDevice = JavaAudioDeviceModule.builder(context)
         .setAudioAttributes(attributes)
+        .setAudioTrackStateCallback(outputState)
         .setEnableVolumeLogger(false)
         .createAudioDeviceModule()
     try { return PeerConnectionFactory.builder().setAudioDeviceModule(audioDevice).createPeerConnectionFactory() }
@@ -38,6 +42,7 @@ internal fun rtcFactory(context: Context, attributes: AudioAttributes): PeerConn
 internal class RtcPeer(factory: PeerConnectionFactory, iceServers: List<PeerConnection.IceServer> = emptyList()) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val frames = Channel<ByteArray>(capacity = 64)
+    val plotFrames = Channel<ByteArray>(capacity = Channel.CONFLATED)
     private val iceGathered = CompletableDeferred<Unit>()
     private val liveOpen = MutableStateFlow(false)
     private val spectrumOpen = MutableStateFlow(false)
@@ -100,15 +105,16 @@ internal class RtcPeer(factory: PeerConnectionFactory, iceServers: List<PeerConn
         }
 
         override fun onMessage(buffer: DataChannel.Buffer) {
-            // This slice does not use spectrum payloads. Native buffers are only valid during this callback.
-            if (!receive) return
-            if (buffer.binary || buffer.data.remaining() > RELIABLE_BYTES) {
+            // Native buffers are only valid during the callback. Spectrum is intentionally lossy.
+            if (buffer.binary || buffer.data.remaining() > if (receive) RELIABLE_BYTES else SIGNAL_BYTES) {
+                if (!receive) return
                 frames.close(RemoteFailure(Failure.PROTOCOL, "The receiver sent an invalid live frame."))
                 return
             }
             val data = ByteArray(buffer.data.remaining())
             buffer.data.get(data)
-            if (frames.trySend(data).isFailure) frames.close(RemoteFailure(Failure.PROTOCOL, "Too many live messages."))
+            if (!receive) plotFrames.trySend(data)
+            else if (frames.trySend(data).isFailure) frames.close(RemoteFailure(Failure.PROTOCOL, "Too many live messages."))
         }
     }
 
@@ -137,6 +143,15 @@ internal class RtcPeer(factory: PeerConnectionFactory, iceServers: List<PeerConn
 
     fun setPlayout(enabled: Boolean) = peer.setAudioPlayout(enabled)
 
+    fun setVolume(volume: Float) {
+        for (receiver in peer.receivers) (receiver.track() as? org.webrtc.AudioTrack)?.setVolume(volume.toDouble())
+    }
+
+    fun receivesAudio() = peer.transceivers.any { transceiver ->
+        transceiver.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO &&
+            transceiver.currentDirection in setOf(RtpTransceiverDirection.RECV_ONLY, RtpTransceiverDirection.SEND_RECV)
+    }
+
     suspend fun receive(): ByteArray = frames.receive()
 
     fun send(message: JsonObject) {
@@ -160,6 +175,7 @@ internal class RtcPeer(factory: PeerConnectionFactory, iceServers: List<PeerConn
 
     override fun close() {
         frames.cancel()
+        plotFrames.cancel()
         live.unregisterObserver()
         spectrum.unregisterObserver()
         live.dispose()

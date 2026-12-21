@@ -83,9 +83,11 @@ internal fun statement(context: String, vararg fields: String): ByteArray {
 internal fun hostStatement(hostFp: String, clientNonce: String, hostNonce: String, host: String, client: String) =
     statement("dsdweb-remote/v$VERSION/host", hostFp, clientNonce, hostNonce, host, client)
 
-internal fun clientStatement(hostFp: String, clientFp: String, clientNonce: String, hostNonce: String, host: String, client: String) =
+internal fun clientStatement(hostFp: String, clientFp: String, clientNonce: String, hostNonce: String, host: String, client: String,
+    mode: String = BANDWIDTH_MODE, choice: ReceiveChoice = ReceiveChoice()) =
     statement("dsdweb-remote/v$VERSION/client", hostFp, clientFp, clientNonce, hostNonce, host, client,
-        BANDWIDTH_MODE, "priority", "allAllowed")
+        mode, if (choice.mix) "mix" else "priority", if (choice.ids == null) "allAllowed" else "only",
+        *choice.ids.orEmpty().sorted().map(Int::toString).toTypedArray())
 
 internal fun parseInvite(input: String, configuredOrigin: String, now: Long = System.currentTimeMillis()): LanInvite {
     val text = (joinFragment.find(input)?.groupValues?.get(1) ?: input).replace(spaces, "")

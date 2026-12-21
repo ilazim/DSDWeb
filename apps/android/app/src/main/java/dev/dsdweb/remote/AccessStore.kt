@@ -21,6 +21,11 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal data class SavedReceiver(val mode: ConnectionMode, val name: String, val expires: Long? = null)
+internal data class SavedAuthorizations(val receivers: List<SavedReceiver> = emptyList(), val pendingInternet: Boolean = false,
+    val storageUnavailable: Boolean = false)
+internal val internetProject get() = "${BuildConfig.INTERNET_URL}/"
+
 internal class AccessStore(context: Context) {
     private val directory = context.noBackupFilesDir
     private val saved = AtomicFile(File(directory, "lan-receiver-v1"))
@@ -63,6 +68,16 @@ internal class AccessStore(context: Context) {
     fun loadInternet(project: String): InternetAccess? {
         val scope = read(internetPointer(project), currentDomain(project))?.token("scope", 43..43) ?: return null
         return readInternet(internetFile(project, scope), scope)
+    }
+
+    fun authorizations(now: Long = System.currentTimeMillis()): SavedAuthorizations {
+        val lan = runCatching { load() }
+        val internet = runCatching { loadInternet(internetProject) }
+        val access = internet.getOrNull()
+        return SavedAuthorizations(buildList {
+            savedInternetReceiver(access, now)?.let(::add)
+            lan.getOrNull()?.let { add(SavedReceiver(ConnectionMode.LAN, it.label.ifBlank { "LAN receiver" })) }
+        }, pendingInternet = access?.pendingToken != null, storageUnavailable = lan.isFailure || internet.isFailure)
     }
 
     fun saveInternet(project: String, access: InternetAccess) = write(internetFile(project, access.scope), access.scope, buildJsonObject {
@@ -134,6 +149,11 @@ internal class AccessStore(context: Context) {
         const val ACCESS = "dsdweb.remote.lan-access.v1"
         const val IV_BYTES = 12
     }
+}
+
+internal fun savedInternetReceiver(access: InternetAccess?, now: Long): SavedReceiver? {
+    if (access?.serverId == null || access.pendingToken != null || (access.expires != null && access.expires <= now)) return null
+    return SavedReceiver(ConnectionMode.INTERNET, access.label.ifBlank { "Internet receiver" }, access.expires)
 }
 
 private fun digest(bytes: ByteArray) = base64(MessageDigest.getInstance("SHA-256").digest(bytes))

@@ -2,6 +2,7 @@
 package dev.dsdweb.remote
 
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -9,22 +10,46 @@ import kotlinx.serialization.json.*
 import java.nio.charset.CharacterCodingException
 import kotlin.time.TimeSource
 
-internal data class Role(val name: String, val hasAudio: Boolean)
+internal data class Role(val name: String, val hasAudio: Boolean, val live: Boolean = false, val encryption: Boolean = false,
+    val permissions: Set<String> = emptySet()) {
+    fun allows(permission: String) = permission in permissions
+}
 
 internal interface SessionListener {
     suspend fun admitted(role: Role)
     fun roleChanged(role: Role)
-    fun audible(talkgroups: List<String>)
+    fun audible(calls: List<CallLabel>)
     fun opusSamples(samples: Long)
-    fun negotiated()
+    fun negotiated(receivingAudio: Boolean)
+    fun frame(frame: JsonObject, role: Role)
+    fun spectrum(frame: ByteArray)
 }
 
 internal class RemoteSession(private val peer: RtcPeer, private val listener: SessionListener) {
-    suspend fun authenticate(hostKey: String, identity: DeviceIdentity, offer: String, answer: String) {
+    private val replies = mutableMapOf<String, CompletableDeferred<JsonObject>>()
+
+    fun send(frame: JsonObject) = peer.send(frame)
+
+    suspend fun request(type: String, fields: JsonObjectBuilder.() -> Unit): JsonObject {
+        val id = nonce()
+        val reply = CompletableDeferred<JsonObject>()
+        replies[id] = reply
+        try {
+            send(message(type) { put("id", id); fields() })
+            val result = withTimeoutOrNull(8_000) { reply.await() }
+                ?: throw RemoteFailure(Failure.NETWORK, "The receiver did not answer this action.")
+            if (result.label("type") == "error" || (result.label("type") == "reply" && !result.flag("ok"))) {
+                throw RemoteFailure(Failure.REFUSED, "The receiver refused this action.")
+            }
+            return result
+        } finally { replies.remove(id) }
+    }
+
+    suspend fun authenticate(hostKey: String, identity: DeviceIdentity, offer: String, answer: String, bandwidth: Bandwidth, choice: ReceiveChoice) {
         val clientNonce = nonce()
         val hostFp = fingerprint(answer)
         peer.send(message("hello") {
-            put("clientKey", identity.publicKey); put("nonce", clientNonce); put("name", DEVICE_NAME); put("mode", BANDWIDTH_MODE)
+            put("clientKey", identity.publicKey); put("nonce", clientNonce); put("name", DEVICE_NAME); put("mode", bandwidth.wire)
         })
         val hello = expect("host_hello")
         checkProtocol {
@@ -35,13 +60,10 @@ internal class RemoteSession(private val peer: RtcPeer, private val listener: Se
             if (!verifySignature(hostKey, proof, hello.token("signature", 86..86))) {
                 throw RemoteFailure(Failure.PROTOCOL, "The receiver did not prove the identity in the invite.")
             }
-            val signature = identity.sign(clientStatement(hostFp, fingerprint(offer), clientNonce, hostNonce, hostKey, identity.publicKey))
+            val signature = identity.sign(clientStatement(hostFp, fingerprint(offer), clientNonce, hostNonce, hostKey, identity.publicKey, bandwidth.wire, choice))
             peer.send(message("auth") {
                 put("signature", signature)
-                putJsonObject("receivePreferences") {
-                    putJsonObject("selection") { put("kind", "allAllowed") }
-                    put("audioMode", "priority")
-                }
+                put("receivePreferences", choice.fields())
             })
         }
     }
@@ -49,7 +71,9 @@ internal class RemoteSession(private val peer: RtcPeer, private val listener: Se
     suspend fun listen(answer: String): Unit = coroutineScope {
         val ready = expect("ready")
         var role = checkProtocol { ready.role() }
+        val nowPlaying = NowPlaying(role)
         listener.admitted(role)
+        listener.frame(ready, role)
         val hostFp = fingerprint(answer)
         var audioNegotiated = false
         launch {
@@ -58,30 +82,33 @@ internal class RemoteSession(private val peer: RtcPeer, private val listener: Se
                 if (role.hasAudio && audioNegotiated) peer.decodedOpusSamples()?.let(listener::opusSamples)
             }
         }
+        launch { for (spectrum in peer.plotFrames) listener.spectrum(spectrum) }
         var ping = 0L
         while (true) {
             waitForPingInterval(ping) { frame ->
                 when (frame.text("type", 32)) {
                     "ready" -> {
                         role = frame.role()
+                        nowPlaying.updateRole(role)
                         listener.roleChanged(role)
                     }
-                    "receive_state", "receivers" -> listener.audible(emptyList())
-                    "audible" -> if (role.hasAudio) listener.audible(frame.talkgroups())
+                    "receive_state", "receivers", "audible", "live", "names" -> listener.audible(nowPlaying.message(frame))
                     "rtc" -> {
                         require(frame.keys == setOf("v", "type", "kind", "sdp") && frame.text("kind", 6) == "offer")
                         val sdp = frame.text("sdp", 32 * 1024)
                         require(fingerprint(sdp) == hostFp)
                         val localAnswer = peer.answerAudio(sdp)
                         peer.send(message("rtc") { put("kind", "answer"); put("sdp", localAnswer) })
-                        audioNegotiated = true
-                        listener.negotiated()
+                        audioNegotiated = peer.receivesAudio()
+                        listener.negotiated(audioNegotiated)
                     }
                     "error" -> frame.stopError()?.let { throw it }
-                    "live", "health", "names", "lock_state", "event_remove", "reply", "history_page", "recording_access" -> Unit
+                    "health", "lock_state", "event_remove", "reply", "history_page", "recording_access" -> Unit
                     "pong" -> Unit
                     else -> throw protocolFailure()
                 }
+                if (frame.label("type") in setOf("reply", "history_page", "error")) frame.label("id")?.let { replies[it]?.complete(frame) }
+                listener.frame(frame, role)
             }
             ping++
             peer.send(message("ping") { put("t", ping) })
@@ -153,19 +180,9 @@ private fun JsonObject.role(): Role {
         }
         else -> throw protocolFailure()
     }
-    return Role(role.text("name", 64), JsonPrimitive(AUDIO_PERMISSION) in permissions)
-}
-
-private fun JsonObject.talkgroups(): List<String> {
-    require(integer("delayMs") in 0..120_000)
-    val calls = getValue("calls").jsonArray
-    require(calls.size <= 256)
-    return calls.map {
-        val call = it.jsonObject
-        val id = call.integer("tg_id").also { require(it in 0..0xffffff) }
-        require(call.integer("slot") in 0..7)
-        if ("tg_text" in call) call.text("tg_text", 64).ifBlank { "Talkgroup $id" } else "Talkgroup $id"
-    }.distinct()
+    val granted = permissions.map { it.jsonPrimitive.content }.toSet()
+    return Role(role.text("name", 64), AUDIO_PERMISSION in granted, "live.view" in granted,
+        "live.encryption" in granted, granted)
 }
 
 internal fun JsonObject.stopError(handshake: Boolean = false): RemoteFailure? {
