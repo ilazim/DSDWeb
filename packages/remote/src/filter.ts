@@ -228,7 +228,8 @@ const commands: Record<string, CommandRule> = {
   all_mutes_toggle: { permission: 'control.session', params: none },
   quit: { permission: 'control.session', params: none },
   'session.start': { permission: 'control.session', params: none },
-  'session.set_mode': { permission: 'control.session', params: z.strictObject({ mode: z.string().regex(/^[a-z0-9-]{1,32}$/) }) },
+  'session.set_mode': { permission: 'control.session', params: z.strictObject({ mode: z.string().regex(/^[a-z0-9-]{1,32}$/), idleOnly: z.literal(true).optional() }) },
+  'session.set_simultaneous': { permission: 'control.session', params: z.strictObject({ enabled: z.boolean() }) },
   // Reads of live state need `live.view`; `get` is limited to the topics the live filter already covers.
   get: { permission: 'live.view', params: z.strictObject({ what: z.enum(['status', 'call', 'system', 'metrics', 'quality']) }) },
 };

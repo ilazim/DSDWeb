@@ -1,109 +1,105 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.dsdweb.remote
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import android.content.ClipboardManager
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
-
-private val night = darkColorScheme(background = Color(0xFF0A0E12), surface = Color(0xFF0C1115),
-    surfaceVariant = Color(0xFF172129), onSurfaceVariant = Color(0xFFAABAC3), onSurface = Color(0xFFC9D3DA),
-    primary = Color(0xFF4EE6A6), onPrimary = Color(0xFF04241A), error = Color(0xFFFF8B80))
-private val day = lightColorScheme(background = Color(0xFFE6E9E3), surface = Color(0xFFF6F7F3),
-    surfaceVariant = Color(0xFFE1E8E0), onSurfaceVariant = Color(0xFF46545C), onSurface = Color(0xFF1B2228),
-    primary = Color(0xFF1F6F54), onPrimary = Color(0xFFF6F7F3), error = Color(0xFFB3261E))
-
-internal enum class AppTheme(val label: String) { SYSTEM("System"), DARK("Dark"), LIGHT("Light") }
-
-@Composable
-internal fun DsdWebTheme(theme: AppTheme, content: @Composable () -> Unit) {
-    val dark = theme == AppTheme.DARK || (theme == AppTheme.SYSTEM && isSystemInDarkTheme())
-    MaterialTheme(colorScheme = if (dark) night else day, content = content)
-}
-
-@Composable
-internal fun ThemeAction(theme: AppTheme, onTheme: (AppTheme) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { open = true }) { Text("Theme") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for (option in AppTheme.entries) DropdownMenuItem(text = { Text(if (option == theme) "${option.label} (current)" else option.label) },
-                onClick = { onTheme(option); open = false })
-        }
-    }
-}
 
 @Composable
 internal fun ConnectionPage(state: ListeningState, saved: SavedAuthorizations?, invite: String, origin: String, theme: AppTheme, onTheme: (AppTheme) -> Unit,
     inputError: String, mode: ConnectionMode?, onInvite: (String) -> Unit, onOrigin: (String) -> Unit,
     onStart: () -> Unit, onScan: () -> Unit, onSaved: (ConnectionMode) -> Unit, onCancel: () -> Unit) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Image(painterResource(R.drawable.ic_eye_brand), contentDescription = null,
-                            modifier = Modifier.size(48.dp).background(night.background, CircleShape).padding(6.dp))
-                        Text("DSDWeb Remote", style = MaterialTheme.typography.headlineSmall,
-                            modifier = Modifier.weight(1f).semantics { heading() })
-                        ThemeAction(theme, onTheme)
+    val context = LocalContext.current
+    val feedback = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            FieldTopBar(theme, onTheme)
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(17.dp)) {
+                if (state.active) {
+                    FieldHeading(if (state.reconnecting) "Reconnecting" else "Connecting", state.receiver.takeIf { it.isNotBlank() })
+                    FieldPanel {
+                        PanelBar("Receiver connection")
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            FieldNote(state.status, feedback)
+                            FieldKey(if (state.reconnecting) "Stop reconnecting" else "Cancel connection", onClick = onCancel)
+                        }
                     }
-                    Text("Listen to a receiver you’ve been invited to.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (state.active) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(state.status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                        if (state.receiver.isNotBlank()) Text(state.receiver)
-                        OutlinedButton(onClick = onCancel) { Text("Cancel connection") }
-                    } else {
-                        if (state.status != INITIAL_CONNECTION_STATUS) Text(state.status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                        Text("Saved authorisations", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                        if (saved == null) Text("Checking saved access…")
-                        else {
-                            if (saved.storageUnavailable) Text("Some saved access could not be read.", color = MaterialTheme.colorScheme.error)
-                            if (saved.receivers.isEmpty()) Text("No authorised receivers saved yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            for (receiver in saved.receivers) Card(onClick = { onSaved(receiver.mode) }, modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(14.dp), verticalArrangement = Arrangement.Center) {
-                                    Text(receiver.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(receiver.mode.display, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    FieldHeading("Connect to a receiver", "Choose saved access or add a receiver with an invite.")
+                    if (state.status != INITIAL_CONNECTION_STATUS) FieldNote(state.status, feedback)
+                    FieldRule("Saved access")
+                    FieldPanel {
+                        when {
+                            saved == null -> FieldNote("Checking saved access…", Modifier.padding(12.dp))
+                            saved.receivers.isEmpty() -> FieldNote("No saved receivers. Use an invite to add your first receiver.", Modifier.padding(12.dp))
+                        }
+                        if (saved?.storageUnavailable == true) FieldNote("Some saved access could not be read.", Modifier.padding(12.dp), error = true)
+                        saved?.receivers?.forEachIndexed { index, receiver ->
+                            if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = androidx.compose.ui.semantics.Role.Button) { onSaved(receiver.mode) }.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FieldIcon(if (receiver.mode == ConnectionMode.INTERNET) Glyph.Globe else Glyph.Wifi)
+                                Column(Modifier.weight(1f)) {
+                                    Text(receiver.name, style = MaterialTheme.typography.titleMedium)
+                                    FieldLabel(if (receiver.mode == ConnectionMode.LAN) "Local network (LAN)" else receiver.mode.display)
+                                }
+                                FieldIcon(Glyph.Chevron)
+                            }
+                        }
+                    }
+                    if (saved?.pendingInternet == true) FieldKey("Resume pending Internet invite") { onSaved(ConnectionMode.INTERNET) }
+                    FieldPanel {
+                        PanelBar("Add a receiver")
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FieldLabel("Invite key or link", Modifier.weight(1f))
+                                FieldKey("Paste") {
+                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                    clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                                        ?.let { it.text?.toString() ?: it.uri?.toString() }?.let(onInvite)
                                 }
                             }
-                            if (saved.pendingInternet) OutlinedButton(onClick = { onSaved(ConnectionMode.INTERNET) }) { Text("Resume pending Internet invite") }
+                            OutlinedTextField(invite, onInvite, Modifier.fillMaxWidth(), label = { Text("Internet or LAN invite") },
+                                minLines = 2, maxLines = 4, isError = inputError.isNotBlank())
+                            if (mode == null) FieldNote("Paste here or scan the invite’s QR code.")
+                            else FieldLabel("${mode.display} invite")
+                            if (mode == ConnectionMode.LAN) OutlinedTextField(origin, onOrigin, Modifier.fillMaxWidth(),
+                                label = { Text("Browser origin (optional)") }, singleLine = true,
+                                supportingText = { Text("Enter the configured origin if the receiver uses a separately hosted browser app.") })
+                            if (inputError.isNotBlank()) FieldNote(inputError, feedback, error = true)
+                            FieldKey("Start listening", Modifier.fillMaxWidth(), enabled = invite.isNotBlank(), primary = true, onClick = onStart)
                         }
-                        HorizontalDivider()
-                        Text("Add a receiver", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                        Text("Paste an invite key or link, or scan its QR code.")
-                        OutlinedTextField(value = invite, onValueChange = onInvite, modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Internet or LAN invite or link") }, minLines = 2, maxLines = 4)
-                        if (mode != null) Text("${mode.display} invite")
-                        if (mode == ConnectionMode.LAN) OutlinedTextField(value = origin, onValueChange = onOrigin,
-                            modifier = Modifier.fillMaxWidth(), label = { Text("Browser origin (optional)") }, singleLine = true,
-                            supportingText = { Text("Enter the configured origin if the receiver uses a separately hosted browser app.") })
-                        if (inputError.isNotBlank()) Text(inputError, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                            color = MaterialTheme.colorScheme.error)
-                        Button(enabled = invite.isNotBlank(), onClick = onStart) { Text("Start listening") }
                     }
                 }
-                if (!state.active) Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), horizontalArrangement = Arrangement.End) {
-                    FloatingActionButton(onClick = onScan, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary) {
-                        Icon(painterResource(R.drawable.ic_scan_qr), contentDescription = "Scan invite QR")
+            }
+            if (!state.active) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        FieldNote("Have a QR invite?", Modifier.weight(1f))
+                        Button(onScan, Modifier.heightIn(min = 54.dp), shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                            Icon(painterResource(R.drawable.ic_scan_qr), null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Scan QR", style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             }
         }
+    }
 }

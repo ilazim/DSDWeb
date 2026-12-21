@@ -44,12 +44,16 @@ internal data class ListeningState(
     val opusSamples: Long = 0,
     val muted: Boolean = false,
     val settled: Boolean = false,
+    val reconnecting: Boolean = false,
     val detail: ReceiverData = ReceiverData(),
     val choice: ReceiveChoice = ReceiveChoice(),
     val bandwidth: Bandwidth = Bandwidth.LOW,
     val volume: Float = 1f,
     val actionBusy: Boolean = false,
     val actionStatus: String = "",
+    val actionError: Boolean = false,
+    val audibleCallIds: Set<String> = emptySet(),
+    val playing: Boolean = false,
 )
 
 class ListeningService : Service() {
@@ -126,6 +130,8 @@ class ListeningService : Service() {
         fun history(more: Boolean) = loadHistory(more)
         fun receiver(id: String) = switchReceiver(id)
         fun control(command: String, value: Long? = null) = sendControl(command, value)
+        fun mode(target: ReceiverTarget, mode: String) = configureDecoder(target, "session.set_mode", mode = mode)
+        fun simultaneous(target: ReceiverTarget, enabled: Boolean) = configureDecoder(target, "session.set_simultaneous", enabled = enabled)
         fun lock(action: String) = changeLock(action)
     }
 
@@ -268,7 +274,7 @@ class ListeningService : Service() {
         var failures = 0
         while (true) {
             try {
-                update(ListeningState(active = true, status = "Connecting to the ${target.mode.display} receiver…", receiver = target.label,
+                update(ListeningState(active = true, status = "Connecting to the ${target.mode.display} receiver…", receiver = target.label, reconnecting = failures > 0,
                     muted = !wantsPlayback, choice = choice, bandwidth = bandwidth, volume = volume))
                 RtcPeer(factory, target.iceServers()).use { connection ->
                     peer = connection
@@ -277,6 +283,7 @@ class ListeningService : Service() {
                     update(stateValue.value.copy(status = "Opening the WebRTC route…"))
                     connection.complete(answer)
                     update(stateValue.value.copy(status = "Verifying receiver access…"))
+                    var watchedControls: ReceiverTarget? = null
                     val session = RemoteSession(connection, object : SessionListener {
                         override suspend fun admitted(role: Role) {
                             admit?.invoke()
@@ -300,7 +307,7 @@ class ListeningService : Service() {
                             val detail = if (current.role == null) current.detail else ReceiverData(
                                 target = current.detail.target, receivers = current.detail.receivers)
                             if (current.role != null) actionJob?.cancel()
-                            update(current.copy(status = status, role = role, talkgroups = emptyList(), opusSamples = samples, settled = true,
+                            update(current.copy(status = status, role = role, talkgroups = emptyList(), audibleCallIds = emptySet(), opusSamples = samples, settled = true, reconnecting = false,
                                 detail = detail, actionBusy = false, actionStatus = ""))
                         }
 
@@ -308,7 +315,7 @@ class ListeningService : Service() {
                             if (bandwidth == Bandwidth.TEXT) return
                             if (this@ListeningService.calls == calls) return
                             this@ListeningService.calls = calls
-                            update(stateValue.value.copy(talkgroups = calls.map { it.group }.distinct()))
+                            update(stateValue.value.copy(talkgroups = calls.map { it.group }.distinct(), audibleCallIds = calls.mapNotNull { it.callId }.toSet()))
                         }
 
                         override fun opusSamples(samples: Long) {
@@ -324,7 +331,7 @@ class ListeningService : Service() {
                                 calls = emptyList()
                                 val current = stateValue.value
                                 if (current.role?.hasAudio == true) stateValue.value = current.copy(
-                                    opusSamples = 0, talkgroups = emptyList(), status = if (bandwidth == Bandwidth.TEXT)
+                                    opusSamples = 0, talkgroups = emptyList(), audibleCallIds = emptySet(), status = if (bandwidth == Bandwidth.TEXT)
                                         "Connected in text-only mode." else "Waiting for Opus audio…")
                             }
                             else peer?.setVolume(volume)
@@ -335,7 +342,21 @@ class ListeningService : Service() {
                         override fun frame(frame: JsonObject, role: Role) {
                             val current = stateValue.value
                             val detail = current.detail.update(frame, role, bandwidth)
-                            if (detail != current.detail) stateValue.value = current.copy(detail = detail)
+                            if (detail != current.detail) {
+                                val changedTarget = current.detail.controlTarget != null && current.detail.controlTarget != detail.controlTarget
+                                stateValue.value = current.copy(detail = detail, actionStatus = if (changedTarget) "" else current.actionStatus)
+                            }
+                            val selected = detail.controlTarget
+                            val liveSession = remote
+                            if (frame.label("type") == "health" && liveSession != null && selected != null && selected != watchedControls &&
+                                role.permissions.any { it.startsWith("control.") }) {
+                                watchedControls = selected
+                                scope.launch {
+                                    // Old hosts reply unknown_command. Keep their original health and control behavior.
+                                    try { liveSession.request("request") { put("command", "receiver.watch_controls"); put("target", selected.json()) } }
+                                    catch (_: RemoteFailure) { }
+                                }
+                            }
                         }
 
                         override fun spectrum(frame: ByteArray) {
@@ -356,7 +377,7 @@ class ListeningService : Service() {
                 resetOutput()
                 if (failure.reason == Failure.REVOKED) withContext(NonCancellable) { target.revoke() }
                 if (!failure.retryable || admit != null || failures >= RETRY_DELAYS.size) throw failure
-                update(ListeningState(active = true, status = "${failure.message} Reconnecting…", receiver = target.label,
+                update(ListeningState(active = true, status = "${failure.message} Reconnecting…", receiver = target.label, reconnecting = true,
                     muted = !wantsPlayback, choice = choice, bandwidth = bandwidth, volume = volume))
                 val backoff = RETRY_DELAYS[failures++]
                 delay(if (failure.reason == Failure.BUSY && target.mode == ConnectionMode.INTERNET) maxOf(backoff, 8_000) else backoff)
@@ -448,30 +469,65 @@ class ListeningService : Service() {
         val current = stateValue.value
         val target = current.detail.controlTarget ?: return
         val health = current.detail.health ?: return
-        if (health.busy || (current.detail.lockHolder != null && !current.detail.lockIsMine)) return
+        if ((health.busy && !(command == "quit" && health.recovery == "retrying")) ||
+            (current.detail.lockHolder != null && !current.detail.lockIsMine)) return
         val allowed = when (command) {
             "rtl_set_freq" -> canTune(current) && value != null && value in 1..MAX_RECEIVER_HZ
             "trunk_set" -> canTrunk(current) && value in setOf(0L, 1L)
             "tg_hold_set" -> canTrunk(current) && value != null && value in 0L..0xffffffL
             "session.start" -> canManageSession(current) && health.armed && !health.up
-            "quit" -> canManageSession(current) && health.up
+            "quit" -> canManageSession(current) && (health.up || health.recovery == "retrying")
             else -> false
         }
         if (!allowed) return
-        action { session -> session.request("request") {
-            put("command", command); put("target", target.json())
-            if (value != null) putJsonObject("params") { put("value", value) }
-        } }
+        action { session ->
+            session.request("request") {
+                put("command", command); put("target", target.json())
+                if (value != null) putJsonObject("params") { put("value", value) }
+            }
+            val refreshed = stateValue.value
+            if (remote == session && refreshed.detail.controlTarget == target) {
+                val detail = if (command == "tg_hold_set") refreshed.detail.copy(heldTalkgroup = value?.takeIf { it > 0 }) else refreshed.detail
+                val status = when (command) {
+                    "rtl_set_freq" -> "Tune request accepted."
+                    "trunk_set" -> "Trunk following request accepted."
+                    "tg_hold_set" -> if (value == 0L) "Release request accepted." else "Talkgroup hold request accepted."
+                    else -> "Decoder session updated."
+                }
+                stateValue.value = refreshed.copy(detail = detail, actionStatus = status)
+            }
+        }
+    }
+
+    private fun configureDecoder(target: ReceiverTarget, command: String, mode: String? = null, enabled: Boolean? = null) {
+        val current = stateValue.value
+        val health = current.detail.health ?: return
+        if (current.detail.controlTarget != target || !canConfigureDecoder(current)) return
+        if (mode != null && (mode !in health.modes || mode == health.decoderMode)) return
+        if (enabled != null && (health.simultaneous == null || enabled == health.simultaneous.enabled)) return
+        action { session ->
+            session.request("request") {
+                put("command", command); put("target", target.json())
+                putJsonObject("params") {
+                    if (mode != null) { put("mode", mode); put("idleOnly", true) }
+                    if (enabled != null) put("enabled", enabled)
+                }
+            }
+            val refreshed = stateValue.value
+            if (remote == session && refreshed.detail.controlTarget == target) {
+                stateValue.value = refreshed.copy(actionStatus = "Saved on the host for the next start.")
+            }
+        }
     }
 
     private fun action(run: suspend (RemoteSession) -> Unit) {
         val session = remote ?: return
         if (actionJob?.isActive == true) return
-        stateValue.value = stateValue.value.copy(actionBusy = true, actionStatus = "")
+        stateValue.value = stateValue.value.copy(actionBusy = true, actionStatus = "", actionError = false)
         actionJob = scope.launch {
             try { run(session) }
             catch (error: RemoteFailure) {
-                if (remote == session) stateValue.value = stateValue.value.copy(actionStatus = error.message.orEmpty())
+                if (remote == session) stateValue.value = stateValue.value.copy(actionStatus = error.message.orEmpty(), actionError = true)
             } finally {
                 if (remote == session) stateValue.value = stateValue.value.copy(actionBusy = false)
             }
@@ -576,6 +632,9 @@ class ListeningService : Service() {
             wantsPlayback && bandwidth != Bandwidth.TEXT && (audioAuthorized || stateValue.value.role == null) -> PlaybackState.STATE_BUFFERING
             else -> PlaybackState.STATE_PAUSED
         }
+        val current = stateValue.value
+        val playing = playback == PlaybackState.STATE_PLAYING
+        if (current.playing != playing) stateValue.value = current.copy(playing = playing)
         val privateLabels = if (playback == PlaybackState.STATE_PLAYING && power.isInteractive && !keyguard.isKeyguardLocked) mediaLabels(calls) else null
         val card = MediaCard(playback, wantsPlayback, privateLabels ?: genericLabels)
         if (card == lastMediaState) return

@@ -64,6 +64,8 @@ export class HostConnection {
   #lastReceiveUpdate = -Infinity;
   #receiver: string;
   #sentReceiverContext = false;
+  #extendedControls = false;
+  #lastHealth?: Parameters<HostConnection['publishHealth']>[0];
   #report?: ClientReport;
   #receiverRevision = 0;
   #preferencesByReceiver = new Map<string, ReceivePreferences>();
@@ -239,6 +241,7 @@ export class HostConnection {
     const stillThere = receivers.list().some((entry) => entry.id === this.#receiver);
     if (!stillThere || !mayChooseReceiver(role, this.#receiver, receivers.defaultId)) {
       this.#receiver = receivers.defaultId;
+      this.#lastHealth = undefined;
       this.#receiverRevision++;
       this.#recordings.reset();
       this.#report = undefined;
@@ -267,10 +270,15 @@ export class HostConnection {
   /** Sends the health of the receiver serving this client. */
   publishHealth(health: Omit<Extract<HostMessage, { type: 'health' }>, 'v' | 'type' | 'receiver' | 'controls'> & { name: string; controls?: ReceiverControls }): boolean {
     if (this.#state !== 'ready' || !this.#role) return false;
+    this.#lastHealth = health;
     const { name, controls, ...rest } = health;
+    const session = controls?.session;
     const visible = {
       ...(controls?.gainPpm && hasPermission(this.#role, 'control.tune') && { gainPpm: true }),
-      ...(controls?.session && hasPermission(this.#role, 'control.session') && { session: controls.session }),
+      ...(this.#extendedControls && controls?.standard === false && hasControl(this.#role) && { standard: false as const }),
+      ...(session && hasPermission(this.#role, 'control.session') && { session: this.#extendedControls ? session : {
+        armed: session.armed, busy: session.busy, iq: session.iq, mode: session.mode,
+      } }),
     };
     return this.#send({ ...envelope('health'), receiver: { id: this.#receiver, name }, ...rest, ...(Object.keys(visible).length && { controls: visible }) });
   }
@@ -286,6 +294,7 @@ export class HostConnection {
     }
     if (id !== this.#receiver) {
       this.#receiver = id;
+      this.#lastHealth = undefined;
       this.#receiverRevision++;
       this.#recordings.reset();
       this.#report = undefined;
@@ -520,6 +529,15 @@ export class HostConnection {
   async #request(role: Role, message: Extract<ClientMessage, { type: 'request' }>) {
     const { id, command } = message;
     const clientKey = this.#clientKey;
+    // Old v1 clients validate health strictly. They keep the original shape unless they opt in.
+    if (command === 'receiver.watch_controls') {
+      if (!hasControl(role)) return this.#reply(id, false, { code: 'denied', message: 'not permitted' });
+      if (message.params !== undefined) return this.#reply(id, false, { code: 'invalid_params', message: 'invalid parameters' });
+      if (!this.#matchesTarget(message.target, true)) return this.#reply(id, false, { code: 'denied', message: 'receiver selection changed' });
+      this.#extendedControls = true;
+      if (this.#lastHealth) this.publishHealth(this.#lastHealth);
+      return this.#reply(id, true);
+    }
     if (this.#pending >= limits.pendingRequests) return this.#reply(id, false, { code: 'busy', message: 'too many requests' });
     const decision = decideCommand(role, command, message.params);
     if (!decision.allowed) {
@@ -534,7 +552,8 @@ export class HostConnection {
     }
     // Check the lock of the validated receiver before allowing any control command.
     const lock = this.#lockOf();
-    if (lock && control && !lock.guard(clientKey, this.#label())) {
+    const explicitLock = command === 'session.set_simultaneous' || (command === 'session.set_mode' && decision.params?.idleOnly === true);
+    if ((explicitLock && lock?.snapshot().holder?.clientKey !== clientKey) || (lock && control && !lock.guard(clientKey, this.#label()))) {
       this.#options.audit?.({ type: 'denied', clientKey, command, reason: 'locked' });
       return this.#reply(id, false, { code: 'locked', message: 'another client holds the control lock' });
     }

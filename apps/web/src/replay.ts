@@ -8,7 +8,7 @@ import { lanePolicy, sessionPolicy, usePolicy } from './follow-policy';
 import { selectedSessionKeys } from './keys-store';
 import { defaultReceiverId } from '@dsdweb/remote';
 import { forwardTelemetry, hostAudio, liveHostService, refreshHostReceiverControls, registerHostReceiver, setHostReceiverState } from './remote-host';
-import { appendLog, grantedFrequencies, LOG_LIMIT, receive, startReceiver, useReceiver, type ReceiverCall } from './receiver-store';
+import { appendLog, grantedFrequencies, LOG_LIMIT, receive, startReceiver, useReceiver, type ReceiverCall, type ReplayState } from './receiver-store';
 import { createCallRecorder } from './recordings';
 import { prepareReceiverLanes, supportsReceiverLanes, type SpanDecodeOptions } from './receiver-lanes';
 import { selectedMap, useLists } from './lists-store';
@@ -52,7 +52,14 @@ function hasTaggedAudio(feed: ReturnType<typeof hostAudio.forReceiver>): feed is
 export interface RemoteSource {
   kind: 'wav' | 'iq' | 'rtl-sdr';
   read(): Promise<EngineInput>;
-  connect?(): Promise<RtlSdrInput>;
+  connect?(simultaneous?: boolean): Promise<RtlSdrInput>;
+}
+
+export const receiverIdle = (phase: ReplayState) => phase === 'Ready' || phase === 'Stopped' || phase === 'Replay complete' || phase === 'Failed';
+
+export function spanOptions(mode: VoiceMode, enabled: boolean, modulation: 'c4fm' | 'cqpsk'): SpanDecodeOptions | undefined {
+  if (!enabled || !supportsReceiverLanes(mode)) return;
+  return { modulation: mode === 'p25-phase2' ? 'cqpsk' : mode === 'p25-phase1' ? modulation : undefined };
 }
 
 export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main receiver', store = useReceiver) {
@@ -102,6 +109,10 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
   const [mode, setMode] = useState<VoiceMode>('auto');
   const decodeMode = useRef<VoiceMode>('auto');
   const changing = useRef(false);
+  const spanEnabled = useRef(false);
+  const spanModulation = useRef<'c4fm' | 'cqpsk'>('c4fm');
+  const [simultaneous, setSimultaneousState] = useState(false);
+  const [modulation, setModulationState] = useState<'c4fm' | 'cqpsk'>('c4fm');
   const listOverrides = useRef(new Map<'import_group_list' | 'import_channel_map', string | null>());
   function currentLanePolicy() {
     const policy = lanePolicy();
@@ -449,6 +460,18 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     refreshHostReceiverControls(id);
   }
 
+  function setSimultaneous(enabled: boolean) {
+    if (changing.current || !receiverIdle(store.getState().phase)) return;
+    spanEnabled.current = enabled;
+    setSimultaneousState(enabled);
+    refreshHostReceiverControls(id);
+  }
+
+  function setModulation(value: 'c4fm' | 'cqpsk') {
+    spanModulation.current = value;
+    setModulationState(value);
+  }
+
   async function applyList(command: ApiCommand, name: 'import_group_list' | 'import_channel_map', csv: string | null) {
     const reply = csv === null ? await command(`${name}_clear`) : await command(name, { csv });
     if (!reply.ok) throw new Error(reply.error.message);
@@ -502,7 +525,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       if (!stillAllowed && source?.kind === 'rtl-sdr' && source.device.serialNumber) usbSession.current = { source, mode, attempts: 0, span };
       const started = await decode(input, mode, current, check, span);
       if (stillAllowed && started && liveInput.current === source && source?.kind === 'rtl-sdr' && source.device.serialNumber) {
-        usbSession.current = { source, mode, attempts: 0 };
+        usbSession.current = { source, mode, attempts: 0, span };
       }
       return started;
     } catch (error) {
@@ -546,10 +569,16 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     const phase = store.getState().phase;
     const source = liveInput.current;
     const config = armed.current;
+    const spans = config?.kind === 'rtl-sdr' && id === defaultReceiverId && supportsReceiverLanes(decodeMode.current);
+    const iq = config?.kind === 'iq' || config?.kind === 'rtl-sdr';
     return {
       gainPpm: phase === 'Decoding' && (source?.kind === 'rtl-sdr' || (source?.kind === 'bridge' && source.options.mode === 'rtl-tcp')),
-      session: { armed: !!config, busy: changing.current || phase === 'Starting' || phase === 'Stopping',
-        iq: config?.kind === 'iq' || config?.kind === 'rtl-sdr', mode: decodeMode.current },
+      ...(spanSession.current && { standard: false as const }),
+      session: { armed: !!config, busy: changing.current || phase === 'Starting' || phase === 'Stopping' || phase === 'Recovering RTL-SDR',
+        idle: !changing.current && receiverIdle(phase), iq, mode: decodeMode.current,
+        ...(config && { modes: Object.entries(voiceModes).filter(([, preset]) => iq || !('requiresIq' in preset)).map(([mode]) => mode) }),
+        ...(spans && { simultaneous: { enabled: spanEnabled.current, active: phase === 'Decoding' && !!spanSession.current } }),
+      },
     };
   }
 
@@ -559,9 +588,16 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     const recovering = phase === 'Recovering RTL-SDR';
     if (!stillAllowed()) throw new Error('Remote control is no longer authorized.');
     if (changing.current || phase === 'Starting' || phase === 'Stopping') throw new Error('The receiver is busy.');
+    if (command === 'session.set_simultaneous') {
+      if (!receiverIdle(phase) || armed.current?.kind !== 'rtl-sdr' || id !== defaultReceiverId || !supportsReceiverLanes(decodeMode.current)
+        || typeof params?.enabled !== 'boolean') throw new Error('Simultaneous trunking is unavailable.');
+      setSimultaneous(params.enabled);
+      return { status: params.enabled ? 'enabled' : 'disabled' };
+    }
     if (command === 'session.start' || command === 'session.set_mode' || command === 'quit') {
       const config = armed.current;
       const preset = command === 'session.set_mode' ? params?.mode as VoiceMode : decodeMode.current;
+      if (command === 'session.set_mode' && params?.idleOnly === true && !receiverIdle(phase)) throw new Error('The receiver is not idle.');
       if (command === 'quit' ? !running && !recovering : !config || !Object.hasOwn(voiceModes, preset)
         || ('requiresIq' in voiceModes[preset] && config.kind === 'wav') || (command === 'session.start' && (running || recovering))) {
         throw new Error('This session change is unavailable.');
@@ -581,7 +617,9 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
           selectMode(preset);
           return { status: 'configured' };
         }
-        if (!await start(config.read, preset, config.connect, undefined, canStart)) throw new Error('Decoder did not start.');
+        const span = id === defaultReceiverId && config.kind === 'rtl-sdr' ? spanOptions(preset, spanEnabled.current, spanModulation.current) : undefined;
+        const connect = config.connect;
+        if (!await start(config.read, preset, connect && (() => connect(Boolean(span))), span, canStart)) throw new Error('Decoder did not start.');
         return { status: 'started' };
       } finally {
         changing.current = false;
@@ -642,7 +680,8 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     return reply;
   }
 
-  return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource }, audio: engine.audio, audioError, visuals, live, diagnosticRadio, command: receiverCommand,
+  return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource, simultaneous, setSimultaneous, modulation, setModulation },
+    audio: engine.audio, audioError, visuals, live, diagnosticRadio, command: receiverCommand,
     spanPlayback: { mode: selectedPlayback, setMode(next: PlaybackMode) { playbackMode.current = next; setSelectedPlayback(next); } },
     spanControls: {
       hold(tg: number | null) { spanSession.current?.lanes?.setPolicy({ hold: tg }); },
