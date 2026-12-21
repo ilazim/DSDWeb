@@ -4,6 +4,7 @@ import { Account } from './account-panel';
 import { defaultAdapter } from './account-sync';
 import { ActivityPanel } from './activity-panel';
 import { AudioPanel } from './audio-panel';
+import { BrandMark } from './brand-mark';
 import { HeardPage } from './heard-page';
 import { loadHeard } from './heard-store';
 import { KeysPage } from './keys-page';
@@ -110,7 +111,7 @@ export function App() {
   return (
     <div className="app" data-tab={tab}>
       <header className="topbar">
-        <h1 className="wordmark">DSDWEB</h1>
+        <h1 className="wordmark"><BrandMark />DSDWEB</h1>
         <div className="tabs" role="tablist" aria-label="Sections">
           {tabs.map(({ id, label }, index) => (
             <button key={id} id={`tab-${id}`} type="button" role="tab" aria-selected={tab === id} aria-controls={`panel-${id}`}
