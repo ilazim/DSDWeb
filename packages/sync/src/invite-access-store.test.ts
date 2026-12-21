@@ -42,6 +42,23 @@ test('a stale credential cannot overwrite a newer one when remembering a receive
   } finally { store.close(); }
 });
 
+test('receiver invite access survives reload and does not replace a legacy grant', async () => {
+  const receiver = { key: 'same-key', host: joined.host_key, label: 'Roof', endpoint: 'https://receiver.test:8766', expires: null };
+  const first = await openInviteAccessStore();
+  const grant = await first.prepare(receiver.key);
+  await first.remember(grant, joined);
+  await first.receiverInvites.remember(receiver);
+  first.close();
+  const second = await openInviteAccessStore();
+  try {
+    expect(await second.receiverInvites.get(receiver.key)).toEqual(receiver);
+    expect(await second.receiverInvites.list()).toContainEqual(receiver);
+    await second.receiverInvites.forget(receiver.key);
+    expect(await second.receiverInvites.get(receiver.key)).toBeUndefined();
+    expect(await second.get(receiver.key)).toEqual({ ...grant, receiver: joined });
+  } finally { second.close(); }
+});
+
 test('invite access calls only the anonymous RPCs, with the secret as an argument', async () => {
   const rpc = vi.fn(async (_name: string, _args: Record<string, string>) => ({ data: joined, error: null }));
   const access = createInviteAccess({ rpc } as unknown as SupabaseClient);

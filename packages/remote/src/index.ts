@@ -22,6 +22,7 @@ export {
 export type { SignalSender } from './signaling';
 export { InviteSignaling } from './invite-signaling';
 export { createInvite, decodeInvite, invitePrefix, inviteRoleIds, lanPairingEndpoint, maxInviteText, type Invite } from './invite';
+export { createReceiverInvite, decodeReceiverInvite, receiverInvitePrefix, type ReceiverInvite } from './invite';
 export { lanClientSignaling, serveLanMailbox } from './lan-signaling';
 export * from './roles';
 export * from './lock';

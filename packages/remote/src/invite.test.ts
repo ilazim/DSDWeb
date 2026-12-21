@@ -2,14 +2,14 @@
 import { describe, expect, test } from 'vitest';
 import { fromBase64Url, toBase64Url } from './encoding';
 import { generateIdentity } from './identity';
-import { createInvite, decodeInvite } from './invite';
+import { createInvite, createReceiverInvite, decodeInvite, decodeReceiverInvite, receiverInvitePrefix } from './invite';
 import { decodePairOffer, encodePairOffer } from './pairing';
 
 const prefix = 'dsdweb-invite1.';
-const edit = (text: string, change: (value: Record<string, unknown>) => void) => {
-  const value = JSON.parse(new TextDecoder().decode(fromBase64Url(text.slice(prefix.length)))) as Record<string, unknown>;
+const edit = (text: string, change: (value: Record<string, unknown>) => void, kind = prefix) => {
+  const value = JSON.parse(new TextDecoder().decode(fromBase64Url(text.slice(kind.length)))) as Record<string, unknown>;
   change(value);
-  return prefix + toBase64Url(new TextEncoder().encode(JSON.stringify(value)));
+  return kind + toBase64Url(new TextEncoder().encode(JSON.stringify(value)));
 };
 
 describe('invite', () => {
@@ -63,6 +63,34 @@ describe('invite', () => {
     const { text, invite } = await createInvite(host, { role: 'listener', label: 'Roof receiver', ttlMs: null });
     expect(await decodeInvite(text, Number.MAX_SAFE_INTEGER)).toEqual({ ...invite, expires: null });
     await expect(decodeInvite(edit(text, (value) => { value.e = 1000; }), 500)).rejects.toThrow(/altered/);
+  });
+});
+
+describe('receiver invite', () => {
+  const endpoint = 'https://receiver.example:8766';
+  const mailbox = '2c1743bb-0db8-45cf-9b01-ec863b85b8dc';
+
+  test('round-trips either or both routes with a single invite ID', async () => {
+    const host = await generateIdentity();
+    for (const routes of [{ endpoint }, { mailbox }, { endpoint, mailbox }]) {
+      const { invite, text } = await createReceiverInvite(host, { role: 'listener', label: 'Bench receiver', ttlMs: null, ...routes });
+      expect(await decodeReceiverInvite(text)).toEqual(invite);
+      expect(invite).toMatchObject({ host: host.publicKey, id: expect.any(String), expires: null, ...routes });
+      await expect(decodeInvite(text)).rejects.toThrow(/not a DSDWeb invite/);
+    }
+    await expect(createReceiverInvite(host, { role: 'listener', label: 'No routes' })).rejects.toThrow(/route/);
+    await expect(createReceiverInvite(host, { role: 'listener', label: 'Bad bridge', endpoint: 'http://receiver.example' })).rejects.toThrow(/HTTPS/);
+    await expect(createReceiverInvite(host, { role: 'listener', label: 'Bad mailbox', mailbox: 'https://other.example/' })).rejects.toThrow();
+  });
+
+  test('rejects a changed route, a version swap and an expired invite', async () => {
+    const host = await generateIdentity();
+    const { text } = await createReceiverInvite(host, { role: 'listener', label: 'Bench receiver', endpoint, mailbox, now: 1000, ttlMs: 1000 });
+    await expect(decodeReceiverInvite(edit(text, (v) => { v.a = 'https://other.example'; }, receiverInvitePrefix), 1500)).rejects.toThrow(/altered/);
+    await expect(decodeReceiverInvite(edit(text, (v) => { delete v.m; }, receiverInvitePrefix), 1500)).rejects.toThrow(/altered/);
+    const legacy = edit(text, (v) => { v.v = 1; delete v.m; }, receiverInvitePrefix).replace(receiverInvitePrefix, prefix);
+    await expect(decodeInvite(legacy, 1500)).rejects.toThrow(/altered/);
+    await expect(decodeReceiverInvite(text, 2000)).rejects.toThrow(/expired/);
   });
 });
 

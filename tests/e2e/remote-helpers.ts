@@ -155,8 +155,19 @@ export async function enterInvite(client: Page, invite: string) {
 
 /** Shares one key; a paste starts the connection with no further action on either device. */
 export async function pair(host: Page, client: Page, role: string, name: string, viaLink = false, uses?: number) {
+  return pairLan(host, client, role, name, { viaLink, uses });
+}
+
+export async function pairReceiverInvite(host: Page, client: Page, name: string) {
+  return pairLan(host, client, 'Listener', name, { viaLink: true, receiverInvite: true });
+}
+
+async function pairLan(host: Page, client: Page, role: string, name: string, { viaLink, uses, receiverInvite }: {
+  viaLink?: boolean; uses?: number; receiverInvite?: boolean;
+}) {
   await openShare(host);
   await setupLan(host, client);
+  if (receiverInvite) await host.getByLabel('Receiver invite (LAN only)').check();
   await host.getByLabel('Invite role').selectOption({ label: role });
   await host.getByLabel('Receiver name', { exact: true }).fill('Roof receiver');
   if (uses !== undefined) await host.getByLabel('Invite uses').fill(String(uses));
@@ -166,7 +177,7 @@ export async function pair(host: Page, client: Page, role: string, name: string,
   await host.getByRole('button', { name: 'Create invite' }).click();
   await expect(invitebox).not.toHaveValue(before);
   const invite = await invitebox.inputValue();
-  expect(invite).toMatch(/^dsdweb-invite1\./);
+  expect(invite).toMatch(receiverInvite ? /^dsdweb-invite2\./ : /^dsdweb-invite1\./);
   await expect(host.getByRole('img', { name: 'Invite QR code' })).toBeVisible();
 
   if (await client.getByRole('tab', { name: 'Remote' }).isVisible()) {
