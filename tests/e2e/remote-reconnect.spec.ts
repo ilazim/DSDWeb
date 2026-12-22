@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
+import { execFile } from 'node:child_process';
+import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { enterInvite, expectConnected, forceTransportFailure, openApp, openShare, pair, pairReceiverInvite, setupLan } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
 
@@ -146,6 +149,99 @@ test('a hosted-only unified invite tries direct before optional TURN on the same
       expect(urls?.[1]).toContain('turn:relay.example.test:3478?transport=udp');
     }
     await expect(host.page.getByRole('table', { name: 'Open invites' })).toContainText('1/1');
+  } finally {
+    await Promise.all([host.context.close(), client.context.close()]);
+    await backend.close();
+  }
+});
+
+test('issued hosted receiver access survives an issuer rollback and can still be revoked', async ({ browser }, info) => {
+  test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses isolated local mailboxes and the local rollback build.');
+  const url = String(info.config.metadata.previewURL);
+  const rollback = '/issuer-rollback/';
+  // Build with the actual flag off. Serve below the same origin so the rollback retains IndexedDB and saved identity.
+  await promisify(execFile)(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--base', rollback,
+    '--outDir', `out/e2e${rollback}`, '--emptyOutDir'], {
+    cwd: resolve('apps/web'), windowsHide: true,
+    env: { ...process.env, VITE_DSDWEB_UNIFIED_INVITES: 'off', VITE_DSDWEB_INTERNET: 'on', VITE_DSDWEB_ACCOUNTS: 'off',
+      VITE_SUPABASE_URL: 'https://dsdweb-rpc.test', VITE_SUPABASE_ANON_KEY: 'sb_publishable_local_e2e' },
+  });
+
+  const backend = await hostedTestBackend();
+  const [host, client] = await Promise.all([
+    openApp(browser, `${url}${rollback}`, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept),
+  ]);
+  const legacyIssuer = host.page.getByRole('button', { name: 'Create invite link', exact: true });
+  const mailboxRequests: string[] = [];
+  let registrationLookups = 0;
+  host.context.on('request', (request) => {
+    const rpc = new URL(request.url()).pathname.split('/').at(-1);
+    if (rpc?.startsWith('remote_receiver_')) mailboxRequests.push(rpc);
+    if (rpc === 'remote_host_receiver') registrationLookups++;
+  });
+  try {
+    await host.page.getByRole('tab', { name: 'Share' }).click();
+    await host.page.getByLabel('Internet receiver name').fill('Rollback fixture');
+    await host.page.getByRole('button', { name: 'Register this receiver' }).click();
+    await host.page.getByLabel('Share this receiver').check();
+    await expect(legacyIssuer).toBeEnabled();
+    // A registered legacy-only host still performs just the legacy registration lookup after reload.
+    registrationLookups = 0;
+    await host.page.reload();
+    await host.page.getByRole('tab', { name: 'Share' }).click();
+    await host.page.getByLabel('Share this receiver').check();
+    await expect(legacyIssuer).toBeEnabled();
+    await host.page.waitForResponse((response) => response.url().endsWith('/rpc/remote_host_take_offers'));
+    expect(registrationLookups).toBe(1);
+    expect(mailboxRequests).toEqual([]);
+
+    await host.page.goto(url);
+    await openShare(host.page);
+    await host.page.getByLabel('Share this receiver').check();
+    await expect(host.page.getByText('Internet route ready.')).toBeVisible();
+    await host.page.getByLabel('Receiver name', { exact: true }).fill('Saved receiver');
+    await host.page.getByRole('button', { name: 'Create invite', exact: true }).click();
+    const key = await host.page.getByLabel('Invite text').inputValue();
+    await client.page.getByLabel('Device name').fill('Saved device');
+    await enterInvite(client.page, key);
+    await expectConnected(client.page, host.page);
+    const member = host.page.getByRole('table', { name: 'Members', exact: true }).getByRole('row', { name: /Saved device/ });
+    const memberKey = await member.locator('[title]').getAttribute('title');
+    await expect(host.page.getByRole('table', { name: 'Open invites' })).toContainText('1/1');
+    await client.page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+
+    await host.page.goto(`${url}${rollback}`);
+    await host.page.getByRole('tab', { name: 'Share' }).click();
+    await host.page.getByLabel('Share this receiver').check();
+    await expect(legacyIssuer).toBeEnabled();
+    await client.page.goto(`${url}${rollback}?remote=1`);
+    const reconnect = client.page.getByRole('button', { name: 'Reconnect to Saved receiver' });
+    await reconnect.click();
+    await expectConnected(client.page, host.page);
+    await expect(member.locator('[title]')).toHaveAttribute('title', memberKey!);
+    await expect(host.page.getByRole('table', { name: 'Open invites' })).toContainText('1/1');
+    await expect(legacyIssuer).toBeVisible();
+
+    let allowCleanup = false;
+    await host.page.route('**/rpc/remote_receiver_revoke', (route) => allowCleanup ? route.fallback()
+      : route.fulfill({ status: 503, json: { message: 'Fixture unavailable' } }));
+    const revokeRpc = (url: string) => url.endsWith('/rpc/remote_receiver_revoke');
+    const failedCleanup = host.page.waitForResponse((response) => response.status() === 503 && revokeRpc(response.url()));
+    await host.page.getByRole('button', { name: 'Revoke invite Saved receiver' }).click();
+    await expect(client.page.getByRole('alert')).toContainText('This device no longer has access.');
+    await failedCleanup;
+    await host.page.goto(`${url}${rollback}`);
+    allowCleanup = true;
+    mailboxRequests.length = 0;
+    const cleanup = host.page.waitForResponse((response) => response.ok() && revokeRpc(response.url()));
+    await host.page.getByRole('tab', { name: 'Share' }).click();
+    await cleanup;
+    await host.page.getByLabel('Share this receiver').check();
+    await expect(legacyIssuer).toBeEnabled();
+    expect(mailboxRequests).toEqual(['remote_receiver_revoke']);
+    await reconnect.click();
+    await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
   } finally {
     await Promise.all([host.context.close(), client.context.close()]);
     await backend.close();

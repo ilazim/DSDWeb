@@ -68,12 +68,20 @@ export function SharePanel() {
     });
   }, [service, enabled, bridge]);
   useEffect(() => {
-    if (!service || !unifiedInvites || !receiverMailbox) return;
+    if (!service || !receiverMailbox) return;
     let current = true;
     void (async () => {
+      if (!unifiedInvites) {
+        const [binding, revokes] = await Promise.all([service.invites.hasHostedInvite(), service.invites.pendingMailboxRevokes()]);
+        if (!current || (!binding && revokes.length === 0)) return;
+      }
       const owner = await localHost(service.hostKey);
       const receiver = await owner?.receiver();
-      if (!receiver || receiver.host_key !== service.hostKey) return;
+      if (!current || !receiver || receiver.host_key !== service.hostKey) return;
+      if (!unifiedInvites) {
+        const [binding, revokes] = await Promise.all([service.invites.hasHostedInvite(receiver.id), service.invites.pendingMailboxRevokes(receiver.id)]);
+        if (!current || (!binding && revokes.length === 0)) return;
+      }
       const mailbox = await hostedMailbox(service.hostKey, receiver.id);
       if (current && mailbox) setHosted({ id: receiver.id, mailbox });
     })().catch(() => { if (current) setup.setError('Could not look up the hosted receiver.'); });
@@ -82,8 +90,8 @@ export function SharePanel() {
   useEffect(() => {
     setHostedReady(false);
     if (!service || !hosted) return;
-    return serveReceiverMailbox(service, hosted.id, hosted.mailbox, setHostedReady);
-  }, [service, enabled, hosted]);
+    return serveReceiverMailbox(service, hosted.id, hosted.mailbox, setHostedReady, unifiedInvites);
+  }, [service, enabled, hosted, unifiedInvites]);
   useEffect(() => {
     if (!service) return;
     let current = true;
@@ -98,6 +106,7 @@ export function SharePanel() {
   const clients = service.clientDetails();
   const online = new Set(clients.map((client) => client.clientKey));
   const available = bridgeReady || (unifiedInvites && hostedReady);
+  const managedInvites = mode === 'lan' ? openInvites : openInvites.filter((row) => row.routes);
 
   return <div className="page">
     <div className="page-grid">
@@ -203,9 +212,11 @@ export function SharePanel() {
           <div className="btns single"><button className="btn" type="submit" disabled={!enabled || !available || invites.busy || !label.trim()}>Create invite</button></div>
         </form>
         <Outcome message={invites.message} error={invites.error} />
-        {openInvites.length > 0 && <table className="grid" aria-label="Open invites">
+        </>}
+        {!unifiedInvites && mode === 'internet' && <Outcome message="" error={setup.error} />}
+        {managedInvites.length > 0 && <table className="grid" aria-label="Open invites">
           <thead><tr><th>Invite name</th><th>Receiver name</th><th>Role</th><th>Used</th><th>Expires</th><th /></tr></thead>
-          <tbody>{openInvites.map((row) => <tr key={row.id}>
+          <tbody>{managedInvites.map((row) => <tr key={row.id}>
             <td className="wrap">{row.inviteName || '—'}{row.hostComment && <><br /><span className="muted">{row.hostComment}</span></>}</td>
             <td className="wrap">{row.label}{row.routes && <><br /><span className="muted">{row.routes.lan ? row.routes.mailbox ? 'Local network and internet' : 'Local network' : 'Internet'}</span></>}</td><td>{roleLabel(row.role, custom)}{row.guestSeconds ? ` · guest ${row.guestSeconds / 60} min` : ''}</td><td>{row.useCount ?? 0}/{row.maxUses ?? 1}</td>
             <td className="muted">{row.expires === null ? 'No expiry' : when(row.expires)}</td>
@@ -216,7 +227,7 @@ export function SharePanel() {
               }, 'Invite revoked.')}>Revoke</button></td>
           </tr>)}</tbody>
         </table>}
-        {invite && <div className="invite">
+        {mode === 'lan' && invite && <div className="invite">
           <textarea className="code" aria-label="Invite text" readOnly rows={4} value={invite.key} onFocus={(event) => event.currentTarget.select()} />
           <div className="btns">
             <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(invite.key)}>Copy invite key</button>
@@ -224,7 +235,6 @@ export function SharePanel() {
           </div>
           <QrCode text={invite.link} label="Invite QR code" />
         </div>}
-        </>}
       </section>
 
       <section aria-labelledby="members-title">

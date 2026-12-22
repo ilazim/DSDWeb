@@ -84,19 +84,22 @@ export function hostedGuest(mailbox: ReceiverGuestMailbox, receiver: string, inv
 const memberScope = (digest: string, key: string) => inviteTokenHash(`${digest}:${key}`);
 
 export function serveReceiverMailbox(service: HostService, receiver: string, mailbox: ReceiverHostMailbox,
-  onStatus: (available: boolean) => void) {
+  onStatus: (available: boolean) => void, issuing: boolean) {
   const stop = new AbortController();
   const { signal } = stop;
   let pending = 0;
   let timer: ReturnType<typeof setTimeout>;
   const poll = async () => {
+    let listening = service.enabled;
     try {
       const revoked = await service.invites.pendingMailboxRevokes(receiver);
       for (const [, digest] of revoked.slice(0, 8)) {
         await mailbox.revoke(digest, requestSignal(signal));
         await service.invites.clearMailboxRevoke(receiver, digest);
       }
-      if (!service.enabled) return;
+      listening = service.enabled && (issuing || await service.invites.hasHostedInvite(receiver));
+      signal.throwIfAborted();
+      if (!listening) return;
       const offers = await mailbox.takeOffers(requestSignal(signal), Math.max(0, 8 - pending));
       signal.throwIfAborted();
       onStatus(true);
@@ -122,7 +125,7 @@ export function serveReceiverMailbox(service: HostService, receiver: string, mai
         }).finally(() => { pending--; });
       }
     } catch { if (!signal.aborted) onStatus(false); }
-    finally { if (!signal.aborted) timer = setTimeout(poll, service.enabled ? 500 : 5000); }
+    finally { if (!signal.aborted) timer = setTimeout(poll, listening ? 500 : 5000); }
   };
   void poll();
   return () => { stop.abort(); clearTimeout(timer); };
