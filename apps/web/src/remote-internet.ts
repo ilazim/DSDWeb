@@ -13,7 +13,8 @@ export const internetAvailable = Boolean(inviteClient);
 export const directory = inviteClient && syncClient && createRemoteDirectory(syncClient);
 export const inviteAccess = inviteClient && createInviteAccess(inviteClient);
 const unifiedEnabled = import.meta.env.VITE_DSDWEB_UNIFIED_INVITES === 'on';
-export const receiverMailbox = unifiedEnabled && inviteClient ? createReceiverMailbox(inviteClient) : undefined;
+// A rollback of the Share form must still serve and redeem already-issued receiver invites.
+export const receiverMailbox = inviteClient && createReceiverMailbox(inviteClient);
 export const unifiedInviteIssuer = () => unifiedEnabled && !(typeof __E2E__ !== 'undefined' && __E2E__
   && new URLSearchParams(location.search).has('legacy-share'));
 

@@ -247,8 +247,17 @@ export class InviteStore {
     return (await this.db.getAll('invites')).find(({ routes }) => routes?.mailbox === mailbox && routes.digest === digest)?.id;
   }
 
-  pendingMailboxRevokes(mailbox: string) {
-    return this.db.getAllKeys('mailboxRevokes', IDBKeyRange.bound([mailbox, ''], [mailbox, '\uffff']));
+  async hasHostedInvite(mailbox?: string): Promise<boolean> {
+    const now = this.now();
+    return (await this.db.getAll('invites')).some((invite) => {
+      const { routes } = invite;
+      return routes?.mailbox && routes.digest && (mailbox === undefined || routes.mailbox === mailbox) && !inviteExpired(invite, now);
+    });
+  }
+
+  pendingMailboxRevokes(mailbox?: string) {
+    const range = mailbox === undefined ? undefined : IDBKeyRange.bound([mailbox, ''], [mailbox, '\uffff']);
+    return this.db.getAllKeys('mailboxRevokes', range);
   }
 
   clearMailboxRevoke(mailbox: string, digest: string) { return this.db.delete('mailboxRevokes', [mailbox, digest]); }
