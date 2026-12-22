@@ -72,6 +72,16 @@ export function inviteLink(token: string, hostKey?: string, base = `${location.o
   return `${base}#join=${token}${hostKey ? `.${hostKey}` : ''}`;
 }
 
+/** The deployer supplies the app page, independently of the signaling API and the issuing tab's origin. */
+export function publicInviteAppUrl(configured: string | undefined): string | undefined {
+  if (!configured) return;
+  try {
+    const url = new URL(configured.trim());
+    if (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(url.href)) return;
+    return url.href;
+  } catch { return undefined; }
+}
+
 let pending: InternetInvite | undefined;
 
 /**

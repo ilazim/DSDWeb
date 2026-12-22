@@ -185,6 +185,8 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
 
   function join(value: InternetInvite) {
     return action.run(async () => {
+      // A paste or submit also sets the pending link. Don't auto-open it again after a terminal refusal.
+      automatic.current = value;
       setPendingJoin(value);
       if (value.receiver !== undefined) {
         const invite = await decodeReceiverInvite(value.receiver);
