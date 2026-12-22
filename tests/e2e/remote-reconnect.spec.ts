@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
-import { expectConnected, forceTransportFailure, openApp, openShare, pair, pairReceiverInvite } from './remote-helpers';
+import { enterInvite, expectConnected, forceTransportFailure, openApp, openShare, pair, pairReceiverInvite, setupLan } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
@@ -35,6 +35,121 @@ test('the receiver invite opens offline, remembers the same device after reload 
     await client.page.getByRole('button', { name: 'Connect with invite' }).click();
     await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
   } finally { await Promise.all([host.context.close(), client.context.close()]); }
+});
+
+test('a unified invite uses LAN first, reconnects via hosted signaling and stops on denial and revoke', async ({ browser }, info) => {
+  test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses isolated local mailboxes.');
+  const url = String(info.config.metadata.previewURL);
+  const backend = await hostedTestBackend();
+  const [host, client, copy] = await Promise.all([openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept)]);
+  const paths: string[] = [];
+  client.context.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/lan-pair/offer' || path.endsWith('/remote_receiver_open_attempt') || path.endsWith('/remote_receiver_guest_relay')) paths.push(path);
+  });
+  const lan = '/lan-pair/offer';
+  const hosted = '/rest/v1/rpc/remote_receiver_open_attempt';
+  const issued = host.page.getByRole('table', { name: 'Open invites' });
+  try {
+    await openShare(host.page);
+    await setupLan(host.page, client.page);
+    await host.page.getByRole('button', { name: 'Register for internet sharing' }).click();
+    await expect(host.page.getByText('Internet route ready.')).toBeVisible();
+    await host.page.getByLabel('Receiver name', { exact: true }).fill('Dual route');
+    await host.page.getByLabel('Invite expiry').selectOption({ label: 'No expiry' });
+    await host.page.getByLabel('Guest invite').check();
+    await host.page.getByRole('button', { name: 'Create invite', exact: true }).click();
+    const invite = await host.page.getByLabel('Invite text').inputValue();
+    await expect(issued).toContainText('Local network and internet');
+    await expect(issued).toContainText('No expiry');
+    await expect(issued).toContainText(/guest \d+ min/);
+    await client.page.getByLabel('Device name').fill('Dual device');
+    await enterInvite(client.page, invite);
+    await expectConnected(client.page, host.page);
+    expect(paths).toEqual([lan]);
+    await expect(issued).toContainText('1/1');
+    const member = host.page.getByRole('table', { name: 'Members', exact: true }).getByRole('row', { name: /Dual device/ });
+    await expect(member).toContainText('access until');
+    const memberKey = await member.locator('[title]').getAttribute('title');
+
+    await client.page.route('**/lan-pair/offer', (route) => route.abort('addressunreachable'));
+    await client.page.reload();
+    await expectConnected(client.page, host.page);
+    expect(paths).toEqual([lan, lan, hosted]);
+    await expect(member.locator('[title]')).toHaveAttribute('title', memberKey!);
+    await expect(issued).toContainText('1/1');
+    await copy.page.route('**/lan-pair/offer', (route) => route.abort('addressunreachable'));
+    await enterInvite(copy.page, invite);
+    await expect(copy.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
+    await expect(issued).toContainText('1/1');
+
+    let cleanupCalls = 0;
+    await host.page.route('**/rpc/remote_receiver_revoke', (route) => {
+      cleanupCalls++;
+      return cleanupCalls === 1 ? route.fulfill({ status: 503, json: { message: 'Fixture unavailable' } }) : route.fallback();
+    });
+    await host.page.getByRole('button', { name: 'Revoke invite Dual route' }).click();
+    await expect(client.page.getByRole('alert')).toContainText('This device no longer has access.');
+    await expect.poll(() => cleanupCalls).toBe(2);
+    await client.page.unroute('**/lan-pair/offer');
+    await client.page.getByRole('button', { name: 'Reconnect to Dual route' }).click();
+    await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
+    expect(paths).toEqual([lan, lan, hosted, lan]);
+  } finally {
+    await Promise.all([host.context.close(), client.context.close(), copy.context.close()]);
+    await backend.close();
+  }
+});
+
+test('a hosted-only unified invite tries direct before optional TURN on the same admission', async ({ browser }, info) => {
+  test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses isolated local signaling and a simulated ICE failure.');
+  const backend = await hostedTestBackend();
+  const url = String(info.config.metadata.previewURL);
+  const [host, client] = await Promise.all([
+    openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?remote=1`, false, undefined, undefined, async (context) => {
+      await backend.intercept(context);
+      await context.addInitScript(() => {
+        const prototype = RTCPeerConnection.prototype;
+        const apply = prototype.setRemoteDescription;
+        prototype.setRemoteDescription = async function () {
+          prototype.setRemoteDescription = apply;
+          Object.defineProperty(this, 'connectionState', { configurable: true, value: 'failed' });
+        };
+      });
+    }),
+  ]);
+  const sequence: (string | boolean)[] = [];
+  client.context.on('request', (request) => {
+    const rpc = new URL(request.url()).pathname.split('/').at(-1);
+    if (rpc === 'remote_receiver_open_attempt') sequence.push(request.postDataJSON().use_relay);
+    if (rpc === 'remote_receiver_guest_relay') sequence.push('guest relay');
+  });
+  try {
+    await openShare(host.page);
+    await host.page.getByLabel('Share this receiver').check();
+    await host.page.getByRole('button', { name: 'Register for internet sharing' }).click();
+    await expect(host.page.getByText('Internet route ready.')).toBeVisible();
+    await backend.approveRelay('My receiver');
+    await host.page.getByLabel('Receiver name', { exact: true }).fill('Hosted receiver');
+    await host.page.getByRole('button', { name: 'Create invite', exact: true }).click();
+    await enterInvite(client.page, await host.page.getByLabel('Invite text').inputValue());
+    await expectConnected(client.page, host.page);
+    expect(sequence).toEqual([false, 'guest relay', true]);
+    const config = (page: Page) => page.evaluate(() => (window as Window & { __peers?: RTCPeerConnection[] }).__peers
+      ?.slice(-2).map((peer) => peer.getConfiguration().iceServers?.flatMap(({ urls }) => urls)));
+    for (const { page } of [host, client]) {
+      const urls = await config(page);
+      expect(urls?.[0]).toEqual(['stun:stun.cloudflare.com:3478']);
+      expect(urls?.[1]).toContain('turn:relay.example.test:3478?transport=udp');
+    }
+    await expect(host.page.getByRole('table', { name: 'Open invites' })).toContainText('1/1');
+  } finally {
+    await Promise.all([host.context.close(), client.context.close()]);
+    await backend.close();
+  }
 });
 
 test('LAN reconnects after a dropped peer and reload; Forget, sharing off, and a ban stop it', async ({ browser }, info) => {
@@ -205,7 +320,7 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
   const backend = await hostedTestBackend();
   const url = String(info.config.metadata.previewURL);
   const [host, client] = await Promise.all([
-    openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?legacy-share=1`, false, undefined, undefined, backend.intercept),
     openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept),
   ]);
   const name = 'Reconnect receiver';
@@ -314,7 +429,7 @@ test('a No expiry internet invite stays parked offline, never stops locally, and
   const backend = await hostedTestBackend();
   const url = String(info.config.metadata.previewURL);
   const [host, client] = await Promise.all([
-    openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?legacy-share=1`, false, undefined, undefined, backend.intercept),
     openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept),
   ]);
   const name = 'No expiry receiver';
@@ -375,7 +490,7 @@ test('parked internet access stops locally at its effective expiry', async ({ br
   const backend = await hostedTestBackend();
   const url = String(info.config.metadata.previewURL);
   const [host, client] = await Promise.all([
-    openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?legacy-share=1`, false, undefined, undefined, backend.intercept),
     openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept),
   ]);
   const name = 'Expiring receiver';

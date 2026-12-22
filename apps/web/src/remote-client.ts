@@ -4,7 +4,7 @@ import {
   defaultReceivePreferences, defaultReceiverId,
   decodeSpectrum, eyeSamples, internetRtcConfig, lanPairingEndpoint, modeAllowsTopic, openIdentity, RemoteError, remoteEventKey, spectrumBins,
   type AudibleCall, type BandwidthMode, type ClientOffer, type Health, type Identity, type LockStateMessage, type ReceivePreferences,
-  type ReceivePreferenceKey, type ReceiveState, type Receivers, type ReceiverTarget, type RoleSummary, type SignalDescription, type SignalingAdapter, type Topic,
+  type ReceivePreferenceKey, type ReceiveState, type Receivers, type ReceiverTarget, type RoleSummary, type SignalingAdapter, type Topic,
 } from '@dsdweb/remote';
 import { create } from 'zustand';
 import { startClientRecording, type ClientRecording } from './client-recording';
@@ -142,12 +142,20 @@ export function forgetSavedReceiver() {
 }
 
 type Signaling = (identity: Identity) => SignalingAdapter | Promise<SignalingAdapter>;
+export interface ReceiverRoute {
+  signaling: Signaling;
+  lan?: boolean;
+  relay?: (signal: AbortSignal) => Promise<RTCIceServer | undefined>;
+  /** Relay has no use unless the preceding hosted direct route reached ICE. */
+  afterIceFailure?: boolean;
+}
 export interface ReconnectAccess {
   target: ReconnectTarget;
-  signaling: Signaling;
+  signaling?: Signaling;
   relay?: (signal: AbortSignal) => Promise<RTCIceServer | undefined>;
   expiresAt?: number;
   onConnected?: () => void | Promise<void>;
+  receiverRoutes?: () => { routes: ReceiverRoute[]; release(): void };
 }
 interface ConnectionOptions {
   identityName?: string;
@@ -187,14 +195,12 @@ const alertedEvents = new Set<string>();
 const savedMode = (): BandwidthMode => { try { const v = localStorage.getItem('dsdweb.remote.mode'); return v === 'low' || v === 'audio' || v === 'text' ? v : 'full'; } catch { return 'full'; } };
 
 /** Opens the link with the host's answer and runs the signed handshake against the pinned host key. */
-async function establish(pending: ClientOffer, answer: SignalDescription, current: ConnectionRun, identity: Identity) {
+async function establish(link: Awaited<ReturnType<ClientOffer['complete']>>, current: ConnectionRun, identity: Identity) {
   const { server, abort, name } = current;
   const scope = { device: identity.publicKey, host: server.host };
   const savedPreferences = await preferencesStore.load({ ...scope, receiver: defaultReceiverId });
   abort.signal.throwIfAborted();
   assertAccess(current);
-  if (current.access?.target.startsWith('invite:')) useRemote.setState({ checkingPeer: true });
-  const link = await pending.complete(answer);
   abort.signal.throwIfAborted();
   useRemote.setState({ checkingPeer: false });
   const requested = savedPreferences ?? defaultReceivePreferences;
@@ -482,7 +488,7 @@ export async function loadHistory(more = false) {
  * The offer goes to the host through the signaling adapter and the answer comes back the same way. The host key
  * is the one pinned from the invite link, so a signaling server that answers for someone else fails the handshake.
  */
-export function connectThrough(signaling: Signaling, server: SavedReceiver, deviceName: string,
+export function connectThrough(signaling: Signaling | undefined, server: SavedReceiver, deviceName: string,
   { identityName = 'device', access, resume, needsAdmission }: ConnectionOptions = {}) {
   if (pageLeaving || (resume && (run || !access || loadReconnectTarget() !== access.target))) return Promise.resolve(false);
   stopRun();
@@ -523,31 +529,64 @@ function scheduleAccessExpiry(current: ConnectionRun) {
   current.expiryTimer = setTimeout(check, Math.min(maxTimerDelay, Math.max(0, expires - Date.now())));
 }
 
-async function attemptConnection(current: ConnectionRun, signaling: Signaling) {
+async function attemptConnection(current: ConnectionRun, signaling?: Signaling) {
   const { signal } = current.abort;
+  let receiverRoutes: ReturnType<NonNullable<ReconnectAccess['receiverRoutes']>> | undefined;
   try {
+    receiverRoutes = current.access?.receiverRoutes?.();
     assertAccess(current);
     const identity = await openIdentity(current.identityName);
     signal.throwIfAborted();
-    const adapter = await signaling(identity);
-    signal.throwIfAborted();
-    const relayServer = current.server.endpoint ? undefined : await current.access?.relay?.(signal);
-    signal.throwIfAborted();
-    assertAccess(current);
-    const pending = await createClientOffer({ rtcConfig: current.server.endpoint ? undefined : internetRtcConfig, relayServer });
-    if (signal.aborted) { pending.cancel(); return false; }
-    offer = pending;
-    assertAccess(current);
-    // Leave time for the mailbox's 35 s answer window but bound stalled HTTP requests too.
-    const answer = await adapter.offer(pending.offer, AbortSignal.any([signal, AbortSignal.timeout(42_000)]));
-    signal.throwIfAborted();
-    current.readyToRetry = true;
-    await establish(pending, answer, current, identity);
-    return true;
+    const routes = receiverRoutes?.routes ?? (signaling ? [{ signaling, lan: Boolean(current.server.endpoint), relay: current.access?.relay }] : []);
+    let lastError: unknown = new RemoteError('denied', 'No signaling route is available in this build.');
+    let iceFailure = false;
+    for (const route of routes) {
+      if (route.afterIceFailure && !iceFailure) continue;
+      let stage: 'prepare' | 'signal' | 'ice' = 'prepare';
+      let link: Awaited<ReturnType<ClientOffer['complete']>>;
+      try {
+        const adapter = await route.signaling(identity);
+        const relayServer = route.lan ? undefined : await route.relay?.(signal);
+        if (route.afterIceFailure && !relayServer) continue;
+        signal.throwIfAborted();
+        assertAccess(current);
+        const pending = await createClientOffer({ rtcConfig: route.lan ? undefined : internetRtcConfig, relayServer,
+          ...(receiverRoutes && { timeoutMs: 8000 }) });
+        if (signal.aborted) { pending.cancel(); return false; }
+        offer = pending;
+        stage = 'signal';
+        const answer = await adapter.offer(pending.offer, AbortSignal.any([signal, AbortSignal.timeout(receiverRoutes && route.lan ? 6000 : 42_000)]));
+        signal.throwIfAborted();
+        assertAccess(current);
+        if (!receiverRoutes) current.readyToRetry = true;
+        stage = 'ice';
+        if (!route.lan && (receiverRoutes || current.access?.target.startsWith('invite:'))) useRemote.setState({ checkingPeer: true });
+        link = await pending.complete(answer);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!receiverRoutes || stage === 'prepare' || !routeFailure(error)) throw error;
+        lastError = error;
+        iceFailure = stage === 'ice';
+        offer?.cancel();
+        offer = undefined;
+        useRemote.setState({ checkingPeer: false });
+        continue;
+      }
+      // Only failures before the pinned handshake can switch routes.
+      await establish(link, current, identity);
+      current.readyToRetry = true;
+      return true;
+    }
+    throw lastError;
   } catch (error) {
     if (run === current) connectionEnded(current, error);
     return false;
-  }
+  } finally { receiverRoutes?.release(); }
+}
+
+function routeFailure(error: unknown) {
+  return (error instanceof RemoteError && (error.code === 'timeout' || error.code === 'closed'))
+    || (error instanceof DOMException && error.name === 'TimeoutError');
 }
 
 function isInternetOffline(current: ConnectionRun) {

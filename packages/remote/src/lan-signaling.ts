@@ -11,17 +11,20 @@ export function lanClientSignaling(endpoint: string, identity: Identity, hostKey
     async offer(offer: SignalDescription, signal?: AbortSignal) {
       const code = await encodePairOffer(identity, { hostKey, name, inviteId, offer });
       signal?.throwIfAborted();
-      let response: Response;
+      let status: number;
+      let body = '';
       try {
         const timeout = AbortSignal.timeout(30_000);
-        response = await fetch(`${base}/offer`, { method: 'POST', body: code, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+        const response = await fetch(`${base}/offer`, { method: 'POST', body: code, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+        status = response.status;
+        if (response.ok) body = await response.text();
       } catch {
         throw new RemoteError('timeout', 'Cannot reach the receiver’s LAN pairing bridge. Check the network and allow local network access if prompted.');
       }
-      if (response.status === 403) throw new RemoteError('denied', 'The receiver refused this invite or device.');
-      if (!response.ok) throw new RemoteError(response.status >= 500 || response.status === 429 ? 'timeout' : 'bad_message',
+      if (status === 403) throw new RemoteError('denied', 'The receiver refused this invite or device.');
+      if (status < 200 || status >= 300) throw new RemoteError(status >= 500 || status === 429 ? 'timeout' : 'bad_message',
         'The receiver did not answer. Check that sharing is on.');
-      return decodeSignal(await response.text());
+      return decodeSignal(body);
     },
     listen() { throw new Error('This adapter has no host side.'); },
   };

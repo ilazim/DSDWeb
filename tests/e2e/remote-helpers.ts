@@ -93,7 +93,7 @@ const testBridge = 'https://lan-pair.test';
 const mailboxes = new WeakMap<Page, string>();
 
 /** Uses an in-process mailbox per host while exercising real WebRTC and the browser pairing UI. */
-async function setupLan(host: Page, client: Page) {
+export async function setupLan(host: Page, client: Page) {
   let endpoint = mailboxes.get(host);
   if (!endpoint) {
     endpoint = testBridge.replace('lan-pair', `lan-pair-${crypto.randomUUID()}`);
@@ -165,9 +165,9 @@ export async function pairReceiverInvite(host: Page, client: Page, name: string)
 async function pairLan(host: Page, client: Page, role: string, name: string, { viaLink, uses, receiverInvite }: {
   viaLink?: boolean; uses?: number; receiverInvite?: boolean;
 }) {
+  if (!receiverInvite) await useLegacyShare(host);
   await openShare(host);
   await setupLan(host, client);
-  if (receiverInvite) await host.getByLabel('Receiver invite (LAN only)').check();
   await host.getByLabel('Invite role').selectOption({ label: role });
   await host.getByLabel('Receiver name', { exact: true }).fill('Roof receiver');
   if (uses !== undefined) await host.getByLabel('Invite uses').fill(String(uses));
@@ -198,4 +198,15 @@ async function pairLan(host: Page, client: Page, role: string, name: string, { v
   await expect(client.getByLabel('Answer code')).toHaveCount(0);
   await expect(host.getByRole('button', { name: 'Review offer' })).toHaveCount(0);
   return { invite };
+}
+
+/** Old issued invites and grants are exercised against the unchanged issuer in the fixture build. */
+export async function useLegacyShare(host: Page) {
+  const url = new URL(host.url());
+  if (url.searchParams.has('legacy-share')) return;
+  await host.evaluate(() => {
+    const url = new URL(location.href);
+    url.searchParams.set('legacy-share', '1');
+    history.replaceState(null, '', url);
+  });
 }

@@ -101,11 +101,11 @@ export class MembersStore {
   }
 
   /** Hosted signaling supplies its verified receiver ID; the local transaction still owns admission. */
-  async admitHostedInvite(clientKey: string, name: string, inviteId: string, mailbox: string): Promise<{ member: MemberRecord; changed: boolean }> {
-    return this.#admit(clientKey, name, inviteId, mailbox);
+  async admitHostedInvite(clientKey: string, name: string, inviteId: string, mailbox: string, reconnectOnly = false): Promise<{ member: MemberRecord; changed: boolean }> {
+    return this.#admit(clientKey, name, inviteId, mailbox, reconnectOnly);
   }
 
-  async #admit(clientKey: string, name: string, inviteId?: string, mailbox?: string): Promise<{ member: MemberRecord; changed: boolean }> {
+  async #admit(clientKey: string, name: string, inviteId?: string, mailbox?: string, reconnectOnly = false): Promise<{ member: MemberRecord; changed: boolean }> {
     publicKeySchema.parse(clientKey);
     const tx = this.db.transaction(['members', 'bans', 'invites', 'roles'], 'readwrite');
     const members = tx.objectStore('members');
@@ -124,6 +124,7 @@ export class MembersStore {
     else if (mailbox !== undefined ? invite?.routes?.mailbox !== mailbox : routes && !routes.lan) reason = 'This invite is not available on this route.';
     else if ((before?.receiverInvite && inviteId !== undefined && before.inviteId !== inviteId)
       || (invite?.routes && before && before.inviteId !== inviteId)) reason = 'This device is bound to another invite.';
+    else if (reconnectOnly && (!used || !current || current.inviteId !== inviteId)) reason = 'The device is not an active member.';
     else if (inviteId && (!invite || inviteExpired(invite, now)
       || (used ? !current || ((invite.boundAccess || current.boundInvite) && current.inviteId !== invite.id) : usedUp(invite)))) {
       reason = 'The invite is unknown, already used or expired.';
@@ -242,12 +243,26 @@ export class InviteStore {
 
   get(id: string) { return this.db.get('invites', id); }
 
+  async hostedId(mailbox: string, digest: string): Promise<string | undefined> {
+    return (await this.db.getAll('invites')).find(({ routes }) => routes?.mailbox === mailbox && routes.digest === digest)?.id;
+  }
+
+  pendingMailboxRevokes(mailbox: string) {
+    return this.db.getAllKeys('mailboxRevokes', IDBKeyRange.bound([mailbox, ''], [mailbox, '\uffff']));
+  }
+
+  clearMailboxRevoke(mailbox: string, digest: string) { return this.db.delete('mailboxRevokes', [mailbox, digest]); }
+
+  queueMailboxRevoke(mailbox: string, digest: string) { return this.db.put('mailboxRevokes', true, [mailbox, digest]); }
+
   /** Revokes an invite and deletes only memberships still bound to it. */
   async remove(id: string): Promise<boolean> {
-    const tx = this.db.transaction(['invites', 'members'], 'readwrite');
+    const tx = this.db.transaction(['invites', 'members', 'mailboxRevokes'], 'readwrite');
     const invites = tx.objectStore('invites');
     const existing = await invites.get(id);
     if (existing) await invites.delete(id);
+    const { mailbox, digest } = existing?.routes ?? {};
+    if (mailbox && digest) await tx.objectStore('mailboxRevokes').put(true, [mailbox, digest]);
     const members = tx.objectStore('members');
     if (existing?.boundAccess) for (const clientKey of existing.usedBy ?? []) {
       const member = await members.get(clientKey);

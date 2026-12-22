@@ -26,7 +26,7 @@ test.describe('hosted internet sharing', () => {
     const previewURL = String(info.config.metadata.previewURL);
     const name = `e2e-internet-${randomUUID()}`;
     const backend = live ? undefined : await hostedTestBackend();
-    const { page: host, context: hostContext } = await openApp(browser, previewURL, true, undefined, undefined, backend?.intercept);
+    const { page: host, context: hostContext } = await openApp(browser, `${previewURL}/?legacy-share=1`, true, undefined, undefined, backend?.intercept);
     let clientContext: BrowserContext | undefined;
     let replayContext: BrowserContext | undefined;
     let registered = false;

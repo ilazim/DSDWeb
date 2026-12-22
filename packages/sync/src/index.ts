@@ -9,4 +9,5 @@ export {
 } from './remote-directory';
 export { openInviteAccessStore, type SavedInviteAccess, type SavedReceiverInvite } from './invite-access-store';
 export { hostCredential } from './host-credential-store';
+export { createReceiverMailbox, type ReceiverHostMailbox, type ReceiverGuestMailbox } from './receiver-mailbox';
 export { createSyncScheduler, browserEnv, type SchedulerEnv, type SyncState } from './scheduler';

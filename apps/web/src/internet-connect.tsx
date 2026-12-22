@@ -2,12 +2,13 @@
 import { decodeInvite, decodeReceiverInvite, InviteSignaling, inviteTokenHash, lanClientSignaling, openIdentity, RealtimeSignaling, RemoteError, signDeviceClaim, type Identity } from '@dsdweb/remote';
 import { InviteMailboxError, openInviteAccessStore, type RemoteServerRow, type SavedInviteAccess, type SavedReceiverInvite } from '@dsdweb/sync';
 import { useEffect, useRef, useState } from 'react';
-import { connectThrough, disconnect, forgetSavedReceiver, loadReconnectTarget, loadSavedReceiver, stopRememberedConnection, useRemote, type ReconnectTarget, type SavedReceiver } from './remote-client';
+import { connectThrough, disconnect, forgetSavedReceiver, loadReconnectTarget, loadSavedReceiver, stopRememberedConnection, useRemote, type ReceiverRoute, type SavedReceiver } from './remote-client';
 import {
   clearPendingJoin, directory, internetHostKey, inviteAccess, onJoinLink, parseJoinLink, pendingJoin, realtimeClient,
-  rememberInternetHost, setPendingJoin, useAccountSession, type InternetInvite,
+  receiverMailbox, rememberInternetHost, setPendingJoin, useAccountSession, type InternetInvite,
 } from './remote-internet';
 import { optionalRelay } from './remote-relay';
+import { hostedGuest } from './receiver-signaling';
 import { Head, Outcome, Row, useRunner } from './ui';
 
 const nameKey = 'dsdweb.remote.device-name';
@@ -65,11 +66,22 @@ function savedLanReceiver(server: SavedReceiver, name: string, inviteId?: string
 }
 
 function connectReceiverInvite(server: SavedReceiverInvite, name: string, inviteId?: string, resume = false, admitted?: () => Promise<void>) {
-  const saved = (identity: Identity) => lanClientSignaling(server.endpoint, identity, server.host, name);
-  const initial = inviteId ? (identity: Identity) => lanClientSignaling(server.endpoint, identity, server.host, name, inviteId) : saved;
-  return connectThrough(initial, server, name, {
+  if (server.mailbox) internetHostKey(server.mailbox, server.host, server.host);
+  return connectThrough(undefined, server, name, {
     identityName: `receiver:${server.key}`, resume, needsAdmission: inviteId !== undefined,
-    access: { target: `receiver:${server.key}`, signaling: saved, expiresAt: server.expires ?? undefined, onConnected: admitted },
+    access: { target: `receiver:${server.key}`, expiresAt: server.expires ?? undefined, onConnected: admitted,
+      receiverRoutes() {
+        const routes: ReceiverRoute[] = [];
+        const { endpoint, mailbox, host } = server;
+        if (endpoint) routes.push({ lan: true, signaling: (identity) => lanClientSignaling(endpoint, identity, host, name, inviteId) });
+        const token = server.inviteId;
+        if (!mailbox || !token || !receiverMailbox) return { routes, release() {} };
+        const remote = hostedGuest(receiverMailbox.forGuest(mailbox, host, token), mailbox, token, host, name);
+        routes.push({ signaling: (identity) => remote.signaling(identity, false) },
+          { signaling: (identity) => remote.signaling(identity, true), relay: remote.relay, afterIceFailure: true });
+        return { routes, release: remote.release };
+      },
+    },
   });
 }
 
@@ -176,12 +188,12 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
       setPendingJoin(value);
       if (value.receiver !== undefined) {
         const invite = await decodeReceiverInvite(value.receiver);
-        if (!invite.endpoint) throw new Error('This build cannot connect to this receiver invite over the internet yet.');
         const key = await inviteTokenHash(`${invite.host}:${invite.id}`);
         const saved = await withStore((store) => store.receiverInvites.get(key));
-        const receiver = saved ?? { key, host: invite.host, label: invite.label, endpoint: invite.endpoint, expires: invite.expires };
+        const receiver = { key, host: invite.host, label: invite.label, endpoint: invite.endpoint,
+          mailbox: invite.mailbox, inviteId: invite.mailbox ? invite.id : undefined, expires: invite.expires };
         await connectReceiverInvite(receiver, deviceName(), saved ? undefined : invite.id, false, async () => {
-          if (!saved) await withStore((store) => store.receiverInvites.remember(receiver));
+          await withStore((store) => store.receiverInvites.remember(receiver));
           setReceivers((old) => [...old.filter((item) => item.key !== key), receiver]);
           if (pendingJoin()?.receiver === value.receiver) clearPendingJoin();
           setLink('');

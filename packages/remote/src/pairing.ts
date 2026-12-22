@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
 import { fingerprintFromSdp } from './channel';
+import { inviteTokenHash } from './device-claim';
 import { fromBase64Url, lengthPrefixed, toBase64Url } from './encoding';
 import { verifySignature, type Identity } from './identity';
 import { publicKeySchema, signatureSchema } from './protocol';
@@ -26,6 +27,13 @@ export interface PairOffer {
   /** The invite the device was given. Absent when a known device reconnects. */
   inviteId?: string;
   offer: SignalDescription;
+}
+
+/** Use the existing signed offer field to bind the offer to this hosted attempt and route. */
+export async function hostedPairingId(inviteId: string, receiver: string, attempt: string, relay: boolean): Promise<string> {
+  const digest = await inviteTokenHash(`dsdweb/receiver-attempt/v1:${inviteId}:${receiver}:${attempt}:${relay}`);
+  const bytes = Uint8Array.from({ length: digest.length / 2 }, (_, index) => Number.parseInt(digest.slice(index * 2, index * 2 + 2), 16));
+  return toBase64Url(bytes);
 }
 
 async function statement(fields: { sdp: string; clientKey: string; hostKey: string; name: string; inviteId?: string }) {

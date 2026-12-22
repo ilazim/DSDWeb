@@ -36,7 +36,7 @@ function legacyAccess(serverId: string): ReceiverAccess {
 
 const errorText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
-export function InternetShare({ service, revision }: { service: HostService; revision: number }) {
+export function InternetShare({ service, revision, manageOnly = false }: { service: HostService; revision: number; manageOnly?: boolean }) {
   const userId = useAccountSession()?.userId;
   const [local, setLocal] = useState<{ host: DeviceHost; server: RemoteServerRow }>();
   const [legacy, setLegacy] = useState<{ userId: string; server: RemoteServerRow }>();
@@ -178,6 +178,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         }, 'Browser management enabled.')}>Manage from this browser</button>
         <Outcome message={setup.message} error={setup.error} />
       </>}
+      {!manageOnly && <>
       <Head title="Invite key or link" />
       <form onSubmit={(event) => {
         event.preventDefault();
@@ -207,6 +208,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         <p className="note">Keep this browser tab open with sharing on. The recipient can open the link, scan the QR code or paste the invite key. No account or approval is needed.</p>
       </div>}
 
+      </>}
       <Head title="Issued invites" id="internet-invites-title">{invites.length}</Head>
       {invites.length ? <table className="grid" aria-label="Internet invites">
         <thead><tr><th>Invite name</th><th>Role</th><th>Used</th><th>Expires</th><th /></tr></thead>

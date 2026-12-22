@@ -31,15 +31,18 @@ type lanAttempt struct {
 }
 
 // The bridge carries the signed WebRTC offer and the answer. The browser host owns all invite and role decisions.
-func lanMailbox(origin, token string) http.Handler {
+func lanMailbox(origin, token, appOrigin string) http.Handler {
 	var mu sync.Mutex
 	pending := make(map[string]*lanAttempt)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != origin {
+		requestOrigin := r.Header.Get("Origin")
+		// A bridge-served app can pair on its own origin as well as the configured web app.
+		if requestOrigin != origin && (appOrigin == "" || requestOrigin != appOrigin) {
 			http.Error(w, "Origin not allowed", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Origin", requestOrigin)
+		w.Header().Add("Vary", "Origin")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods", "POST")
@@ -147,12 +150,12 @@ func validateLanConfig(listen, origin, cert, key string) error {
 	return nil
 }
 
-func lanHandler(origin, token, appDirectory string) http.Handler {
+func lanHandler(origin, token, appDirectory, appOrigin string) http.Handler {
 	if appDirectory == "" {
-		return lanMailbox(origin, token)
+		return lanMailbox(origin, token, "")
 	}
 	mux := http.NewServeMux()
-	mux.Handle(lanPath+"/", lanMailbox(origin, token))
+	mux.Handle(lanPath+"/", lanMailbox(origin, token, appOrigin))
 	files := http.FileServer(http.Dir(appDirectory))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Directory listings are not needed to run the app.

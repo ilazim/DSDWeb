@@ -204,7 +204,7 @@ export class InviteMailboxError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
 
-function checkMailbox<T>(result: { data: T | null; status: number; error: { code: string; message: string } | null }): T {
+export function checkMailbox<T>(result: { data: T | null; status: number; error: { code: string; message: string } | null }): T {
   if (result.error) throw new InviteMailboxError(result.status, result.error.code, result.error.message);
   return result.data as T;
 }
