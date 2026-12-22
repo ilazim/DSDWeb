@@ -93,10 +93,10 @@ const testBridge = 'https://lan-pair.test';
 const mailboxes = new WeakMap<Page, string>();
 
 /** Uses an in-process mailbox per host while exercising real WebRTC and the browser pairing UI. */
-export async function setupLan(host: Page, client: Page) {
+export async function setupLan(host: Page, client: Page, bridge?: string) {
   let endpoint = mailboxes.get(host);
   if (!endpoint) {
-    endpoint = testBridge.replace('lan-pair', `lan-pair-${crypto.randomUUID()}`);
+    endpoint = bridge ?? testBridge.replace('lan-pair', `lan-pair-${crypto.randomUUID()}`);
     mailboxes.set(host, endpoint);
     const pending = new Map<string, { code: string; claimed: boolean; finish(answer: string): void }>();
     await host.context().route(`${endpoint}/lan-pair/**`, async (route) => {

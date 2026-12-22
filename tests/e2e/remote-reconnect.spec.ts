@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { enterInvite, expectConnected, forceTransportFailure, openApp, openShare, pair, pairReceiverInvite, remoteTab, setupLan } from './remote-helpers';
 import { hostedTestBackend } from './remote-hosted-backend';
+import { qrModules } from '../../apps/web/src/qr-code';
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 
@@ -12,6 +13,101 @@ const signalNetwork = (page: Page, online: boolean) => page.evaluate((online) =>
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: online });
   window.dispatchEvent(new Event(online ? 'online' : 'offline'));
 }, online);
+
+async function serveFixtureApp(context: BrowserContext, origin: string, preview: string) {
+  await context.route(`${origin}/**`, async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    await route.fulfill({ response: await route.fetch({ url: `${preview}${pathname}${search}` }) });
+  });
+}
+
+function captureCopiedLink(context: BrowserContext) {
+  return context.addInitScript(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', { value: async (text: string) => {
+      (window as Window & { testCopiedLink?: string }).testCopiedLink = text;
+    } });
+  });
+}
+
+async function expectSharedLink(host: Page, base: string, key: string) {
+  const expected = `${base}#join=${key}`;
+  await host.getByRole('button', { name: 'Copy link', exact: true }).click();
+  const copied = await host.evaluate(() => (window as Window & { testCopiedLink?: string }).testCopiedLink);
+  // Compare the displayed symbol against an encoding of the independent expected URL.
+  const qr = qrModules(expected)!;
+  const path = qr.flatMap((row, y) => row.flatMap((dark, x) => dark ? [`M${x + 3} ${y + 3}h1v1h-1z`] : [])).join('');
+  expect(copied === expected, `Copied link should target ${base} with the issued key`).toBe(true);
+  const displayed = await host.getByRole('img', { name: 'Invite QR code' }).locator('path').getAttribute('d');
+  expect(displayed === path, `QR should encode the copied ${base} link`).toBe(true);
+  return copied!;
+}
+
+test('a bridge-served app shares public hosted links and retains LAN-only entry', async ({ browser }, info) => {
+  test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses isolated local mailboxes.');
+  const preview = String(info.config.metadata.previewURL);
+  const bridge = 'https://receiver.lan.test';
+  const web = 'https://dsdweb-app.test';
+  const backend = await hostedTestBackend();
+  const host = await openApp(browser, bridge, false, undefined, undefined, async (context) => {
+    await backend.intercept(context);
+    await serveFixtureApp(context, bridge, preview);
+    await captureCopiedLink(context);
+  });
+  const guest = await browser.newContext();
+  const offline = await browser.newContext();
+  try {
+    await backend.intercept(guest);
+    await serveFixtureApp(guest, web, preview);
+    let unavailableLan = 0;
+    await guest.route(`${bridge}/**`, (route) => {
+      if (route.request().url().endsWith('/lan-pair/offer')) unavailableLan++;
+      return route.abort('addressunreachable');
+    });
+    await offline.route('**/*', (route) => route.request().url().startsWith(`${bridge}/`) ? route.fallback() : route.abort());
+    await serveFixtureApp(offline, bridge, preview);
+    await offline.addInitScript(() => Object.defineProperty(navigator, 'onLine', { value: false }));
+    const local = await offline.newPage();
+    await openShare(host.page);
+
+    const create = host.page.getByRole('button', { name: 'Create invite', exact: true });
+    const invite = host.page.getByLabel('Invite text');
+    await setupLan(host.page, local, bridge);
+    await host.page.getByLabel('Receiver name', { exact: true }).fill('Offline receiver');
+    await create.click();
+    const offlineKey = await invite.inputValue();
+    const offlineLink = await expectSharedLink(host.page, `${bridge}/`, offlineKey);
+    await local.goto(offlineLink);
+    await expect(local.getByLabel('Connection')).toBeVisible({ timeout: 15_000 });
+    await local.getByRole('button', { name: 'Disconnect', exact: true }).click();
+
+    await host.page.getByRole('button', { name: 'Register for internet sharing' }).click();
+    await expect(host.page.getByText('Internet route ready.')).toBeVisible();
+    await host.page.getByLabel('Receiver name', { exact: true }).fill('Dual receiver');
+    await host.page.getByLabel('Invite uses').fill('2');
+    await create.click();
+    await expect.poll(async () => (await invite.inputValue()) !== offlineKey).toBe(true);
+    const dualKey = await invite.inputValue();
+    const link = await expectSharedLink(host.page, `${web}/`, dualKey);
+    const remote = await guest.newPage();
+    await remote.goto(link);
+    await expect(remote.getByLabel('Connection')).toBeVisible({ timeout: 15_000 });
+    expect(unavailableLan).toBe(1);
+    await expect(remote).toHaveURL(`${web}/`);
+    const dual = host.page.getByRole('table', { name: 'Open invites' }).getByRole('row', { name: /Dual receiver/ });
+    await expect(dual).toContainText('1/2');
+
+    // The cold offline browser has the bridge app and can paste the same key.
+    await enterInvite(local, dualKey);
+    await expect(local.getByLabel('Connection')).toBeVisible({ timeout: 15_000 });
+    await expect(dual).toContainText('2/2');
+    await host.page.getByRole('button', { name: 'Revoke invite Dual receiver' }).click();
+    await expect(remote.getByRole('alert')).toContainText('This device no longer has access.');
+    await expect(local.getByRole('alert')).toContainText('This device no longer has access.');
+  } finally {
+    await Promise.all([host.context.close(), guest.close(), offline.close()]);
+    await backend.close();
+  }
+});
 
 test('the receiver invite opens offline, remembers the same device after reload and stops on revocation', async ({ browser }, info) => {
   test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses a local mailbox fixture');
@@ -47,13 +143,23 @@ test('a unified invite uses LAN first, reconnects via hosted signaling and stops
   const [host, client, copy] = await Promise.all([openApp(browser, url, false, undefined, undefined, backend.intercept),
     openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept),
     openApp(browser, `${url}/?remote=1`, false, undefined, undefined, backend.intercept)]);
-  const paths: string[] = [];
-  client.context.on('request', (request) => {
-    const path = new URL(request.url()).pathname;
-    if (path === '/lan-pair/offer' || path.endsWith('/remote_receiver_open_attempt') || path.endsWith('/remote_receiver_guest_relay')) paths.push(path);
-  });
   const lan = '/lan-pair/offer';
-  const hosted = '/rest/v1/rpc/remote_receiver_open_attempt';
+  const hostedOffer = '/rest/v1/rpc/remote_receiver_submit_offer';
+  const paths: string[] = [];
+  const copyAttempts: (boolean | 'TURN credentials')[] = [];
+  let opens = 0;
+  copy.context.on('request', (request) => {
+    if (request.method() !== 'POST') return;
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/remote_receiver_open_attempt')) copyAttempts.push(request.postDataJSON().use_relay);
+    if (path.endsWith('/remote_receiver_guest_relay')) copyAttempts.push('TURN credentials');
+  });
+  client.context.on('request', (request) => {
+    if (request.method() !== 'POST') return;
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/remote_receiver_open_attempt')) opens++;
+    if (path === lan || path === hostedOffer || path.endsWith('/remote_receiver_guest_relay')) paths.push(path);
+  });
   const issued = host.page.getByRole('table', { name: 'Open invites' });
   try {
     await openShare(host.page);
@@ -80,12 +186,24 @@ test('a unified invite uses LAN first, reconnects via hosted signaling and stops
     await client.page.route('**/lan-pair/offer', (route) => route.abort('addressunreachable'));
     await client.page.reload();
     await expectConnected(client.page, host.page);
-    expect(paths).toEqual([lan, lan, hosted]);
+    expect(paths).toEqual([lan, lan, hostedOffer]);
     await expect(member.locator('[title]')).toHaveAttribute('title', memberKey!);
     await expect(issued).toContainText('1/1');
+    await member.getByLabel('Role of Dual device').selectOption('monitor');
+    await expect(client.page.getByLabel('Connection').getByText('Monitor', { exact: true })).toBeVisible();
     await copy.page.route('**/lan-pair/offer', (route) => route.abort('addressunreachable'));
     await enterInvite(copy.page, invite);
-    await expect(copy.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
+    await expect(copy.page.getByRole('alert')).toContainText('The receiver refused this invite or device.', { timeout: 15_000 });
+    await expect(copy.page.getByLabel('Invite key or link')).toBeEnabled();
+    expect(copyAttempts).toEqual([false]);
+    await expect(issued).toContainText('1/1');
+
+    await client.page.unroute('**/lan-pair/offer');
+    await client.page.reload();
+    await expectConnected(client.page, host.page);
+    expect(paths).toEqual([lan, lan, hostedOffer, lan]);
+    await expect(member.locator('[title]')).toHaveAttribute('title', memberKey!);
+    await expect(client.page.getByLabel('Connection').getByText('Monitor', { exact: true })).toBeVisible();
     await expect(issued).toContainText('1/1');
 
     let cleanupCalls = 0;
@@ -96,10 +214,11 @@ test('a unified invite uses LAN first, reconnects via hosted signaling and stops
     await host.page.getByRole('button', { name: 'Revoke invite Dual route' }).click();
     await expect(client.page.getByRole('alert')).toContainText('This device no longer has access.');
     await expect.poll(() => cleanupCalls).toBe(2);
-    await client.page.unroute('**/lan-pair/offer');
+    const beforeDeniedReconnect = opens;
     await client.page.getByRole('button', { name: 'Reconnect to Dual route' }).click();
     await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
-    expect(paths).toEqual([lan, lan, hosted, lan]);
+    expect(opens).toBe(beforeDeniedReconnect);
+    expect(paths).toEqual([lan, lan, hostedOffer, lan, lan]);
   } finally {
     await Promise.all([host.context.close(), client.context.close(), copy.context.close()]);
     await backend.close();
@@ -111,7 +230,10 @@ test('a hosted-only unified invite tries direct before optional TURN on the same
   const backend = await hostedTestBackend();
   const url = String(info.config.metadata.previewURL);
   const [host, client] = await Promise.all([
-    openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, url, false, undefined, undefined, async (context) => {
+      await backend.intercept(context);
+      await captureCopiedLink(context);
+    }),
     openApp(browser, `${url}/?remote=1`, false, undefined, undefined, async (context) => {
       await backend.intercept(context);
       await context.addInitScript(() => {
@@ -138,7 +260,9 @@ test('a hosted-only unified invite tries direct before optional TURN on the same
     await backend.approveRelay('My receiver');
     await host.page.getByLabel('Receiver name', { exact: true }).fill('Hosted receiver');
     await host.page.getByRole('button', { name: 'Create invite', exact: true }).click();
-    await enterInvite(client.page, await host.page.getByLabel('Invite text').inputValue());
+    const key = await host.page.getByLabel('Invite text').inputValue();
+    await expectSharedLink(host.page, 'https://dsdweb-app.test/', key);
+    await enterInvite(client.page, key);
     await expectConnected(client.page, host.page);
     expect(sequence).toEqual([false, 'guest relay', true]);
     const config = (page: Page) => page.evaluate(() => (window as Window & { __peers?: RTCPeerConnection[] }).__peers

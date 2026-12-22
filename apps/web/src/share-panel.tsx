@@ -9,7 +9,7 @@ import { QrCode } from './qr-code';
 import { ExtraReceivers, HostDashboard } from './host-dashboard';
 import { RolesEditor, roleOptions, type RoleEntry } from './roles-editor';
 import { useHostService } from './remote-host';
-import { hostedMailbox, internetAvailable, inviteLink, localHost, receiverMailbox, registerLocalReceiver, unifiedInviteIssuer } from './remote-internet';
+import { hostedMailbox, internetAvailable, inviteLink, localHost, publicInviteAppUrl, receiverMailbox, registerLocalReceiver, unifiedInviteIssuer } from './remote-internet';
 import { serveReceiverMailbox } from './receiver-signaling';
 import { Head, Outcome, Readout, Row, useRunner } from './ui';
 
@@ -17,6 +17,7 @@ const roleLabel = (id: string, custom: RoleEntry[] = []) =>
   (builtinRoles as Record<string, { name: string }>)[id]?.name ?? custom.find((entry) => entry.id === id)?.role.name ?? id;
 const when = (time?: number) => time ? new Date(time).toLocaleString() : 'never';
 const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
+const publicApp = publicInviteAppUrl(import.meta.env.VITE_DSDWEB_PUBLIC_APP_URL);
 
 function RoleSelect({ label, value, onChange, custom, disabled }: { label: string; value: string; onChange(role: string): void; custom: RoleEntry[]; disabled?: boolean }) {
   return <select aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
@@ -105,7 +106,9 @@ export function SharePanel() {
   if (!service) return <div className="page"><p className="empty-row">{loadError || 'Opening the host store…'}</p></div>;
   const clients = service.clientDetails();
   const online = new Set(clients.map((client) => client.clientKey));
-  const available = bridgeReady || (unifiedInvites && hostedReady);
+  const entryApp = publicApp && new URL(publicApp).origin !== bridge?.endpoint ? publicApp : undefined;
+  const onlineRoute = unifiedInvites && hostedReady && entryApp && hosted ? { ...hosted, app: entryApp } : undefined;
+  const available = bridgeReady || Boolean(onlineRoute);
   const managedInvites = mode === 'lan' ? openInvites : openInvites.filter((row) => row.routes);
 
   return <div className="page">
@@ -149,10 +152,11 @@ export function SharePanel() {
         {!enabled && <p className="note">Turn sharing on to connect the LAN bridge.</p>}
         {unifiedInvites && <>
           <Head title="Hosted signaling" />
-          <p className="note" aria-live="polite">{!receiverMailbox ? 'Internet signaling is not configured in this build.' : !hosted
+          <p className="note" aria-live="polite">{!receiverMailbox ? 'Internet signaling is not configured in this build.'
+            : !entryApp ? 'Set a public HTTPS app URL separate from the LAN bridge to create internet invites.' : !hosted
             ? 'Register this receiver to add an internet route.' : hostedReady && enabled ? 'Internet route ready.' : enabled
               ? 'Internet route unavailable or still connecting.' : 'Turn on sharing to use the internet route.'}</p>
-          {receiverMailbox && !hosted && <form onSubmit={(event) => {
+          {receiverMailbox && entryApp && !hosted && <form onSubmit={(event) => {
             event.preventDefault();
             void setup.run(async () => {
               const { server } = await registerLocalReceiver(service.hostKey, hostedName.trim());
@@ -169,8 +173,9 @@ export function SharePanel() {
           <Outcome message={setup.message} error={setup.error} />
         </>}
         <Head title={unifiedInvites ? 'New receiver invite' : 'New LAN invite'} />
-        {unifiedInvites && <p className="note">Available routes: {!enabled ? 'None' : bridgeReady && hostedReady ? 'Local network and internet' : bridgeReady
-          ? 'Local network' : hostedReady ? 'Internet' : 'None'}. {enabled && bridgeReady && !hostedReady && 'The LAN-only link opens the app on the bridge.'}</p>}
+        {unifiedInvites && <p className="note">Available routes: {!enabled ? 'None' : bridgeReady && onlineRoute ? 'Local network and internet' : bridgeReady
+          ? 'Local network' : onlineRoute ? 'Internet' : 'None'}. {enabled && bridgeReady && (onlineRoute
+            ? 'Without internet, open the app on the bridge and paste the same invite key.' : 'The LAN-only link opens the app on the bridge.')}</p>}
         <form onSubmit={(event) => {
           event.preventDefault();
           void invites.run(async () => {
@@ -178,7 +183,6 @@ export function SharePanel() {
             if (!(await service.roles.resolve(role))) throw new Error('Unknown role.');
             const { hours, noExpiry, guest, guestMinutes, inviteName, hostComment } = fields;
             const endpoint = bridgeReady ? bridge?.endpoint : undefined;
-            const onlineRoute = unifiedInvites && hostedReady ? hosted : undefined;
             const options = { role, label, ttlMs: noExpiry ? null : hours * 3600_000, endpoint, mailbox: onlineRoute?.id };
             const { invite: made, text } = await (unifiedInvites ? createReceiverInvite(service.identity, options) : createInvite(service.identity, options));
             const digest = onlineRoute ? await inviteTokenHash(made.id) : undefined;
@@ -198,9 +202,8 @@ export function SharePanel() {
                 throw new Error('The invite was revoked before it could be shared.');
               }
             }
-            // Keep the same app origin for both routes; only an offline LAN-only invite needs the bridge-served app URL.
-            const offlineLink = unifiedInvites && endpoint && !onlineRoute ? inviteLink(text, undefined, `${endpoint}/`) : undefined;
-            setInvite({ id: made.id, key: text, link: offlineLink ?? inviteLink(text) });
+            const app = onlineRoute?.app ?? (unifiedInvites && endpoint ? `${endpoint}/` : undefined);
+            setInvite({ id: made.id, key: text, link: inviteLink(text, undefined, app) });
             setOpenInvites(await service.invites.list());
           }, 'Invite created.');
         }}>

@@ -43,6 +43,10 @@ inputs. LAN invites and local features do not need hosted configuration.
 `VITE_DSDWEB_UNIFIED_INVITES=on` opts into issuing invites from the unified Share form. Existing
 hosted receiver invites still work when the issuer is off, as long as internet sharing is enabled
 and the configured project has the receiver mailbox migration. Keep rollout gated on #116.
+To issue hosted or dual-route invites, set `VITE_DSDWEB_PUBLIC_APP_URL` at build time to the
+public HTTPS entry URL for the web app, with no query or fragment. It must serve the app for the
+same configured signaling project. Use this setting for the bridge-served build too: its hosted
+links and QR codes open the public app, while LAN-only links open the bridge app.
 A client with no internet must already have the web app available or open the bridge-served app
 and paste the same invite key. Saved device identity and access are scoped to the browser profile
 and app origin; the bridge app and the hosted app use separate identities.
