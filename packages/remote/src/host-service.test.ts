@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import { ClientConnection, RemoteError } from './client';
 import { openHostDb } from './host-db';
-import { generateIdentity } from './identity';
+import { generateIdentity, type Identity } from './identity';
 import { HostService } from './host-service';
 import { linkPair } from './testing';
 import {
@@ -11,7 +11,8 @@ import {
   encodeConstellation, encodeEye, eyeSamples, trimEye,
 } from './spectrum';
 import type { BuiltinRoleId } from './permissions';
-import { encodePairOffer } from './pairing';
+import { inviteTokenHash } from './device-claim';
+import { encodePairOffer, hostedPairingId } from './pairing';
 import type { SignalDescription, SignalingAdapter } from './signaling';
 
 let counter = 0;
@@ -289,20 +290,33 @@ test('a hosted receiver offer uses the same admission and loses access on local 
   const db = await openHostDb(`svc-${counter++}`);
   const mailbox = '2c1743bb-0db8-45cf-9b01-ec863b85b8dc';
   const inviteId = 'fixture-receiver-invite';
+  const digest = await inviteTokenHash(inviteId);
   const makePeer = vi.fn(() => fakePeer() as unknown as RTCPeerConnection);
   const service = new HostService({ db, identity: host, command: vi.fn(async () => ({})), peer: { createPeer: makePeer, timeoutMs: 5 } });
   const relay = vi.fn(async () => undefined);
+  const active = vi.fn(async () => true);
+  const publish = vi.fn(async () => true);
+  const attempt = '9c898756-720f-43c6-a4ad-24136e7e6e1c';
+  const signal = new AbortController().signal;
   service.setEnabled(true);
   try {
     await service.invites.add({ id: inviteId, label: 'Receiver', role: 'listener', expires: null,
-      boundAccess: true, routes: { lan: true, mailbox } });
-    const code = await encodePairOffer(phone, { hostKey: host.publicKey, name: 'Phone', inviteId, offer: { type: 'offer', sdp: sdpWith(1) } });
-    await expect(service.answerHostedInvite(code, '6afb28d3-9930-4fae-b03d-ed40a253bfcd', relay)).rejects.toThrow(/route/);
+      boundAccess: true, routes: { lan: true, mailbox, digest } });
+    const encode = (binding: string) => encodePairOffer(phone, { hostKey: host.publicKey, name: 'Phone', inviteId: binding, offer: { type: 'offer', sdp: sdpWith(1) } });
+    const code = await encode(inviteId);
+    const pairing = { inviteId, attempt, signal, active, publish, answered: async () => true, useRelay: false };
+    const direct = await encode(await hostedPairingId(inviteId, mailbox, attempt, false));
+    const relayed = await encode(await hostedPairingId(inviteId, mailbox, attempt, true));
+    const relayPairing = { ...pairing, useRelay: true, relay };
+    await expect(service.answerHostedInvite(direct, mailbox, { ...pairing, attempt: '0b42c031-d8de-487c-84e8-cd2952f3257f' })).rejects.toThrow(/attempt/);
+    await expect(service.answerHostedInvite(direct, mailbox, { ...pairing, active: async () => false })).rejects.toThrow(/ended/);
+    await expect(service.answerHostedInvite(relayed, mailbox, relayPairing)).rejects.toThrow(/active member/);
     expect(makePeer).not.toHaveBeenCalled();
     expect(relay).not.toHaveBeenCalled();
     await expect(service.answerLanInvite(code)).resolves.toMatch(/^dsdweb1\./);
-    await expect(service.answerHostedInvite(code, mailbox, relay)).resolves.toMatch(/^dsdweb1\./);
-    expect(relay).toHaveBeenCalledExactlyOnceWith(phone.publicKey);
+    await expect(service.answerHostedInvite(direct, mailbox, pairing)).resolves.toMatch(/^dsdweb1\./);
+    await expect(service.answerHostedInvite(relayed, mailbox, relayPairing)).resolves.toMatch(/^dsdweb1\./);
+    expect(relay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientKey: phone.publicKey }));
     expect((await service.invites.get(inviteId))?.useCount).toBe(1);
 
     const connected = async () => {
@@ -316,10 +330,45 @@ test('a hosted receiver offer uses the same admission and loses access on local 
     };
     const sessions = await Promise.all([connected(), connected()]);
     await service.revokeReceiverInvite(inviteId);
+    expect(await service.invites.pendingMailboxRevokes(mailbox)).toEqual([[mailbox, digest]]);
+    expect(await service.invites.pendingMailboxRevokes('other-mailbox')).toEqual([]);
+    await service.invites.clearMailboxRevoke(mailbox, digest);
+    expect(await service.invites.pendingMailboxRevokes(mailbox)).toEqual([]);
     for (const close of sessions) expect(close).toHaveBeenCalledOnce();
-    await expect(service.answerHostedInvite(code, mailbox, relay)).rejects.toThrow();
+    await expect(service.answerHostedInvite(direct, mailbox, pairing)).rejects.toThrow();
     await expect(service.answerLanInvite(code)).rejects.toThrow();
     expect(relay).toHaveBeenCalledOnce();
+  } finally { service.close(); db.close(); }
+});
+
+test('simultaneous LAN and hosted offers share one use and a guest deadline, even when the key never expires', async () => {
+  const [host, lan, hosted] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
+  const db = await openHostDb(`svc-${counter++}`);
+  const mailbox = 'd8d27bc0-9111-453d-bd6e-5811be586828';
+  const attempt = 'be73fabe-fac6-4d33-8bc5-5ac2400c1b28';
+  const id = 'one-use-fixture-id';
+  let now = 1_000_000;
+  const service = new HostService({ db, identity: host, now: () => now, command: vi.fn(async () => ({})),
+    peer: { createPeer: () => fakePeer() as unknown as RTCPeerConnection, timeoutMs: 5 } });
+  const pairing = { inviteId: id, attempt, signal: new AbortController().signal, active: async () => true,
+    publish: async () => true, answered: async () => true, useRelay: false };
+  const encode = (device: Identity, binding: string) => encodePairOffer(device, {
+    hostKey: host.publicKey, name: 'Device', inviteId: binding, offer: { type: 'offer', sdp: sdpWith(1) },
+  });
+  service.setEnabled(true);
+  try {
+    await service.invites.add({ id, role: 'listener', label: 'Guest', expires: null, guestSeconds: 60, boundAccess: true, routes: { lan: true, mailbox } });
+    const [localOffer, hostedOffer] = await Promise.all([encode(lan, id), encode(hosted, await hostedPairingId(id, mailbox, attempt, false))]);
+    const connect = [() => service.answerLanInvite(localOffer), () => service.answerHostedInvite(hostedOffer, mailbox, pairing)];
+    const results = await Promise.allSettled(connect.map((answer) => answer()));
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    const [winner] = await service.members.list();
+    expect(winner.expiresAt).toBe(now + 60_000);
+    expect((await service.invites.get(id))?.useCount).toBe(1);
+    const reconnect = connect[results.findIndex(({ status }) => status === 'fulfilled')];
+    now += 60_000;
+    await expect(reconnect()).rejects.toThrow(/expired/);
+    expect((await service.invites.get(id))?.useCount).toBe(1);
   } finally { service.close(); db.close(); }
 });
 

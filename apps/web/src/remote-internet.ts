@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { invitePrefix, maxInviteText, receiverInvitePrefix, type RealtimeClientLike } from '@dsdweb/remote';
-import { createDeviceHost, createInviteAccess, createRemoteDirectory, createSyncClient, enableLocalHost, hostCredential, type AccountSession } from '@dsdweb/sync';
+import { createDeviceHost, createInviteAccess, createReceiverMailbox, createRemoteDirectory, createSyncClient, enableLocalHost, hostCredential, type AccountSession } from '@dsdweb/sync';
 import { useEffect, useState } from 'react';
 import { defaultAdapter, syncClient } from './account-sync';
 
@@ -12,6 +12,16 @@ const inviteClient = import.meta.env.VITE_DSDWEB_INTERNET !== 'off' && project ?
 export const internetAvailable = Boolean(inviteClient);
 export const directory = inviteClient && syncClient && createRemoteDirectory(syncClient);
 export const inviteAccess = inviteClient && createInviteAccess(inviteClient);
+const unifiedEnabled = import.meta.env.VITE_DSDWEB_UNIFIED_INVITES === 'on';
+export const receiverMailbox = unifiedEnabled && inviteClient ? createReceiverMailbox(inviteClient) : undefined;
+export const unifiedInviteIssuer = () => unifiedEnabled && !(typeof __E2E__ !== 'undefined' && __E2E__
+  && new URLSearchParams(location.search).has('legacy-share'));
+
+export async function hostedMailbox(hostKey: string, receiver: string) {
+  if (!receiverMailbox || !project) return undefined;
+  const credential = await hostCredential(project, hostKey, false);
+  return credential ? receiverMailbox.forHost(receiver, credential, hostKey) : undefined;
+}
 
 export async function localHost(hostKey: string, create = false) {
   if (!inviteClient || !project) return undefined;

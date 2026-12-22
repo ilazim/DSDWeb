@@ -11,7 +11,7 @@ import { receiverMailboxSchema } from './invite';
 import { InviteStore, MembersStore } from './members';
 import { builtinRoles, defaultReceiverId, hasPermission, receiverIdPattern, type Role } from './permissions';
 import { isBuiltinRoleId, resolveMemberRole, RolesStore } from './roles';
-import { decodePairOffer, type PairOffer } from './pairing';
+import { decodePairOffer, hostedPairingId, type PairOffer } from './pairing';
 import { acceptOffer, internetRtcConfig, type PeerOptions } from './peer';
 import { maxReceivers, type BandwidthMode, type InputKind, type ReceiverEntry, type Topic, type UsbRecovery } from './protocol';
 import { summarizePeerStats, type PeerStats } from './dashboard';
@@ -46,6 +46,17 @@ interface ServiceOptions {
   recheckMs?: number;
   /** The control lock expires after this many ms without a control command (default 60 s). */
   lockIdleMs?: number;
+}
+
+interface HostedPairing {
+  attempt: string;
+  inviteId: string;
+  useRelay: boolean;
+  signal: AbortSignal;
+  active(): Promise<boolean>;
+  publish(answer: string, member: MemberRecord): Promise<boolean>;
+  answered(): Promise<boolean>;
+  relay?(member: MemberRecord): Promise<RTCIceServer | undefined>;
 }
 
 export type HostServiceOptions = ServiceOptions & (
@@ -262,12 +273,11 @@ export class HostService {
   }
 
   /** The hosted mailbox forwards the signed offer; it does not assign a role or spend an invite. */
-  answerHostedInvite(code: string, mailbox: string, relay?: (clientKey: string) => Promise<RTCIceServer | undefined>): Promise<string> {
-    return this.#answerReceiverInvite(code, mailbox, relay);
+  answerHostedInvite(code: string, mailbox: string, pairing: HostedPairing): Promise<string> {
+    return this.#answerReceiverInvite(code, { ...pairing, mailbox });
   }
 
-  async #answerReceiverInvite(code: string, mailbox?: string,
-    relay?: (clientKey: string) => Promise<RTCIceServer | undefined>): Promise<string> {
+  async #answerReceiverInvite(code: string, pairing?: HostedPairing & { mailbox: string }): Promise<string> {
     const reject = (reason: string, clientKey?: string): never => {
       this.#log({ type: 'pair_rejected', reason, ...(clientKey ? { clientKey } : {}) });
       throw new Error(reason);
@@ -276,13 +286,18 @@ export class HostService {
     let offer: PairOffer;
     try { offer = await decodePairOffer(code, this.hostKey); } catch (error) { return reject(error instanceof Error ? error.message : 'Invalid pairing code.'); }
     if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
-    const { clientKey, name, inviteId } = offer;
-    let admission;
-    if (mailbox === undefined) admission = this.members.admitLan(clientKey, name, inviteId);
-    else {
-      if (!inviteId || !receiverMailboxSchema.safeParse(mailbox).success) return reject('The hosted offer has no receiver invite.', clientKey);
-      admission = this.members.admitHostedInvite(clientKey, name, inviteId, mailbox);
+    const { clientKey, name } = offer;
+    const inviteId = pairing?.inviteId ?? offer.inviteId;
+    if (pairing) {
+      if (!receiverMailboxSchema.safeParse(pairing.mailbox).success) return reject('The hosted offer has no receiver invite.', clientKey);
+      const expected = await hostedPairingId(pairing.inviteId, pairing.mailbox, pairing.attempt, pairing.useRelay);
+      if (offer.inviteId !== expected) return reject('The pairing code does not match this attempt.', clientKey);
+      if (!await pairing.active()) throw new Error('The connection attempt ended.');
+      pairing.signal.throwIfAborted();
+      if (!this.#enabled) return reject('Sharing is off.', clientKey);
     }
+    const admission = pairing ? this.members.admitHostedInvite(clientKey, name, pairing.inviteId, pairing.mailbox, pairing.useRelay)
+      : this.members.admitLan(clientKey, name, inviteId);
     const { member, changed } = await admission.catch((error: unknown) =>
       reject(error instanceof Error ? error.message : 'The device could not join.', offer.clientKey));
     if (changed) {
@@ -295,13 +310,31 @@ export class HostService {
       }
       this.#changed();
     }
-    const relayServer = relay ? await relay(offer.clientKey) : undefined;
+    let relayServer: RTCIceServer | undefined;
+    if (pairing?.relay) {
+      const latest = await this.members.get(clientKey);
+      if (!latest || latest.inviteId !== inviteId || typeof await this.#stillMember(latest) === 'string') return reject('Access ended.', clientKey);
+      relayServer = await pairing.relay(latest);
+    }
+    pairing?.signal.throwIfAborted();
     if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
-    const peer = mailbox === undefined ? this.#options.peer : { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer };
-    const { answer, link } = await acceptOffer(offer.offer, peer);
+    const peer = pairing ? { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer } : this.#options.peer;
+    const { answer, link, cancel } = await acceptOffer(offer.offer, peer);
     const expectedInvite = member.receiverInvite ? member.inviteId : undefined;
-    void link.then((open) => this.attach(open, offer.clientKey, undefined, expectedInvite), () => undefined);
-    return encodeSignal(answer);
+    try {
+      const description = await encodeSignal(answer);
+      if (pairing) {
+        const latest = await this.members.get(clientKey);
+        pairing.signal.throwIfAborted();
+        if (!this.#enabled || !latest || latest.inviteId !== inviteId || typeof await this.#stillMember(latest) === 'string'
+          || !await pairing.publish(description, latest)) throw new Error('The connection attempt ended.');
+      }
+      void link.then(async (open) => {
+        if (pairing && (!await pairing.answered().catch(() => false) || pairing.signal.aborted)) open.close();
+        else this.attach(open, clientKey, undefined, expectedInvite);
+      }, () => undefined);
+      return description;
+    } catch (error) { cancel(); throw error; }
   }
 
   /**
@@ -556,7 +589,7 @@ export class HostService {
     if (!connections.length) return;
     let directory: DirectoryEntry[] | undefined;
     let failed = false;
-    if (this.#directory) {
+    if (this.#directory && connections.some(({ source }) => source === 'internet')) {
       try { directory = await this.#directory(); this.#directoryFailures = 0; } catch { failed = true; this.#directoryFailures += 1; }
     }
     for (const entry of connections) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { builtinRoles, createInvite, createReceiverInvite, keyFingerprint, lanPairingEndpoint, serveLanMailbox, type AuditFilter, type AuditRecord, type InviteRecord, type MemberBan, type MemberRecord } from '@dsdweb/remote';
+import { builtinRoles, createInvite, createReceiverInvite, inviteTokenHash, keyFingerprint, lanPairingEndpoint, serveLanMailbox, type AuditFilter, type AuditRecord, type InviteRecord, type MemberBan, type MemberRecord } from '@dsdweb/remote';
+import type { ReceiverHostMailbox } from '@dsdweb/sync';
 import { useEffect, useState } from 'react';
 import { AuditSection } from './audit-section';
 import { InternetShare } from './internet-share';
@@ -8,14 +9,14 @@ import { QrCode } from './qr-code';
 import { ExtraReceivers, HostDashboard } from './host-dashboard';
 import { RolesEditor, roleOptions, type RoleEntry } from './roles-editor';
 import { useHostService } from './remote-host';
-import { internetAvailable, inviteLink } from './remote-internet';
+import { hostedMailbox, internetAvailable, inviteLink, localHost, receiverMailbox, registerLocalReceiver, unifiedInviteIssuer } from './remote-internet';
+import { serveReceiverMailbox } from './receiver-signaling';
 import { Head, Outcome, Readout, Row, useRunner } from './ui';
 
 const roleLabel = (id: string, custom: RoleEntry[] = []) =>
   (builtinRoles as Record<string, { name: string }>)[id]?.name ?? custom.find((entry) => entry.id === id)?.role.name ?? id;
 const when = (time?: number) => time ? new Date(time).toLocaleString() : 'never';
 const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
-const testReceiverInvites = import.meta.env.VITE_DSDWEB_UNIFIED_INVITES === 'on';
 
 function RoleSelect({ label, value, onChange, custom, disabled }: { label: string; value: string; onChange(role: string): void; custom: RoleEntry[]; disabled?: boolean }) {
   return <select aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
@@ -24,6 +25,7 @@ function RoleSelect({ label, value, onChange, custom, disabled }: { label: strin
 }
 
 export function SharePanel() {
+  const unifiedInvites = unifiedInviteIssuer();
   const { service, error: loadError, revision } = useHostService();
   const [fingerprint, setFingerprint] = useState('');
   const [members, setMembers] = useState<MemberRecord[]>([]);
@@ -38,7 +40,6 @@ export function SharePanel() {
   const [memberFilter, setMemberFilter] = useState('');
   const [label, setLabel] = useState('');
   const [invite, setInvite] = useState<{ id: string; key: string; link: string }>();
-  const [receiverInvite, setReceiverInvite] = useState(false);
   const [bridgeAddress, setBridgeAddress] = useState(() => {
     try { return localStorage.getItem('dsdweb.lan.endpoint') ?? ''; } catch { return ''; }
   });
@@ -47,11 +48,15 @@ export function SharePanel() {
   const [verifiedBridge, setVerifiedBridge] = useState<typeof bridge>();
   const bridgeReady = Boolean(bridge && verifiedBridge === bridge);
   const [bridgeError, setBridgeError] = useState('');
-  const [mode, setMode] = useState<'lan' | 'internet'>(internetAvailable ? 'internet' : 'lan');
-  const [internetOpened, setInternetOpened] = useState(internetAvailable);
+  const [mode, setMode] = useState<'lan' | 'internet'>(!unifiedInvites && internetAvailable ? 'internet' : 'lan');
+  const [internetOpened, setInternetOpened] = useState(!unifiedInvites && internetAvailable);
+  const [hosted, setHosted] = useState<{ id: string; mailbox: ReceiverHostMailbox }>();
+  const [hostedReady, setHostedReady] = useState(false);
+  const [hostedName, setHostedName] = useState('My receiver');
   const invites = useRunner();
   const pairing = useRunner();
   const actions = useRunner();
+  const setup = useRunner();
 
   useEffect(() => { if (service) void keyFingerprint(service.hostKey).then(setFingerprint); }, [service]);
   const enabled = service?.enabled;
@@ -62,6 +67,23 @@ export function SharePanel() {
       setBridgeError(error ?? '');
     });
   }, [service, enabled, bridge]);
+  useEffect(() => {
+    if (!service || !unifiedInvites || !receiverMailbox) return;
+    let current = true;
+    void (async () => {
+      const owner = await localHost(service.hostKey);
+      const receiver = await owner?.receiver();
+      if (!receiver || receiver.host_key !== service.hostKey) return;
+      const mailbox = await hostedMailbox(service.hostKey, receiver.id);
+      if (current && mailbox) setHosted({ id: receiver.id, mailbox });
+    })().catch(() => { if (current) setup.setError('Could not look up the hosted receiver.'); });
+    return () => { current = false; };
+  }, [service, unifiedInvites]);
+  useEffect(() => {
+    setHostedReady(false);
+    if (!service || !hosted) return;
+    return serveReceiverMailbox(service, hosted.id, hosted.mailbox, setHostedReady);
+  }, [service, enabled, hosted]);
   useEffect(() => {
     if (!service) return;
     let current = true;
@@ -75,6 +97,7 @@ export function SharePanel() {
   if (!service) return <div className="page"><p className="empty-row">{loadError || 'Opening the host store…'}</p></div>;
   const clients = service.clientDetails();
   const online = new Set(clients.map((client) => client.clientKey));
+  const available = bridgeReady || (unifiedInvites && hostedReady);
 
   return <div className="page">
     <div className="page-grid">
@@ -83,14 +106,19 @@ export function SharePanel() {
         <Row label="Sharing"><span><input type="checkbox" aria-label="Share this receiver" checked={service.enabled}
           onChange={(event) => service.setEnabled(event.target.checked)} /> {service.enabled ? 'On' : 'Off'}</span></Row>
         <Readout label="Host key" items={[['Key', <span title={service.hostKey}>{fingerprint || '…'}</span>], ['Clients', String(clients.length)]]} />
-        <p className="note">{mode === 'internet' ? 'Use one invite to connect a device, even on the same Wi-Fi. Neither device needs an account.'
+        <p className="note">{unifiedInvites ? 'Create one invite for the routes available below. Invited devices try the local network first. Neither device needs an account.'
+          : mode === 'internet' ? 'Use one invite to connect a device, even on the same Wi-Fi. Neither device needs an account.'
           : 'Use the LAN pairing bridge to create a single invite that works without internet access. The recipient only needs the invite.'}</p>
 
-        {internetAvailable && <div className="btns" role="group" aria-label="Sharing mode">
+        {!unifiedInvites && internetAvailable && <div className="btns" role="group" aria-label="Sharing mode">
           <button type="button" className="btn" aria-pressed={mode === 'internet'} onClick={() => { setInternetOpened(true); setMode('internet'); }}>Invite link or key</button>
           <button type="button" className="btn" aria-pressed={mode === 'lan'} onClick={() => setMode('lan')}>LAN without internet</button>
         </div>}
-        {internetOpened && <div hidden={mode !== 'internet'}><InternetShare service={service} revision={revision} /></div>}
+        {unifiedInvites && internetAvailable && <details>
+          <summary>Manage older internet and account access</summary>
+          <InternetShare key={hosted?.id} service={service} revision={revision} manageOnly />
+        </details>}
+        {!unifiedInvites && internetOpened && <div hidden={mode !== 'internet'}><InternetShare service={service} revision={revision} /></div>}
 
         {mode === 'lan' && <>
         <Head title="LAN pairing bridge" />
@@ -110,19 +138,60 @@ export function SharePanel() {
         </form>
         <Outcome message={enabled && bridgeReady ? 'LAN bridge ready.' : ''} error={pairing.error || bridgeError} />
         {!enabled && <p className="note">Turn sharing on to connect the LAN bridge.</p>}
-        <Head title="New LAN invite" />
+        {unifiedInvites && <>
+          <Head title="Hosted signaling" />
+          <p className="note" aria-live="polite">{!receiverMailbox ? 'Internet signaling is not configured in this build.' : !hosted
+            ? 'Register this receiver to add an internet route.' : hostedReady && enabled ? 'Internet route ready.' : enabled
+              ? 'Internet route unavailable or still connecting.' : 'Turn on sharing to use the internet route.'}</p>
+          {receiverMailbox && !hosted && <form onSubmit={(event) => {
+            event.preventDefault();
+            void setup.run(async () => {
+              const { server } = await registerLocalReceiver(service.hostKey, hostedName.trim());
+              if (server.host_key !== service.hostKey) throw new Error('The hosted receiver key does not match this browser.');
+              const mailbox = await hostedMailbox(service.hostKey, server.id);
+              if (!mailbox) throw new Error('No hosted mailbox is available.');
+              setHosted({ id: server.id, mailbox });
+            }, 'Receiver registered.');
+          }}>
+            <Row label="Hosted receiver name"><input aria-label="Hosted receiver name" value={hostedName} maxLength={64}
+              onChange={(event) => setHostedName(event.target.value)} /></Row>
+            <button className="btn" type="submit" disabled={setup.busy || !hostedName.trim()}>Register for internet sharing</button>
+          </form>}
+          <Outcome message={setup.message} error={setup.error} />
+        </>}
+        <Head title={unifiedInvites ? 'New receiver invite' : 'New LAN invite'} />
+        {unifiedInvites && <p className="note">Available routes: {!enabled ? 'None' : bridgeReady && hostedReady ? 'Local network and internet' : bridgeReady
+          ? 'Local network' : hostedReady ? 'Internet' : 'None'}. {enabled && bridgeReady && !hostedReady && 'The LAN-only link opens the app on the bridge.'}</p>}
         <form onSubmit={(event) => {
           event.preventDefault();
           void invites.run(async () => {
-            if (!enabled || !bridge || !bridgeReady) throw new Error('Connect the LAN pairing bridge first.');
+            if (!service.enabled || !available) throw new Error('Connect at least one sharing route first.');
             if (!(await service.roles.resolve(role))) throw new Error('Unknown role.');
             const { hours, noExpiry, guest, guestMinutes, inviteName, hostComment } = fields;
-            const options = { role, label, ttlMs: noExpiry ? null : hours * 3600_000, endpoint: bridge.endpoint };
-            const { invite: made, text } = await (receiverInvite ? createReceiverInvite(service.identity, options) : createInvite(service.identity, options));
+            const endpoint = bridgeReady ? bridge?.endpoint : undefined;
+            const onlineRoute = unifiedInvites && hostedReady ? hosted : undefined;
+            const options = { role, label, ttlMs: noExpiry ? null : hours * 3600_000, endpoint, mailbox: onlineRoute?.id };
+            const { invite: made, text } = await (unifiedInvites ? createReceiverInvite(service.identity, options) : createInvite(service.identity, options));
+            const digest = onlineRoute ? await inviteTokenHash(made.id) : undefined;
             await service.invites.add({ id: made.id, role: made.role, label: made.label, expires: made.expires, maxUses: uses,
               boundAccess: true, inviteName, hostComment, ...(guest ? { guestSeconds: guestMinutes * 60 } : {}),
-              ...(receiverInvite && { routes: { lan: true } }) });
-            setInvite({ id: made.id, key: text, link: receiverInvite ? inviteLink(text, undefined, `${bridge.endpoint}/`) : inviteLink(text) });
+              ...(unifiedInvites && { routes: { ...(endpoint && { lan: true }), mailbox: onlineRoute?.id, digest } }) });
+            if (onlineRoute && digest) {
+              try {
+                if (!await onlineRoute.mailbox.publish(digest, made.expires, AbortSignal.timeout(5000))) throw new Error('Publication failed.');
+              } catch {
+                await service.revokeReceiverInvite(made.id);
+                throw new Error('Could not publish the internet route. Try again when hosted signaling is ready.');
+              }
+              // A revoke in another host tab can land while publication is in flight.
+              if (!await service.invites.get(made.id)) {
+                await service.invites.queueMailboxRevoke(onlineRoute.id, digest);
+                throw new Error('The invite was revoked before it could be shared.');
+              }
+            }
+            // Keep the same app origin for both routes; only an offline LAN-only invite needs the bridge-served app URL.
+            const offlineLink = unifiedInvites && endpoint && !onlineRoute ? inviteLink(text, undefined, `${endpoint}/`) : undefined;
+            setInvite({ id: made.id, key: text, link: offlineLink ?? inviteLink(text) });
             setOpenInvites(await service.invites.list());
           }, 'Invite created.');
         }}>
@@ -131,16 +200,14 @@ export function SharePanel() {
           <Row label="Receiver name"><input type="text" aria-label="Receiver name" value={label} maxLength={64} placeholder="Shown to the invited device"
             onChange={(event) => setLabel(event.target.value)} /></Row>
           <InviteFields fields={fields} onChange={setFields} />
-          {testReceiverInvites && <Row label="Test format"><label><input type="checkbox" checked={receiverInvite}
-            onChange={(event) => { setReceiverInvite(event.target.checked); setInvite(undefined); }} /> Receiver invite (LAN only)</label></Row>}
-          <div className="btns single"><button className="btn" type="submit" disabled={!enabled || !bridgeReady || invites.busy || !label.trim()}>Create invite</button></div>
+          <div className="btns single"><button className="btn" type="submit" disabled={!enabled || !available || invites.busy || !label.trim()}>Create invite</button></div>
         </form>
         <Outcome message={invites.message} error={invites.error} />
         {openInvites.length > 0 && <table className="grid" aria-label="Open invites">
           <thead><tr><th>Invite name</th><th>Receiver name</th><th>Role</th><th>Used</th><th>Expires</th><th /></tr></thead>
           <tbody>{openInvites.map((row) => <tr key={row.id}>
             <td className="wrap">{row.inviteName || '—'}{row.hostComment && <><br /><span className="muted">{row.hostComment}</span></>}</td>
-            <td className="wrap">{row.label}</td><td>{roleLabel(row.role, custom)}{row.guestSeconds ? ` · guest ${row.guestSeconds / 60} min` : ''}</td><td>{row.useCount ?? 0}/{row.maxUses ?? 1}</td>
+            <td className="wrap">{row.label}{row.routes && <><br /><span className="muted">{row.routes.lan ? row.routes.mailbox ? 'Local network and internet' : 'Local network' : 'Internet'}</span></>}</td><td>{roleLabel(row.role, custom)}{row.guestSeconds ? ` · guest ${row.guestSeconds / 60} min` : ''}</td><td>{row.useCount ?? 0}/{row.maxUses ?? 1}</td>
             <td className="muted">{row.expires === null ? 'No expiry' : when(row.expires)}</td>
             <td><button type="button" className="btn small" aria-label={`Revoke invite ${row.inviteName || row.label}`}
               onClick={() => void actions.run(async () => {

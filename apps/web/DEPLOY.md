@@ -40,6 +40,12 @@ requires `on`, while preview defaults to enabled unless the variable is `off`. F
 set `VITE_DSDWEB_INTERNET=off` and `VITE_DSDWEB_ACCOUNTS=off`, and omit `.env.production` from the build
 inputs. LAN invites and local features do not need hosted configuration.
 
+`VITE_DSDWEB_UNIFIED_INVITES=on` opts into the unified Share form. To include the internet route,
+it needs the receiver mailbox migration and the same configured project used for hosted sharing.
+Keep rollout gated on #116. Browser identities and saved receivers belong to the app origin; use
+the same app origin when reconnecting across networks. An offline LAN can serve the app directly
+from the bridge instead.
+
 When enabling hosted sign-in, [configure the matching Supabase redirect URLs](../../supabase/README.md).
 If you use the local receiver bridge, set its `-origin` to the site's exact HTTPS origin, for example
 `https://dsdweb.inteser.xyz` (no trailing slash). The [HTTPS bridge](../../bridge/README.md#one-step-lan-invites)

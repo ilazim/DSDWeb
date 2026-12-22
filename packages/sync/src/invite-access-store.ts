@@ -14,7 +14,10 @@ export interface SavedReceiverInvite {
   key: string;
   host: string;
   label: string;
-  endpoint: string;
+  endpoint?: string;
+  mailbox?: string;
+  /** Needed for hosted reconnect. Older LAN-only records reconnect using their device key. */
+  inviteId?: string;
   expires: number | null;
 }
 

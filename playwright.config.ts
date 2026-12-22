@@ -10,6 +10,7 @@ const liveHosted = process.env.DSDWEB_TEST_HOSTED === '1' && SUPABASE_TEST_URL &
 const captureArgs = [
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   `--use-file-for-fake-audio-capture=${resolve('build/test-results/wav/p25p1_c4fm_vc.wav')}`,
+  ...(!liveHosted ? ['--host-resolver-rules=MAP stun.cloudflare.com ~NOTFOUND, MAP relay.example.test ~NOTFOUND'] : []),
 ];
 
 export default defineConfig({

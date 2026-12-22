@@ -106,6 +106,7 @@ export interface HostAnswer {
   answer: SignalDescription;
   /** Resolves with the open link; rejects if the client never connects. */
   link: Promise<Link>;
+  cancel(): void;
 }
 
 /** Host side: answers one offer. Only the two expected channel labels are accepted; others are closed. */
@@ -142,6 +143,6 @@ export async function acceptOffer(offer: SignalDescription, options: PeerOptions
     await gathered(pc, gatherMs);
     const sdp = pc.localDescription?.sdp;
     if (!sdp) throw new Error('No answer');
-    return { answer: { type: 'answer', sdp }, link };
+    return { answer: { type: 'answer', sdp }, link, cancel: () => pc.close() };
   } catch (error) { pc.close(); throw error; }
 }
