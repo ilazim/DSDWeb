@@ -79,6 +79,25 @@ in-span voice following has yet to be verified. See the
 
 ## Screenshots
 
+Captured from the current public production site ([dsdweb.inteser.xyz](https://dsdweb.inteser.xyz/)) on 22 December 2026 using public P25 I/Q replay fixtures and clean synthetic list data. Desktop views are 1440 × 900; phone-width views are 390 × 844. The Android view is the public 0.3.0 debug preview APK in a clean Android 15 emulator. Select a screenshot to open the full-size PNG.
+
+<details>
+<summary>Desktop web</summary>
+
+**Monitor (Graphite)** — P25 Phase 1 I/Q replay in progress: system readout, spectrum, waterfall, decoder panels, calls and event log.
+
+[![DSDWeb Monitor in Graphite during P25 Phase 1 I/Q replay](docs/screenshots/gallery/web-monitor-graphite.png)](docs/screenshots/gallery/web-monitor-graphite.png)
+
+**Heard** — the same public P25 replay after completion: system details, talkgroup 1, radio ID 1 and Excel export.
+
+[![DSDWeb Heard page showing P25p1 system, TG 1 and radio ID 1 after replay](docs/screenshots/gallery/web-heard.png)](docs/screenshots/gallery/web-heard.png)
+
+**Channel maps** — a clean synthetic `demo-channels.csv` map with three in-span DEMO channels, frequencies and modes.
+
+[![DSDWeb Channel maps page showing three synthetic in-span DEMO channels](docs/screenshots/gallery/web-channel-maps.png)](docs/screenshots/gallery/web-channel-maps.png)
+
+#### Theme gallery
+
 The desktop **Monitor** in Graphite after replaying a P25 Phase 1 control-channel fixture from dsd-neo:
 
 ![DSDWeb Monitor in Graphite showing a P25 Phase 1 system readout, spectrum, and waterfall after I/Q replay](docs/screenshots/monitor-graphite.jpg)
@@ -102,6 +121,36 @@ Monitor after a P25 voice replay:
 Use the theme picker in the top bar or choose **System** to follow your operating system. **Graphite**
 is the default for System dark. Other choices include [the classic dark Monitor theme](docs/screenshots/monitor-dark.png),
 OLED dark and OLED red.
+
+</details>
+
+<details>
+<summary>Mobile web</summary>
+
+Phone-width production Remote client in Graphite, using an Android Chrome user agent.
+
+**Connect** — account-free invite entry before pairing.
+
+[![Mobile web Remote client Connect screen with invite field](docs/screenshots/gallery/mobile-remote-connect.png)](docs/screenshots/gallery/mobile-remote-connect.png)
+
+**Live** — connected as Operator during the public replay: receiver status, frequency, system readout and current call.
+
+[![Mobile web Remote client Live screen showing receiver status and a current P25 call](docs/screenshots/gallery/mobile-remote-live.png)](docs/screenshots/gallery/mobile-remote-live.png)
+
+**Signal** — remote spectrum from the host decoder, with plot selector and SNR readout.
+
+[![Mobile web Remote client Signal screen showing the live spectrum plot](docs/screenshots/gallery/mobile-remote-signal.png)](docs/screenshots/gallery/mobile-remote-signal.png)
+
+</details>
+
+<details>
+<summary>Android</summary>
+
+**Connect** — the public [0.3.0 debug preview release](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.3.0-preview) on a clean Android 15 emulator: Theme action, no saved receivers, invite entry and Start listening. Live and Signal screens require a paired receiver.
+
+<a href="docs/screenshots/gallery/android-remote-connect.png"><img src="docs/screenshots/gallery/android-remote-connect.png" width="320" alt="Android app Connect screen with Theme action, empty saved authorisations, invite field and Start listening button"></a>
+
+</details>
 
 ## Build and test
 
