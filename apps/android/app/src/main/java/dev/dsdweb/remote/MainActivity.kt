@@ -12,16 +12,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.luminance
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -52,7 +57,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by ListeningService.state.collectAsStateWithLifecycle()
             var theme by remember { mutableStateOf(AppTheme.entries.find { it.name == settings.getString("theme", null) } ?: AppTheme.DARK) }
-            val changeTheme: (AppTheme) -> Unit = { next -> theme = next; settings.edit().putString("theme", next.name).apply() }
+            val changeTheme: (AppTheme) -> Unit = { next -> theme = next; settings.edit { putString("theme", next.name) } }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             var saved by remember { mutableStateOf<SavedAuthorizations?>(null) }
             LaunchedEffect(lifecycle, state.active) {
@@ -78,6 +83,12 @@ class MainActivity : ComponentActivity() {
             }
             val mode = remember(invite) { runCatching { inviteMode(invite) }.getOrNull() }
             DsdWebTheme(theme) {
+                val lightBars = MaterialTheme.colorScheme.background.luminance() > .5f
+                SideEffect {
+                    val bars = WindowCompat.getInsetsController(window, window.decorView)
+                    bars.isAppearanceLightStatusBars = lightBars
+                    bars.isAppearanceLightNavigationBars = lightBars
+                }
                 if (scanning && !state.active) InviteCamera(
                     onClose = { scanning = false },
                     onResult = { result ->
