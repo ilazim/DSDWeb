@@ -7,7 +7,7 @@ import { Head, Row } from './ui';
 import { loadRadioSettings, radioSettingsEvent, saveRadioSettings } from './radio-settings';
 import { BridgeSourceFields } from './bridge-source-fields';
 import { supportsReceiverLanes, type SpanDecodeOptions } from './receiver-lanes';
-import type { RemoteSource } from './replay';
+import { spanOptions, type RemoteSource } from './replay';
 
 const sources = [
   { id: 'wav', label: 'WAV file', files: [{ label: 'WAV file', short: 'File', accept: '.wav,audio/wav' }] },
@@ -60,12 +60,18 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
   onStart(read: ReadInput, mode: VoiceMode, connect?: () => Promise<LiveInput>, span?: SpanDecodeOptions): void; onStop(): void;
   onInfo?(info: SourceInfo): void;
   receiver?: string;
-  decode?: { mode: VoiceMode; setMode(mode: VoiceMode): void; setRemoteSource(source: RemoteSource | undefined): void };
+  decode?: { mode: VoiceMode; setMode(mode: VoiceMode): void; setRemoteSource(source: RemoteSource | undefined): void;
+    simultaneous: boolean; setSimultaneous(enabled: boolean): void;
+    modulation: 'c4fm' | 'cqpsk'; setModulation(value: 'c4fm' | 'cqpsk'): void };
 }) {
   const titleId = receiver ? `source-title-${receiver}` : 'source-title';
   const [source, setSource] = useState<SourceId>('wav');
-  const [modulation, setModulation] = useState<'c4fm' | 'cqpsk'>('c4fm');
-  const [spanMode, setSpanMode] = useState(false);
+  const [localModulation, setLocalModulation] = useState<'c4fm' | 'cqpsk'>('c4fm');
+  const [localSpan, setLocalSpan] = useState(false);
+  const modulation = decode?.modulation ?? localModulation;
+  const setModulation = decode?.setModulation ?? setLocalModulation;
+  const spanMode = decode?.simultaneous ?? localSpan;
+  const setSpanMode = decode?.setSimultaneous ?? setLocalSpan;
   const [localMode, setLocalMode] = useState<VoiceMode>('auto');
   const mode = decode?.mode ?? localMode;
   const setMode = decode?.setMode ?? setLocalMode;
@@ -93,6 +99,7 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
   const radio = live?.kind === 'rtl-sdr' ? live : undefined;
   const canUseSpan = !receiver && source === 'rtl-sdr' && supportsReceiverLanes(mode);
   const simultaneous = canUseSpan && spanMode;
+  const captureSettings = (span: boolean) => span ? { ...settings, inband: true, autoPpm: false } : settings;
   const micAvailable = capabilities.getUserMedia && capabilities.crossOriginIsolated;
   const radioAvailable = capabilities.webUsb && capabilities.crossOriginIsolated;
   const activeSource = sources.find((option) => option.id === source && 'files' in option);
@@ -146,7 +153,7 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
     if (source === 'bridge') return BridgeInput.connect(bridgeToken, { url: bridgeUrl.trim(),
       settings: { ...settings, frequencyHz: Math.round(Number(bridgeFrequency) * 1e6) } });
     if (source === 'rtl-sdr') {
-      const configured = simultaneous ? { ...settings, inband: true, autoPpm: false } : settings;
+      const configured = captureSettings(simultaneous);
       return selectedRadio ? new RtlSdrInput(selectedRadio, configured) : RtlSdrInput.connect(configured);
     }
     const microphone = await openMicrophone(selectedMic || undefined);
@@ -176,10 +183,10 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
       decode.setRemoteSource({ kind: source, read: readInput });
     } else if (source === 'rtl-sdr' && selectedRadio?.serialNumber) {
       const serial = selectedRadio.serialNumber;
-      decode.setRemoteSource({ kind: source, read: readInput, async connect() {
+      decode.setRemoteSource({ kind: source, read: readInput, async connect(span = false) {
         const devices = (await RtlSdrInput.getDevices()).filter((item) => item.serialNumber === serial);
         if (devices.length !== 1) throw new Error('The authorized RTL-SDR is unavailable or ambiguous.');
-        return new RtlSdrInput(devices[0], settings);
+        return new RtlSdrInput(devices[0], captureSettings(span));
       } });
     } else return;
     setArmed(true);
@@ -198,8 +205,7 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
       <form id={receiver ? `source-form-${receiver}` : 'source-form'} onSubmit={(event) => {
         event.preventDefault();
         if (ready && !busy) {
-          if (isLive) onStart(readInput, mode, connect, simultaneous
-            ? { modulation: mode === 'p25-phase2' ? 'cqpsk' : mode === 'p25-phase1' ? modulation : undefined } : undefined);
+          if (isLive) onStart(readInput, mode, connect, spanOptions(mode, simultaneous, modulation));
           else onStart(readInput, mode);
         }
       }}>

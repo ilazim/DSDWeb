@@ -3,7 +3,7 @@ package dev.dsdweb.remote
 
 import kotlinx.serialization.json.*
 
-internal data class CallLabel(val group: String, val system: String?, val radio: String?)
+internal data class CallLabel(val group: String, val system: String?, val radio: String?, val callId: String? = null)
 internal data class MediaLabels(val title: String, val subtitle: String)
 
 internal fun mediaLabels(calls: List<CallLabel>): MediaLabels? {
@@ -67,7 +67,7 @@ internal class NowPlaying(private var role: Role) {
             val match = if (role.live) seen[call.id]?.takeIf {
                 it.slot == call.slot && it.group == call.group && it.privateCall == call.privateCall && it.encrypted == call.encrypted
             } else null
-            CallLabel(callTargetLabel(call.group, call.name, call.privateCall, names), match?.system, match?.radio)
+            CallLabel(callTargetLabel(call.group, call.name, call.privateCall, names), match?.system, match?.radio, call.id)
         }.distinct()
     }
 
@@ -105,26 +105,25 @@ internal class NowPlaying(private var role: Role) {
     }
 }
 
-private data class SystemLabel(val protocol: String, val label: String)
+internal data class SystemLabel(val protocol: String, val label: String, val descriptor: String?, val id: String?)
 
-internal fun systemLabel(data: JsonObject): String? = identifiedSystem(data)?.label
-
-private fun identifiedSystem(data: JsonObject): SystemLabel? {
+internal fun identifiedSystem(data: JsonObject): SystemLabel? {
     val identity = data.obj("identity") ?: return null
     val family = identity.id("family", 9)
     val protocol = when (family) { 2 -> "P25"; 1 -> "DMR"; 3 -> "NXDN"; else -> return null }
     val alias = identity.label("site_text")
-    val label = alias ?: when (family) {
-        2 -> identity.id("sysid", 0xfff)?.let { "P25 SYS ${hex(it)}" }
-            ?: identity.id("nac", 0xfff)?.let { "P25 NAC ${hex(it)}" }
-        1 -> identity.id("dmr_net")?.let { "DMR Net $it" }
-            ?: identity.id("dmr_t3_syscode")?.let { "DMR System $it" }
-            ?: identity.id("color_code", 15)?.let { "DMR CC $it" }
-        3 -> identity.id("nxdn_sys")?.let { "NXDN System $it" }
-            ?: identity.id("ran", 63)?.let { "NXDN RAN $it" }
+    val code = when (family) {
+        2 -> identity.id("sysid", 0xfff)?.let { Triple("SYS", "System ID", hex(it)) }
+            ?: identity.id("nac", 0xfff)?.let { Triple("NAC", "NAC", hex(it)) }
+        1 -> identity.id("dmr_net")?.let { Triple("Net", "Network ID", "$it") }
+            ?: identity.id("dmr_t3_syscode")?.let { Triple("System", "System ID", "$it") }
+            ?: identity.id("color_code", 15)?.let { Triple("CC", "Color code", "$it") }
+        3 -> identity.id("nxdn_sys")?.let { Triple("System", "System ID", "$it") }
+            ?: identity.id("ran", 63)?.let { Triple("RAN", "RAN", "$it") }
         else -> null
-    } ?: return null
-    return SystemLabel(protocol, label)
+    }
+    val label = alias ?: code?.let { "$protocol ${it.first} ${it.third}" } ?: return null
+    return SystemLabel(protocol, label, code?.second, code?.third)
 }
 
 private fun hex(value: Int) = value.toString(16).uppercase().padStart(3, '0')

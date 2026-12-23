@@ -177,7 +177,13 @@ export const hostMessageSchema = z.discriminatedUnion('type', [
     throttled: z.boolean().optional(),
     controls: z.strictObject({
       gainPpm: z.boolean().optional(),
-      session: z.strictObject({ armed: z.boolean(), busy: z.boolean(), iq: z.boolean(), mode: text(32).optional() }).optional(),
+      standard: z.literal(false).optional(),
+      session: z.strictObject({
+        armed: z.boolean(), busy: z.boolean(), iq: z.boolean(), mode: text(32).optional(),
+        idle: z.boolean().optional(),
+        modes: z.array(text(32)).max(32).optional(),
+        simultaneous: z.strictObject({ enabled: z.boolean(), active: z.boolean() }).optional(),
+      }).optional(),
     }).optional(),
   }),
   /** The current receiver and selection, ordered ahead of the new receiver's data on the reliable channel. */

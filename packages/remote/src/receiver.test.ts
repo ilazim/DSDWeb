@@ -91,6 +91,39 @@ test('a health frame carries receiver state without exposing USB errors', () => 
   expect(decodeHostMessage(JSON.stringify({ ...health, recovery: 'USB serial is ABC' }))).toMatchObject({ ok: false });
 });
 
+test('extended decoder state is opt-in and the existing role, current target and held lock gate writes', async () => {
+  const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const { host, client } = linkPair();
+  const lock = new ControlLock();
+  const execute = vi.fn(async () => ({ status: 'configured' }));
+  const session = new HostConnection({ link: host, identity, authorize: () => builtinRoles.owner, lock, execute });
+  const connection = new ClientConnection({ link: client, identity: device, pinnedHostKey: identity.publicKey });
+  const health = { name: 'Main', up: false, input: 'none', controls: { session: {
+    armed: true, busy: false, idle: true, iq: true, mode: 'dmr', modes: ['dmr', 'p25-phase1'], simultaneous: { enabled: false, active: false },
+  } } } as const;
+  const target = { receiver: 'main', selection: 0 };
+  const lastHealth = () => host.reliable.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.type === 'health').at(-1);
+  try {
+    await connection.connect();
+    session.publishHealth({ ...health, controls: { session: { ...health.controls.session, modes: [...health.controls.session.modes] } } });
+    expect(lastHealth().controls.session).toEqual({ armed: true, busy: false, iq: true, mode: 'dmr' });
+    await connection.request('receiver.watch_controls', undefined, undefined, target);
+    expect(lastHealth().controls.session).toMatchObject({ idle: true, modes: ['dmr', 'p25-phase1'], simultaneous: { enabled: false, active: false } });
+    await expect(connection.request('session.set_mode', { mode: 'dmr', idleOnly: true }, undefined, target)).rejects.toMatchObject({ code: 'locked' });
+    await expect(connection.request('session.set_simultaneous', { enabled: true }, undefined, target)).rejects.toMatchObject({ code: 'locked' });
+    await connection.lock('request', undefined, target);
+    await expect(connection.request('session.set_simultaneous', { enabled: true }, undefined, { ...target, selection: 1 })).rejects.toMatchObject({ code: 'denied' });
+    await expect(connection.request('session.set_simultaneous', { enabled: 1 }, undefined, target)).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(connection.request('session.set_simultaneous', { enabled: true }, undefined, target)).resolves.toEqual({ status: 'configured' });
+    expect(execute).toHaveBeenCalledTimes(1);
+    session.updateRole(builtinRoles.operator);
+    session.publishHealth({ ...health, controls: { session: { ...health.controls.session, modes: [...health.controls.session.modes] } } });
+    expect(lastHealth().controls?.session).toBeUndefined();
+    await expect(connection.request('session.set_simultaneous', { enabled: false }, undefined, target)).rejects.toMatchObject({ code: 'denied' });
+    expect(execute).toHaveBeenCalledTimes(1);
+  } finally { session.close(); }
+});
+
 test('stale control and lock targets cannot act on a fallback receiver or an earlier visit to the same receiver', async () => {
   const [identity, device] = await Promise.all([generateIdentity(), generateIdentity()]);
   const { host, client } = linkPair();

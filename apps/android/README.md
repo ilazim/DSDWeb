@@ -15,8 +15,8 @@ On Windows run `gradlew.bat` with the same arguments. The APK is `app/build/outp
 ## Use an Internet invite
 
 1. In the browser receiver, enable Internet sharing and make an invite that allows account-free access and audio.
-2. Paste its link or `token.hostKey`, or use **Scan invite QR**. Check that the form shows **Internet invite** and tap **Start listening**. The camera permission is requested only when scanning; paste is always available.
-3. Select the named Internet receiver under **Saved authorisations**, or choose **Resume pending Internet invite** after an interrupted claim. The app keeps a per-invite device identity and reuses the same mailbox credential. The host can revoke or expire access.
+2. Paste its link or `token.hostKey`, or use **Scan QR**. Check that the form shows **Internet invite** and tap **Start listening**. The camera permission is requested only when scanning; paste is always available.
+3. Select the named Internet receiver under **Saved access**, or choose **Resume pending Internet invite** after an interrupted claim. The app keeps a per-invite device identity and reuses the same mailbox credential. The host can revoke or expire access.
 
 The default build uses the same public Supabase URL and publishable key as [`apps/web/.env.production`](../web/.env.production). The link's origin is never used to choose a hosted API. A local fixture build can override `dsdwebInternetUrl` and `dsdwebInternetPublishableKey` using Gradle `-P` properties. Use only publishable credentials. Internet peers use direct WebRTC with STUN first; when the configured mailbox issues temporary TURN credentials, ICE can also use the advertised UDP and TLS relays. Production may have no relay for a receiver. A web host that can answer the mailbox may still be unreachable over WebRTC.
 
@@ -24,11 +24,11 @@ The default build uses the same public Supabase URL and publishable key as [`app
 
 1. Follow the [bridge LAN instructions](../../bridge/README.md#one-step-lan-invites), enable sharing in the receiver browser and create an invite that allows audio.
 2. Paste or scan the invite key or join link. With the app served by the bridge, leave **Browser origin** blank. If the browser app is served elsewhere, enter the exact HTTPS origin configured by the bridge operator. Android must trust the HTTPS certificate for the endpoint in the signed invite.
-3. Tap **Start listening**. Audio starts when the host allows it and Android grants audio focus. Playback can continue after leaving the activity. Tap **Disconnect** to stop or select the named LAN receiver under **Saved authorisations** to reconnect.
+3. Tap **Start listening**. Audio starts when the host allows it and Android grants audio focus. Playback can continue after leaving the activity. Use **Disconnect** to stop or select the named LAN receiver under **Saved access** to reconnect.
 
 The bridge origin check, HTTPS validation and the in-band signed receiver identity check all apply. The app keeps its device keys in Android Keystore and stores receiver data in authenticated app-private storage. The LAN invite is not saved, and the Internet invite token is removed from its encrypted record after a successful claim. The receiver controls live access, expiry, role and audio filtering.
 
-**Live** shows the host-filtered system and current calls. **Listen** offers volume, mute, bandwidth and receive selection. Choose **Full** bandwidth to receive plots when your role and receiver support them. **History** fetches authorised event pages. **Controls** shows available receiver actions and respects the receiver's control lock. The media card shows authorised audible-call labels while unlocked and uses generic text on the lock screen. **Theme** offers System, Dark and Light; the default is Graphite Dark.
+**Live** shows the host-filtered system and current calls. **Listen** offers volume, bandwidth and receive selection; the playback strip offers mute. Choose **Full** bandwidth to receive plots when your role and receiver support them. **History** fetches authorised event pages. **Controls** respects the receiver's control lock. With a compatible preview host, changing the decoder mode or Simultaneous trunking requires the control lock, session permission, host opt-in and an idle receiver. These changes apply at the next explicit start. Simultaneous trunking requires a compatible RTL-SDR configuration and is separate from runtime trunk following. The media card shows authorised audible-call labels while unlocked and uses generic text on the lock screen. **Theme** offers System, Dark, Light, Green, Amber and Red; the default is Graphite Dark.
 
 ## Native dependency
 
