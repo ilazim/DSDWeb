@@ -13,6 +13,14 @@ Cross-Origin-Embedder-Policy: credentialless
 On other servers, set them in the server configuration. Serve `.wasm` as `application/wasm`
 and fall back to `index.html` for unknown paths.
 
+## Docker
+
+The `Dockerfile` in the repository root builds the decoder and the site, then serves them with Caddy
+on port 3000 (set `PORT` to change it) with the headers above. It clones `main` with its submodules
+instead of using the files in the build folder, because many build systems pass no `.git` folder. To
+build a fork or another branch, change the clone line. With 2 CPUs and 2 GB of memory a build takes
+about 10 minutes.
+
 ## Cloudflare Workers (current host)
 
 After CI passes, `main` deploys `dist/` as static assets of the `dsdweb` Worker at
