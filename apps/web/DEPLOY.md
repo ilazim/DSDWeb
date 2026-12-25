@@ -45,14 +45,17 @@ and app origin; the bridge app and the hosted app use separate identities.
    `20261222000100_receiver_mailbox.sql` pending for this rollout. Stop if an unexpected migration
    is pending. Apply only the reviewed mailbox migration after that check. Leave the separate
    legacy claim-proof migration out of this rollout.
-2. In the reviewed preview enablement change, pass `VITE_DSDWEB_UNIFIED_INVITES=on` and set
-   `VITE_DSDWEB_PUBLIC_APP_URL` to the preview app's HTTPS entry URL in the `Build the site for
-   deploy` step for `remote-access` only. Keep the main build unchanged. After preview deployment,
-   verify one public link, LAN/hosted reconnect, revocation, and the phone Owner flow.
-3. To roll back issuance, turn off `VITE_DSDWEB_UNIFIED_INVITES` and rebuild the same compatible
-   preview code. Leave the mailbox migration, project, and browser data in place so already-issued
-   unified invites can still connect and be revoked. A build predating unified support will not
-   redeem them. `VITE_DSDWEB_INTERNET=off` also disables existing hosted access and is not this rollback.
+2. The deploy build reads the repository Actions variable `DSDWEB_PREVIEW_UNIFIED_INVITES` only
+   on `remote-access`. Leave it unset or `off` until the migration is verified and the preview
+   owner authorizes activation. Set it to exactly `on` under **Settings → Secrets and variables →
+   Actions → Variables**. The workflow then uses `https://dsdweb-preview.lazim99.workers.dev/`
+   for public invite links. Changing the variable alone does not deploy anything: use a fresh,
+   reviewed push to `remote-access` and wait for the normal verify and deploy jobs. PR checks,
+   routine test builds, `main` and the radio QA Worker do not use this switch.
+3. To roll back issuance, set the variable to `off` (or remove it) and deploy the same compatible
+   preview code through a fresh reviewed push. Leave the mailbox migration, project, and browser
+   data in place so already-issued unified invites can still connect and be revoked. A build
+   predating unified support will not redeem them. Keep internet sharing enabled for hosted access.
 
 When enabling hosted sign-in, [configure the matching Supabase redirect URLs](../../supabase/README.md).
 If you use the local receiver bridge, set its `-origin` to the site's exact HTTPS origin, for example

@@ -150,6 +150,8 @@ jobs:
         env:
           VITE_DSDWEB_INTERNET: ${{ (github.ref == 'refs/heads/remote-access' || github.ref == 'refs/heads/fix/radio-qa') && 'on' || 'off' }}
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
+          VITE_DSDWEB_UNIFIED_INVITES: ${{ (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_PREVIEW_UNIFIED_INVITES == 'on') && 'on' || 'off' }}
+          VITE_DSDWEB_PUBLIC_APP_URL: ${{ (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_PREVIEW_UNIFIED_INVITES == 'on') && 'https://dsdweb-preview.lazim99.workers.dev/' || '' }}
         run: |
           project=$(sed -n 's#^VITE_SUPABASE_URL=https://\([a-z0-9]*\)\..*#\1#p' apps/web/.env.production)
           if [ "$VITE_DSDWEB_INTERNET" = off ] && [ "$VITE_DSDWEB_ACCOUNTS" = off ]; then rm apps/web/.env.production; fi
