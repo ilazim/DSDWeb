@@ -16,7 +16,7 @@ On Windows run `gradlew.bat` with the same arguments. The APK is `app/build/outp
 
 1. In the browser receiver, enable Internet sharing and make an invite that allows account-free access and audio.
 2. Paste its link or `token.hostKey`, or use **Scan QR**. Check that the form shows **Internet invite** and tap **Start listening**. The camera permission is requested only when scanning; paste is always available.
-3. Select the named Internet receiver under **Saved access**, or choose **Resume pending Internet invite** after an interrupted claim. The app keeps a per-invite device identity and reuses the same mailbox credential. The host can revoke or expire access.
+3. Select the named Internet receiver under **Saved access**, or choose **Resume pending Internet invite** after an interrupted claim. The app keeps a per-invite device identity and reuses the same mailbox credential. For a new invite, the browser host must be online and running the version that verifies signed claims. The host can revoke or expire access.
 
 The default build uses the same public Supabase URL and publishable key as [`apps/web/.env.production`](../web/.env.production). The link's origin is never used to choose a hosted API. A local fixture build can override `dsdwebInternetUrl` and `dsdwebInternetPublishableKey` using Gradle `-P` properties. Use only publishable credentials. Internet peers use direct WebRTC with STUN first; when the configured mailbox issues temporary TURN credentials, ICE can also use the advertised UDP and TLS relays. Production may have no relay for a receiver. A web host that can answer the mailbox may still be unreachable over WebRTC.
 

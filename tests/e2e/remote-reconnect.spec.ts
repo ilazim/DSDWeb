@@ -669,7 +669,8 @@ test('a No expiry internet invite stays parked offline, never stops locally, and
     await host.page.getByLabel('Invite expiry').selectOption({ label: 'No expiry' });
     await create.click();
     const link = await host.page.getByLabel('Invite link', { exact: true }).inputValue();
-    const claimed = client.page.waitForResponse((response) => response.url().endsWith('/rpc/remote_claim_invite'));
+    const claimed = client.page.waitForResponse(async (response) => response.url().endsWith('/rpc/remote_invite_claim_status')
+      && response.ok() && (await response.json()) !== null);
     await client.page.evaluate((hash) => { location.hash = hash; }, new URL(link).hash);
     expect(await (await claimed).json()).toMatchObject({ expires_at: null });
     await expectConnected(client.page, host.page);
@@ -729,7 +730,8 @@ test('parked internet access stops locally at its effective expiry', async ({ br
     await host.page.getByLabel('Guest minutes').fill('1');
     await create.click();
     const link = await host.page.getByLabel('Invite link', { exact: true }).inputValue();
-    const claimed = client.page.waitForResponse((response) => response.url().endsWith('/rpc/remote_claim_invite'));
+    const claimed = client.page.waitForResponse(async (response) => response.url().endsWith('/rpc/remote_invite_claim_status')
+      && response.ok() && (await response.json()) !== null);
     await client.page.evaluate((hash) => { location.hash = hash; }, new URL(link).hash);
     const { expires_at } = await (await claimed).json() as { expires_at: string };
     expect(Number.isFinite(Date.parse(expires_at))).toBe(true);
