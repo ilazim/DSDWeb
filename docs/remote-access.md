@@ -6,8 +6,8 @@ This describes browser receiver sharing and the roadmap for dedicated client app
 
 A DSDWeb instance with a radio (the **host**) can be shared with invited **clients**. Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history travel over encrypted WebRTC between host and client. Production uses direct WebRTC paths with STUN and has no TURN relay; if it can't find a direct route, the connection can fail. The DSDWeb site serves the app, and Supabase or the local HTTPS bridge helps the two browsers connect.
 
-Client apps never decode. The web app has a browser client mode; a dedicated Android app is a later,
-unreleased milestone.
+Client apps connect to a browser receiver, which handles decoding. Use the browser client or the
+[published Android 0.3.0 debug prerelease](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.3.0-preview).
 
 ## How it works
 
@@ -122,7 +122,7 @@ operator explicitly approves:
 ## Clients
 
 - **Web client.** Client mode needs WebRTC (`RTCPeerConnection`, data channels and audio), WebCrypto and IndexedDB, plus Web Audio for audio playback; it needs no WebUSB or SharedArrayBuffer. A local Firefox Listener fixture test is verified; Safari/WebKit end-to-end support, wider physical-device coverage and routed-network parity are not established.
-- **Dedicated Android app.** A dedicated Android app is a later, unreleased milestone; it is not part of the current web client or production release.
+- **Dedicated Android app.** The standalone [0.3.0 debug prerelease](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.3.0-preview) supports Android 8+. It is separate from mobile web. See the [tagged Android guide](https://github.com/ilazim/DSDWeb/blob/android-v0.3.0-preview/apps/android/README.md) for supported functions and verification scope. Version 0.4.0 is merged on `remote-access` and has not been published.
 
 ## Extras
 
@@ -179,15 +179,15 @@ on-air overlap; live P25 in-span voice following remains unverified on air. This
 direct connectivity from a public-IP host or across routed networks.
 
 **Basic functionality** is everything in this plan except the relay. Phases 8, 9, 10 and 12 were built and
-tested in the web app on the preview site before promotion. The headless host and Android client remain
-later, unreleased milestones.
+tested in the web app on the preview site before promotion. A native Android debug prerelease is published;
+the headless host remains an unreleased milestone.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | 8. Host and protocol | Identity keys, one-invite signaling through Supabase or the LAN bridge, WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client uses a single key, receives live data and audio from a real dongle, and cannot access denied streams or commands |
 | 9. Membership and roles | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation | A removed member is cut off immediately; each built-in role sees exactly its permissions |
 | 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
-| 11. Android client | Dedicated Android app | Later, unreleased milestone |
+| 11. Android client | Dedicated Android app | 0.3.0 debug prerelease published; public internet media and extended physical-device acceptance remain open |
 | 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
 | 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet |
 | Relay (preview) | Optional self-hosted TURN with temporary credentials for an approved receiver's host and invite devices (see [Relay](#relay-turn-on-a-dedicated-vm)) | A signed-out invite recipient connects through a selected relayed pair from an independent network; routed/off-site browser acceptance is pending ([#116](https://github.com/ilazim/DSDWeb/issues/116)) |
