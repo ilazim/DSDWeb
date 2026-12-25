@@ -52,14 +52,17 @@ test('client browses, plays and downloads an OPFS call, and losing the role clea
     });
     await expect(recordings.getByRole('listitem')).toHaveCount(1);
     await row.getByRole('button', { name: 'Play' }).click();
-    const player = recordings.locator('audio');
+    const dock = client.getByRole('group', { name: 'Host recording playback' });
+    const player = dock.locator('audio');
     await expect.poll(() => player.evaluate((element: HTMLAudioElement) => element.duration)).toBeGreaterThan(0.1);
     const [remote] = await Promise.all([client.waitForEvent('download'), row.getByRole('button', { name: 'Download' }).click()]);
     expect(await readFile((await remote.path())!)).toEqual(wav);
-    await row.getByRole('button', { name: 'Play' }).click();
     await expect(player).toHaveAttribute('src', /^blob:/);
+    const playbackUrl = (await player.getAttribute('src'))!;
     await host.getByLabel('Role of Recording test client').selectOption({ label: 'Listener' });
     await expect(recordings).toHaveCount(0);
+    await expect(dock).toBeHidden();
+    await expect.poll(() => client.evaluate((url) => fetch(url).then(() => false, () => true), playbackUrl)).toBe(true);
     await expect(client.getByLabel('Connection')).toBeVisible();
   } finally { await Promise.all([hostContext.close(), clientContext.close()]); }
 });

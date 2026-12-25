@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { downloadRecording, RecordingDock, RecordingPlayButton, useRecordingPlayer } from './recording-player';
 import { deleteRecording, getRecording, listRecordings } from './recordings';
 import { Head, Row } from './ui';
 
@@ -44,51 +45,49 @@ export function RecordingCapture({ files, recording, setRecording, captureError 
   </section>;
 }
 
-export function RecordingsPage({ files: { files, setFiles, error, setError, available } }: { files: RecordingFiles }) {
-  const [playing, setPlaying] = useState<{ name: string; url: string }>();
+export function RecordingsPage({ files: { files, setFiles, error, setError, available }, visible }: { files: RecordingFiles; visible: boolean }) {
+  const player = useRecordingPlayer();
+  const { clear } = player;
   const [busy, setBusy] = useState(false);
-  useEffect(() => () => { if (playing) URL.revokeObjectURL(playing.url); }, [playing]);
+  useLayoutEffect(() => { if (!visible) clear(); }, [visible, clear]);
 
-  async function act(name: string, action: 'play' | 'download' | 'delete') {
+  function play(name: string) {
+    setError('');
+    void player.select({ id: name, label: name, loading: 'Opening recording…' }, () => getRecording(name));
+  }
+
+  async function act(name: string, action: 'download' | 'delete') {
     setBusy(true);
     setError('');
     try {
       if (action === 'delete') {
-        if (playing?.name === name) setPlaying(undefined);
+        if (player.current?.id === name) clear();
         await deleteRecording(name);
         setFiles(await listRecordings());
-      } else {
-        const url = URL.createObjectURL(await getRecording(name));
-        if (action === 'play') setPlaying({ name, url });
-        else {
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = name;
-          link.click();
-          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-        }
-      }
+      } else downloadRecording(await getRecording(name), name);
     } catch (failure) { setError(String(failure)); }
     finally { setBusy(false); }
   }
 
-  return <div className="page"><section aria-labelledby="recordings-title" className="narrow">
-    <Head title="Call recordings" id="recordings-title">{files.length ? `${files.length} saved` : ''}</Head>
-    {!available && <p className="note">Local recording storage is unavailable in this browser.</p>}
-    {error && <p role="alert" className="alert">{error}</p>}
-    {playing && <div>
-      <p className="note">{playing.name}</p>
-      <audio aria-label="Recording playback" src={playing.url} controls />
-    </div>}
-    {files.length ? <ul className="lines" aria-label="Saved recordings">
-      {files.map(({ name, size }) => <li key={name}>
-        <span>{name}</span>
-        <span className="row-actions">
-          <span className="dim">{(size / 1024).toFixed(1)} KiB</span>
-          {(['play', 'download', 'delete'] as const).map((action) => <button key={action} type="button" className="btn small"
-            disabled={busy} onClick={() => void act(name, action)}>{action[0].toUpperCase() + action.slice(1)}</button>)}
-        </span>
-      </li>)}
-    </ul> : <p className="empty-row">No saved calls.</p>}
-  </section></div>;
+  return <section className="recordings-layout" aria-labelledby="recordings-title">
+    <div className="page recordings-scroll" tabIndex={0} role="group" aria-labelledby="recordings-title"><div className="narrow">
+      <Head title="Call recordings" id="recordings-title">{files.length ? `${files.length} saved` : ''}</Head>
+      {!available && <p className="note">Local recording storage is unavailable in this browser.</p>}
+      {error && <p role="alert" className="alert">{error}</p>}
+      {files.length ? <ul className="lines recording-list" aria-label="Saved recordings">
+        {files.map(({ name, size }) => <li key={name} aria-current={player.current?.id === name || undefined}>
+          <span>{name}</span>
+          <span className="row-actions">
+            <span className="dim">{(size / 1024).toFixed(1)} KiB</span>
+            <RecordingPlayButton player={player} id={name} label={name} unavailable={busy} onPlay={() => play(name)} />
+            <button type="button" className="btn small" disabled={busy || player.receiving} onClick={() => void act(name, 'download')}>Download</button>
+            <button type="button" className="btn small" disabled={busy || player.receiving} onClick={() => void act(name, 'delete')}>Delete</button>
+          </span>
+        </li>)}
+      </ul> : <p className="empty-row">No saved calls.</p>}
+    </div></div>
+    <div className="recordings-footer" hidden={!player.current}><div className="narrow">
+      <RecordingDock player={player} label="Recording playback" />
+    </div></div>
+  </section>;
 }
