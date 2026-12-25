@@ -12,21 +12,29 @@ Use JDK 17, Android SDK Platform 35 and Build Tools 35.0.0. Set `ANDROID_HOME` o
 
 On Windows run `gradlew.bat` with the same arguments. The APK is `app/build/outputs/apk/debug/app-debug.apk`. Gradle 8.11.1 is pinned with a distribution checksum; Android Gradle Plugin is 8.9.2 and Kotlin is 2.1.21.
 
-## Use an Internet invite
+## Connect with one invite
+
+1. Ask the receiver owner for a receiver invite (`dsdweb-invite2.`) with the access you need. Tap **Paste**, paste the key into the invite field, or use **Scan QR**. A complete unified invite starts connecting immediately. You can also share its HTTPS link to DSDWeb Remote from Android's share sheet. Apps can open `dsdweb://join#join=<key>` directly; the browser's canonical HTTPS link still opens the web app normally.
+2. The app tries the signed HTTPS LAN bridge first when the invite includes one, then the configured Internet mailbox if the local route is unreachable. An explicit denial or invalid identity stops the attempt. **Cancel connection** stops an in-progress attempt. Android must trust the bridge certificate.
+3. Choose the named receiver under **Saved access** to reconnect. Both routes use the same device identity and the same grant. The app keeps the hosted invite identifier and route details in authenticated app-private storage; private device keys stay in Android Keystore.
+
+With a compatible host, a phone admitted using an explicit unified **Owner** invite can use **Share receiver invite** to request a new non-Owner invite from the running receiver. The receiver signs it and retains authority over issuance. Operator, Listener and custom roles do not inherit it.
+
+## Use an older Internet invite
 
 1. In the browser receiver, enable Internet sharing and make an invite that allows account-free access and audio.
-2. Paste its link or `token.hostKey`, or use **Scan QR**. Check that the form shows **Internet invite** and tap **Start listening**. The camera permission is requested only when scanning; paste is always available.
+2. Use **Paste** or **Scan QR** to open the link or `token.hostKey` directly. If typing it into the field, tap **Start listening**. The camera permission is requested only when scanning.
 3. Select the named Internet receiver under **Saved access**, or choose **Resume pending Internet invite** after an interrupted claim. The app keeps a per-invite device identity and reuses the same mailbox credential. The host can revoke or expire access.
 
 The default build uses the same public Supabase URL and publishable key as [`apps/web/.env.production`](../web/.env.production). The link's origin is never used to choose a hosted API. A local fixture build can override `dsdwebInternetUrl` and `dsdwebInternetPublishableKey` using Gradle `-P` properties. Use only publishable credentials. Internet peers use direct WebRTC with STUN first; when the configured mailbox issues temporary TURN credentials, ICE can also use the advertised UDP and TLS relays. Production may have no relay for a receiver. A web host that can answer the mailbox may still be unreachable over WebRTC.
 
-## Use a LAN invite
+## Use an older LAN invite
 
 1. Follow the [bridge LAN instructions](../../bridge/README.md#one-step-lan-invites), enable sharing in the receiver browser and create an invite that allows audio.
-2. Paste or scan the invite key or join link. With the app served by the bridge, leave **Browser origin** blank. If the browser app is served elsewhere, enter the exact HTTPS origin configured by the bridge operator. Android must trust the HTTPS certificate for the endpoint in the signed invite.
-3. Tap **Start listening**. Audio starts when the host allows it and Android grants audio focus. Playback can continue after leaving the activity. Use **Disconnect** to stop or select the named LAN receiver under **Saved access** to reconnect.
+2. Use **Paste** or **Scan QR**. If the browser app is served separately from the bridge, enter the exact configured HTTPS origin in **Browser origin** and tap **Start listening**. Android must trust the bridge's HTTPS certificate.
+3. Audio starts when the host allows it and Android grants audio focus. Playback can continue after leaving the activity. Use **Disconnect** to stop or select the named LAN receiver under **Saved access** to reconnect.
 
-The bridge origin check, HTTPS validation and the in-band signed receiver identity check all apply. The app keeps its device keys in Android Keystore and stores receiver data in authenticated app-private storage. The LAN invite is not saved, and the Internet invite token is removed from its encrypted record after a successful claim. The receiver controls live access, expiry, role and audio filtering.
+Both older invite formats retain their original saved access. The older LAN invite is not saved, and the older Internet invite token is removed from its encrypted record after a successful claim. The receiver controls live access, expiry, role and audio filtering.
 
 **Live** shows the host-filtered system and current calls. **Listen** offers volume, bandwidth and receive selection; the playback strip offers mute. Choose **Full** bandwidth to receive plots when your role and receiver support them. **History** fetches authorised event pages. **Controls** respects the receiver's control lock. With a compatible preview host, changing the decoder mode or Simultaneous trunking requires the control lock, session permission, host opt-in and an idle receiver. These changes apply at the next explicit start. Simultaneous trunking requires a compatible RTL-SDR configuration and is separate from runtime trunk following. The media card shows authorised audible-call labels while unlocked and uses generic text on the lock screen. **Theme** offers System, Dark, Light, Green, Amber and Red; the default is Graphite Dark.
 

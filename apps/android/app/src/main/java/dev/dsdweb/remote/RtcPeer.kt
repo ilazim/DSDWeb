@@ -125,9 +125,9 @@ internal class RtcPeer(factory: PeerConnectionFactory, iceServers: List<PeerConn
         return checkNotNull(peer.localDescription).description
     }
 
-    suspend fun complete(answer: String) {
+    suspend fun complete(answer: String, timeoutMs: Long = 20_000) {
         timedSdp { observer -> peer.setRemoteDescription(observer, SessionDescription(SessionDescription.Type.ANSWER, answer)) }
-        withTimeoutOrNull(20_000) {
+        withTimeoutOrNull(timeoutMs) {
             liveOpen.first { it }
             spectrumOpen.first { it }
             Unit

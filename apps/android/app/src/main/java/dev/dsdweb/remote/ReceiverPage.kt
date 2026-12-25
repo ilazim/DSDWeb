@@ -79,6 +79,9 @@ internal fun ReceiverPage(state: ListeningState, controls: ListeningService.Cont
     val current = selection.takeIf { it in tabs } ?: tabs.firstOrNull()
     LaunchedEffect(current) { selection = current }
     var confirmDisconnect by remember { mutableStateOf(false) }
+    var shareInvite by remember { mutableStateOf(false) }
+    val inviteRoutes = state.inviteRoutes
+    LaunchedEffect(inviteRoutes) { if (inviteRoutes == null) shareInvite = false }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             FieldTopBar(theme, onTheme) { confirmDisconnect = true }
@@ -93,6 +96,9 @@ internal fun ReceiverPage(state: ListeningState, controls: ListeningService.Cont
                         ReceiverTab.HISTORY -> HistoryPane(state, controls)
                         ReceiverTab.CONTROLS -> ControlsPane(state, controls)
                         null -> Text("This role has no receiver activity to display.")
+                    }
+                    if (inviteRoutes != null && controls != null && current == tabs.firstOrNull()) {
+                        FieldKey("Share receiver invite") { shareInvite = true }
                     }
                     if (current != ReceiverTab.CONTROLS && state.actionStatus.isNotBlank()) ActionFeedback(state)
                     }
@@ -126,6 +132,7 @@ internal fun ReceiverPage(state: ListeningState, controls: ListeningService.Cont
             }
         }
     }
+    if (shareInvite && inviteRoutes != null && controls != null) GuestInviteDialog(inviteRoutes, state.receiver, controls::issueInvite) { shareInvite = false }
     if (confirmDisconnect) AlertDialog(onDismissRequest = { confirmDisconnect = false },
         title = { Text("Disconnect receiver?") }, text = { Text("Playback stops. Saved access remains on this phone.") },
         confirmButton = { FieldKey("Disconnect") { confirmDisconnect = false; onDisconnect() } },

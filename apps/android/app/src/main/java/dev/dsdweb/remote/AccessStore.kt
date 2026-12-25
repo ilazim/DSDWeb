@@ -21,7 +21,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal data class SavedReceiver(val mode: ConnectionMode, val name: String, val expires: Long? = null)
+internal data class SavedReceiver(val mode: ConnectionMode, val name: String, val expires: Long? = null, val scope: String? = null,
+    val routeLabel: String = if (mode == ConnectionMode.LAN) "Local network (LAN)" else mode.display)
 internal data class SavedAuthorizations(val receivers: List<SavedReceiver> = emptyList(), val pendingInternet: Boolean = false,
     val storageUnavailable: Boolean = false)
 internal val internetProject get() = "${BuildConfig.INTERNET_URL}/"
@@ -33,8 +34,15 @@ internal class AccessStore(context: Context) {
 
     fun identity(scope: String? = null): DeviceIdentity {
         val alias = if (scope == null) IDENTITY else "$IDENTITY.internet.$scope"
+        return openIdentity(alias, create = true)
+    }
+
+    fun receiverIdentity(scope: String, create: Boolean): DeviceIdentity = openIdentity("$IDENTITY.receiver.$scope", create)
+
+    private fun openIdentity(alias: String, create: Boolean): DeviceIdentity {
         val entry = keys.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
         if (entry != null) return DeviceIdentity(entry.certificate.publicKey as ECPublicKey, entry.privateKey)
+        if (!create) throw IllegalStateException("The saved device identity is unavailable.")
         val pair = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
             initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
@@ -74,10 +82,48 @@ internal class AccessStore(context: Context) {
         val lan = runCatching { load() }
         val internet = runCatching { loadInternet(internetProject) }
         val access = internet.getOrNull()
+        val receiverRecords = directory.listFiles().orEmpty().mapNotNull { file ->
+            val scope = file.name.removePrefix(RECEIVER_FILE)
+            if (file.name == RECEIVER_FILE + scope && receiverScope.matches(scope)) runCatching { loadReceiver(scope) } else null
+        }
         return SavedAuthorizations(buildList {
+            receiverRecords.mapNotNull { it.getOrNull() }.filter { it.expires == null || it.expires > now }
+                .sortedBy { it.label }.forEach { invite ->
+                    val route = when {
+                        invite.endpoint != null && invite.mailbox != null -> "Local network / Internet"
+                        invite.endpoint != null -> "Local network (LAN)"
+                        else -> "Internet"
+                    }
+                    add(SavedReceiver(ConnectionMode.RECEIVER, invite.label.ifBlank { "Receiver" }, invite.expires, savedReceiverScope(invite), route))
+                }
             savedInternetReceiver(access, now)?.let(::add)
             lan.getOrNull()?.let { add(SavedReceiver(ConnectionMode.LAN, it.label.ifBlank { "LAN receiver" })) }
-        }, pendingInternet = access?.pendingToken != null, storageUnavailable = lan.isFailure || internet.isFailure)
+        }, pendingInternet = access?.pendingToken != null,
+            storageUnavailable = lan.isFailure || internet.isFailure || receiverRecords.any { it.isFailure })
+    }
+
+    fun loadReceiver(scope: String): ReceiverInvite? = read(receiverFile(scope), "receiver:$scope")?.let { record ->
+        ReceiverInvite(record.token("host", 87..87), record.token("id", 16..43), record.text("label", 64),
+            if (record["endpoint"] == JsonNull) null else record.text("endpoint", 250),
+            if (record["mailbox"] == JsonNull) null else record.text("mailbox", 36),
+            if (record["expires"] == JsonNull) null else record.integer("expires"))
+            .also { require(savedReceiverScope(it) == scope) }
+    }
+
+    fun saveReceiver(invite: ReceiverInvite) {
+        val scope = savedReceiverScope(invite)
+        write(receiverFile(scope), "receiver:$scope", buildJsonObject {
+            put("host", invite.host); put("id", invite.id); put("label", invite.label)
+            put("endpoint", invite.endpoint); put("mailbox", invite.mailbox); put("expires", invite.expires)
+        })
+    }
+
+    // Leave the established Keystore alias in place on removal: a pasted copy must still be the same device.
+    fun clearReceiver(scope: String) = receiverFile(scope).delete()
+
+    private fun receiverFile(scope: String): AtomicFile {
+        require(receiverScope.matches(scope))
+        return AtomicFile(File(directory, RECEIVER_FILE + scope))
     }
 
     fun saveInternet(project: String, access: InternetAccess) = write(internetFile(project, access.scope), access.scope, buildJsonObject {
@@ -148,6 +194,7 @@ internal class AccessStore(context: Context) {
         const val IDENTITY = "dsdweb.remote.device.v1"
         const val ACCESS = "dsdweb.remote.lan-access.v1"
         const val IV_BYTES = 12
+        const val RECEIVER_FILE = "receiver-access-v2-"
     }
 }
 
@@ -156,4 +203,6 @@ internal fun savedInternetReceiver(access: InternetAccess?, now: Long): SavedRec
     return SavedReceiver(ConnectionMode.INTERNET, access.label.ifBlank { "Internet receiver" }, access.expires)
 }
 
+private val receiverScope = Regex("[A-Za-z0-9_-]{43}")
+internal fun savedReceiverScope(invite: ReceiverInvite) = digest("${invite.host}:${invite.id}".toByteArray())
 private fun digest(bytes: ByteArray) = base64(MessageDigest.getInstance("SHA-256").digest(bytes))
