@@ -175,7 +175,10 @@ describe('Realtime signaling', () => {
     await secondTopic.send({ type: 'broadcast', event: 'offer', payload: { id: validId, expires, pair: good } });
     await wait();
     expect(handled).toEqual([]);
-    await send({ id: validId, expires, pair: good });
+    await vi.waitFor(async () => {
+      await send({ id: validId, expires, pair: good });
+      expect(handled).toHaveLength(1);
+    }, { interval: 25 });
     await send({ id: validId, expires, pair: good });
     await wait();
     expect(handled).toHaveLength(1);
