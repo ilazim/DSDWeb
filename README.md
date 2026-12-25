@@ -174,6 +174,12 @@ commands. Run `corepack pnpm exec playwright install --with-deps chromium msedge
 On Windows the browser tests use installed Google Chrome and Microsoft Edge. They generate the P25 and DMR
 discriminator WAVs from the submodule I/Q fixtures with the Node WebAssembly CLI.
 
+To self-host a copy instead of using the hosted sites, build the root `Dockerfile`: it builds the
+decoder and the site, then serves them with Caddy on port 3000 (`PORT` to change it) with the
+cross-origin isolation headers the decoder needs. It clones `main` with its submodules, so change
+the clone line for a fork or another branch. See [Docker deployment](apps/web/DEPLOY.md#docker).
+The hosted production and preview sites are deployed separately by CI.
+
 Run `corepack pnpm --filter @dsdweb/web dev` for the app. Both Vite dev and preview set COOP and COEP.
 The Node CLI and browser ES module are under `packages/engine/dist/{node,browser}/`, with a `.wasm` next to
 each JavaScript entry point. See [AGENTS.md](AGENTS.md) for patch maintenance and shared-machine job scheduling.
