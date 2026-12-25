@@ -12,6 +12,7 @@ import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
@@ -69,14 +70,15 @@ class ReceiverMailboxTest {
     }
 
     private suspend fun withFixture(test: suspend (MockWebServer, ReceiverMailbox) -> Unit) {
-        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         val serverTrust = HandshakeCertificates.Builder().heldCertificate(cert).build()
         val clientTrust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
         MockWebServer().use { server ->
             server.useHttps(serverTrust.sslSocketFactory(), false)
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
             val client = OkHttpClient.Builder().sslSocketFactory(clientTrust.sslSocketFactory(), clientTrust.trustManager)
                 .callTimeout(4, TimeUnit.SECONDS).build()
-            val internet = InternetMailbox(server.url("/").toString(), "sb_publishable_fixture", client)
+            val internet = InternetMailbox("https://127.0.0.1:${server.port}", "sb_publishable_fixture", client)
             test(server, ReceiverMailbox(internet, ReceiverInvite(identity.publicKey, inviteId, "Fixture", null, receiver, null)))
         }
     }
