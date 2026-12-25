@@ -149,8 +149,8 @@ test('hosted invite grants are created only after receiver-scoped proof verifica
     const admitted = await rpc('remote_invite_claim_status', ...args);
     expect(admitted).toMatchObject({ server_id: id, role_id: 'listener', expires_at: null });
     expect(await rpc('remote_claim_invite', ...args, proof)).toEqual(admitted);
-    const repeatedArgs = [text, host.publicKey, phone.publicKey, spareCredential] as const;
-    const repeatedProof = await signInviteClaim(phone, host.publicKey, Buffer.from(hash(text)).toString('hex'), spareCredential);
+    const repeatedArgs = [text, host.publicKey, phone.publicKey, 'r'.repeat(43)] as const;
+    const repeatedProof = await signInviteClaim(phone, host.publicKey, Buffer.from(hash(text)).toString('hex'), repeatedArgs[3]);
     expect(await rpc('remote_claim_invite', ...repeatedArgs, repeatedProof)).toBeNull();
     const [repeated] = await list();
     await finish(repeated, await verifyInviteClaim(host.publicKey, repeated));
