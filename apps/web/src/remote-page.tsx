@@ -245,7 +245,7 @@ export function RemoteSignal({ plot }: { plot?: RemotePlot }) {
     ]} />;
 }
 
-function View() {
+function View({ visible }: { visible: boolean }) {
   const { role, live, mode, names, receivers, health, playingEncrypted } = useRemote();
   const permissions = role?.permissions ?? [];
   const targetReceiver = health && { receiver: health.receiver.id, selection: receivers?.selection ?? 0 };
@@ -324,24 +324,26 @@ function View() {
       </tr>)}</tbody>
     </table> : <p className="empty-row">{seeLive ? 'No events yet.' : mode === 'audio' ? 'Audio only: live data is off.' : 'This role has no events.'}</p>}
   </>;
-  return <div className="page"><div className="page-grid">
+  return <RemoteRecordings visible={visible}>{(recordings) => <div className="page"><div className="page-grid">
     <section aria-labelledby="remote-system-title">{identityPanel}{bandwidth}{readout}{show.spectrum && <RemoteSignal />}{controls}</section>
     <section aria-labelledby="remote-calls-title">
       {show.audio && <AudioSection />}
       {talkgroups}
       {mode !== 'audio' && <AlertSection />}
-      {history}<RemoteRecordings />
+      {history}{recordings}
       {calls}{events}
     </section>
-  </div></div>;
+  </div></div>}</RemoteRecordings>;
 }
 
-export function RemotePage({ invite, children, mobile = false }: { invite?: InternetInvite; children?: ReactNode; mobile?: boolean }) {
+export function RemotePage({ invite, children, mobile = false, visible = true }: {
+  invite?: InternetInvite; children?: ReactNode; mobile?: boolean; visible?: boolean;
+}) {
   const phase = useRemote((state) => state.phase);
   const [fromHash, setFromHash] = useState<InternetInvite>();
   // Works wherever the page is mounted (desktop tab or the remote-only client): a link opened in an open tab redeems at once.
   useEffect(() => onJoinLink(setFromHash), []);
-  if (phase === 'connected') return children ?? <View />;
+  if (phase === 'connected') return children ?? <View visible={visible} />;
   const connect = <Connect opened={fromHash ?? invite ?? pendingJoin()} />;
   return mobile ? <main className="mobile-content" aria-label="Remote client">{connect}</main> : connect;
 }

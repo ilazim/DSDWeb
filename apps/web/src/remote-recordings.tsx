@@ -1,29 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { recordingMetadataSchema, type RecordingMetadata } from '@dsdweb/remote';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { downloadRecording, RecordingDock, RecordingPlayButton, useRecordingPlayer } from './recording-player';
 import { remoteConnection, useRemote } from './remote-client';
 import { Head } from './ui';
 
 const emptyPage = { items: [] } as { items: RecordingMetadata[]; next?: number };
 
-export function RemoteRecordings({ onAvailability, visible = true }: { onAvailability?: (allowed: boolean) => void; visible?: boolean } = {}) {
+export function RemoteRecordings({ children, onAvailability, visible }: {
+  children: (list: ReactNode) => ReactNode; onAvailability?: (allowed: boolean) => void; visible: boolean;
+}) {
   const client = remoteConnection();
   const initialAllowed = useRemote((view) => view.role?.permissions.includes('history.recordings') ?? false);
+  const mode = useRemote((view) => view.mode);
   const [allowed, setAllowed] = useState(() => initialAllowed && !onAvailability);
   const [page, setPage] = useState(emptyPage);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [playback, setPlayback] = useState<{ label: string; url: string }>();
+  const player = useRecordingPlayer();
+  const { clear } = player;
   const work = useRef<AbortController>(undefined);
-  const url = useRef<string>(undefined);
-  const player = useRef<HTMLAudioElement>(null);
+  const releaseDownload = useRef<() => void>(undefined);
 
   const reset = useCallback(() => {
     work.current?.abort();
-    work.current = undefined;
-    stopPlayback(player.current);
-    if (url.current) URL.revokeObjectURL(url.current);
-    url.current = undefined;
+    releaseDownload.current?.();
+    releaseDownload.current = undefined;
   }, []);
 
   useEffect(() => {
@@ -33,11 +35,10 @@ export function RemoteRecordings({ onAvailability, visible = true }: { onAvailab
     const stop = client.onRecordingAccess((canBrowse) => {
       changed = true;
       reset();
+      clear();
       setAllowed(canBrowse);
       onAvailability?.(canBrowse);
       setPage(emptyPage);
-      setPlayback(undefined);
-      setBusy('');
       setError('');
     });
     void client.watchRecordings().then((canBrowse) => {
@@ -46,14 +47,12 @@ export function RemoteRecordings({ onAvailability, visible = true }: { onAvailab
       if (active && !changed) { setAllowed(false); onAvailability?.(false); }
     });
     return () => { active = false; stop(); reset(); };
-  }, [client, onAvailability, reset]);
+  }, [client, onAvailability, reset, clear]);
 
-  useEffect(() => {
-    if (visible) return;
+  useLayoutEffect(() => {
     reset();
-    setPlayback(undefined);
-    setBusy('');
-  }, [visible, reset]);
+    clear();
+  }, [visible, mode, reset, clear]);
 
   async function run(message: string, action: (signal: AbortSignal) => Promise<void>) {
     if (work.current) return;
@@ -80,57 +79,45 @@ export function RemoteRecordings({ onAvailability, visible = true }: { onAvailab
     });
   }
 
-  function open(item: RecordingMetadata, action: 'play' | 'download') {
+  function play(item: RecordingMetadata) {
+    if (!client || work.current) return;
+    void player.select({ id: item.id, label: label(item), loading: 'Receiving recording…' }, (signal) => client.fetchRecording(item.id, signal));
+  }
+
+  function download(item: RecordingMetadata) {
     if (!client) return;
     void run('Receiving recording…', async (signal) => {
-      stopPlayback(player.current);
-      if (url.current) URL.revokeObjectURL(url.current);
-      url.current = undefined;
-      setPlayback(undefined);
       const blob = await client.fetchRecording(item.id, signal);
       signal.throwIfAborted();
-      const next = URL.createObjectURL(blob);
-      url.current = next;
-      if (action === 'play') setPlayback({ label: label(item), url: next });
-      if (action === 'download') {
-        const link = document.createElement('a');
-        link.href = next;
-        link.download = `call-${item.id}.wav`;
-        link.click();
-        setTimeout(() => {
-          URL.revokeObjectURL(next);
-          if (url.current === next) url.current = undefined;
-        }, 1000);
-      }
+      releaseDownload.current?.();
+      releaseDownload.current = downloadRecording(blob, `call-${item.id}.wav`);
     });
   }
 
-  if (!allowed) return null;
-  return <section aria-labelledby="remote-recordings-title">
+  const blocked = Boolean(busy) || player.receiving;
+  const list = allowed && <section aria-labelledby="remote-recordings-title">
     <Head title="Host recordings" id="remote-recordings-title" />
     <div className="btns">
-      <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => browse()}>Load latest recordings</button>
-      {page.next !== undefined && <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => browse(page.next)}>Older recordings</button>}
+      <button type="button" className="btn" disabled={blocked} onClick={() => browse()}>Load latest recordings</button>
+      {page.next !== undefined && <button type="button" className="btn" disabled={blocked} onClick={() => browse(page.next)}>Older recordings</button>}
     </div>
     {busy && <p className="note" aria-live="polite">{busy}</p>}
     {error && <p className="alert" role="alert">{error}</p>}
-    {playback && <div><p className="note">{playback.label}</p><audio ref={player} key={playback.url} src={playback.url} controls autoPlay aria-label="Host recording playback" /></div>}
-    {page.items.length ? <ul className="lines" aria-label="Host recordings">{page.items.map((item) => <li key={item.id}>
+    {page.items.length ? <ul className="lines recording-list" aria-label="Host recordings">{page.items.map((item) => <li key={item.id} aria-current={player.current?.id === item.id || undefined}>
       <span>{label(item)}</span>
       <span className="row-actions">
         <span className="dim">{(item.bytes / 1024).toFixed(1)} KiB</span>
-        <button type="button" className="btn small" disabled={Boolean(busy)} onClick={() => open(item, 'play')}>Play</button>
-        <button type="button" className="btn small" disabled={Boolean(busy)} onClick={() => open(item, 'download')}>Download</button>
+        <RecordingPlayButton player={player} id={item.id} label={label(item)} unavailable={Boolean(busy)} onPlay={() => play(item)} />
+        <button type="button" className="btn small" disabled={blocked} onClick={() => download(item)}>Download</button>
       </span>
     </li>)}</ul> : page !== emptyPage && <p className="empty-row">No permitted recordings on this page.</p>}
   </section>;
-}
-
-function stopPlayback(player: HTMLAudioElement | null) {
-  if (!player) return;
-  player.pause();
-  player.removeAttribute('src');
-  player.load();
+  return <div className="recordings-layout remote-recordings-layout">
+    <div className="recordings-scroll" tabIndex={0} role="group" aria-label={onAvailability ? 'Remote history' : 'Remote receiver view'}>{children(list)}</div>
+    <div className="recordings-footer" hidden={!allowed || !player.current}><div className="page-grid">
+      <RecordingDock player={player} label="Host recording playback" />
+    </div></div>
+  </div>;
 }
 
 function label({ start, protocol_label, tg_id, enc }: RecordingMetadata) {

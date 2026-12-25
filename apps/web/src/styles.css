@@ -451,6 +451,28 @@ audio { width: 100%; height: calc(30 * var(--ui-unit)); }
 .btns .btn { padding: 0 calc(6 * var(--ui-unit)); letter-spacing: .1em; }
 .filepick::file-selector-button { height: calc(20 * var(--ui-unit)); margin-right: calc(8 * var(--ui-unit)); padding: 0 calc(8 * var(--ui-unit)); color: var(--text); background: var(--field); border: 1px solid var(--rule-strong); border-radius: 0; font: 600 calc(9.5 * var(--ui-unit)) var(--sans); letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
 
+/* Keep the player in its own row so the list can scroll clear of it. */
+.recordings-layout { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); height: 100%; }
+.recordings-scroll { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; }
+.recordings-scroll:focus-visible { outline-offset: -2px; }
+.recordings-footer { padding: calc(6 * var(--ui-unit)) calc(20 * var(--ui-unit)); border-top: 1px solid var(--rule-strong); background: var(--pane); }
+.remote-recordings-layout .recording-dock { grid-column: 2; }
+.recording-list li[aria-current='true'] { background: var(--selected); box-shadow: inset calc(2 * var(--ui-unit)) 0 var(--accent); }
+ul.recording-list li { padding-inline: calc(6 * var(--ui-unit)); }
+.recording-list .recording-play { min-width: calc(52 * var(--ui-unit)); }
+.recording-play[aria-disabled='true'] { cursor: default; color: var(--disabled); }
+.recording-dock { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: calc(4 * var(--ui-unit)) calc(8 * var(--ui-unit)); }
+.recording-dock-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.recording-dock-controls { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: calc(8 * var(--ui-unit)); }
+.recording-dock-controls > .btn { min-width: calc(52 * var(--ui-unit)); }
+.recording-dock-controls input { min-width: 0; width: 100%; margin: 0; accent-color: var(--accent); }
+.recording-dock-controls, .recording-dock > p { grid-column: 1 / -1; }
+.recording-dismiss { justify-self: end; }
+@media (max-width: 1000px) {
+  .remote-recordings-layout .recordings-footer { padding-inline: 12px; }
+  .remote-recordings-layout .recording-dock { grid-column: 1; }
+}
+
 /* Remote access */
 .code { display: block; width: 100%; margin: calc(6 * var(--ui-unit)) 0 0; padding: calc(4 * var(--ui-unit)) calc(6 * var(--ui-unit)); resize: vertical; color: var(--text); background: var(--field); border: 1px solid var(--rule); border-radius: 0; font: calc(10.5 * var(--ui-unit))/1.35 var(--mono); overflow-wrap: anywhere; }
 .invite { margin: calc(4 * var(--ui-unit)) 0 calc(8 * var(--ui-unit)); }

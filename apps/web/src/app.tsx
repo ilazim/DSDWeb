@@ -156,10 +156,10 @@ export function App() {
       </div>
       <div role="tabpanel" id="panel-heard" aria-labelledby="tab-heard" hidden={tab !== 'heard'} className="pane"><HeardPage /></div>
       <div role="tabpanel" id="panel-map" aria-labelledby="tab-map" hidden={tab !== 'map'} className="pane"><PositionMap /></div>
-      <div role="tabpanel" id="panel-recordings" aria-labelledby="tab-recordings" hidden={tab !== 'recordings'} className="pane"><RecordingsPage files={files} /></div>
+      <div role="tabpanel" id="panel-recordings" aria-labelledby="tab-recordings" hidden={tab !== 'recordings'} className="pane"><RecordingsPage files={files} visible={tab === 'recordings'} /></div>
       <div role="tabpanel" id="panel-keys" aria-labelledby="tab-keys" hidden={tab !== 'keys'} className="pane"><KeysPage /></div>
       <div role="tabpanel" id="panel-share" aria-labelledby="tab-share" hidden={tab !== 'share'} className="pane">{opened.has('share') && <SharePanel />}</div>
-      <div role="tabpanel" id="panel-remote" aria-labelledby="tab-remote" hidden={tab !== 'remote'} className="pane">{opened.has('remote') && <RemotePage invite={invite} />}</div>
+      <div role="tabpanel" id="panel-remote" aria-labelledby="tab-remote" hidden={tab !== 'remote'} className="pane">{opened.has('remote') && <RemotePage invite={invite} visible={tab === 'remote'} />}</div>
 
       <footer className="statusbar">
         <span><span className="lamp" data-tone={sync ? 'live' : 'idle'} aria-hidden="true" /><b>{sync ? 'Sync' : 'No sync'}</b></span>

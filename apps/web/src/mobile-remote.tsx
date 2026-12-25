@@ -235,6 +235,7 @@ function ConnectedRemote({ theme }: { theme: ThemeSettings }) {
       if (focused === document.body || (focused instanceof HTMLElement && focused.closest('[hidden]'))) currentTab?.focus();
     }
     if (main.current) main.current.scrollTop = 0;
+    if (selected === 'history') main.current?.querySelector('#mobile-panel-history .recordings-scroll')?.scrollTo(0, 0);
     currentTab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [requested, selected]);
 
@@ -257,6 +258,12 @@ function ConnectedRemote({ theme }: { theme: ThemeSettings }) {
     setRequested(allowed[next]);
     tablist.current?.querySelectorAll('button')[next]?.focus();
   }
+
+  const history = (recordings: ReactNode) => <div className="page mobile-view">
+    <MobileHeading name={name} title="History" />
+    {selected === 'history' && browseEvents && <History />}
+    {recordings}
+  </div>;
 
   return <>
     <nav className="mobile-navigation" aria-label="Remote client views">
@@ -282,11 +289,7 @@ function ConnectedRemote({ theme }: { theme: ThemeSettings }) {
         </div>}
       </div>)}
       {(browseEvents || mayBrowseRecordings) && <div id="mobile-panel-history" role="tabpanel" aria-labelledby="mobile-tab-history" tabIndex={0} hidden={selected !== 'history'}>
-        <div className="page mobile-view">
-          <MobileHeading name={name} title="History" />
-          {selected === 'history' && browseEvents && <History />}
-          {mayBrowseRecordings && <RemoteRecordings onAvailability={setRecordingsAvailable} visible={selected === 'history'} />}
-        </div>
+        <RemoteRecordings onAvailability={setRecordingsAvailable} visible={selected === 'history'}>{history}</RemoteRecordings>
       </div>}
     </main>
   </>;

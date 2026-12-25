@@ -33,6 +33,14 @@
 .mobile-content { grid-row: 2; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
 .mobile-content > [role='tabpanel'] { min-height: 100%; }
 .mobile-content > [role='tabpanel']:focus-visible { outline-offset: -2px; }
+.mobile-content > #mobile-panel-history { height: 100%; }
+.mobile-content .recordings-footer { padding: .4rem var(--gutter); }
+.mobile-content .recordings-footer .page-grid { gap: 0; }
+.mobile-content .recording-dock { gap: 0 .5rem; grid-template: auto auto / minmax(0, 1fr) auto; }
+.mobile-content .recording-dock-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+.mobile-content .recording-dismiss { grid-area: 1 / 2; }
+.mobile-content .recording-dock .btn { padding-inline: .6rem; }
+.mobile-content .recording-dock > .muted { margin-block: .25rem; }
 .mobile-content .page { padding: 1.25rem var(--gutter) 1.5rem; overflow: visible; }
 .mobile-content .page-grid { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .mobile-content .page-grid > * { min-width: 0; }
