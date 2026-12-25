@@ -3,7 +3,8 @@ package dev.dsdweb.remote
 
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -32,7 +33,7 @@ class ReceiverMailboxTest {
             val sdp = readAnswer(FIXTURE_ANSWER)
             assertEquals(sdp, mailbox.exchange(sdp, identity, relay = false))
             mailbox.release()
-            val open = server.takeRequest()
+            val open = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             assertEquals("/rest/v1/rpc/remote_receiver_open_attempt", open.path)
             assertNull(open.getHeader("Authorization"))
             val fields = parseObject(open.body.readByteArray())
@@ -41,7 +42,7 @@ class ReceiverMailboxTest {
             assertFalse(fields.flag("use_relay"))
             val credential = fields.token("credential", 43..43)
             for (rpc in listOf("submit_offer", "read_answer", "cancel")) {
-                val request = server.takeRequest()
+                val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
                 assertEquals("/rest/v1/rpc/remote_receiver_$rpc", request.path)
                 val body = parseObject(request.body.readByteArray())
                 assertEquals(attempt, body.text("attempt", 36))
@@ -55,7 +56,7 @@ class ReceiverMailboxTest {
             server.enqueue(MockResponse().setHeadersDelay(10, TimeUnit.SECONDS).setBody("""{"id":"$attempt"}"""))
             server.enqueue(MockResponse().setBody("null"))
             val child = launch { try { mailbox.exchange(readAnswer(FIXTURE_ANSWER), identity, relay = false) } finally { mailbox.release() } }
-            val open = withTimeout(3_000) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { server.takeRequest() } }
+            val open = checkNotNull(withContext(Dispatchers.IO) { server.takeRequest(4, TimeUnit.SECONDS) })
             child.cancel()
             child.join()
             val cancel = server.takeRequest(2, TimeUnit.SECONDS)
