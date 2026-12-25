@@ -54,7 +54,7 @@ class ReceiverMailboxTest {
 
     @Test fun cancellingTheOfferCancelsTheMailboxEvenBeforeAnAttemptIdArrives() = runBlocking {
         withFixture { server, mailbox ->
-            server.enqueue(MockResponse().setHeadersDelay(10, TimeUnit.SECONDS).setBody("""{"id":"$attempt"}"""))
+            server.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS).setBody("""{"id":"$attempt"}"""))
             server.enqueue(MockResponse().setBody("null"))
             val child = launch { try { mailbox.exchange(readAnswer(FIXTURE_ANSWER), identity, relay = false) } finally { mailbox.release() } }
             val open = checkNotNull(withContext(Dispatchers.IO) { server.takeRequest(4, TimeUnit.SECONDS) })
