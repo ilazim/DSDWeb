@@ -79,6 +79,7 @@ export class ClientConnection {
   }
 
   get role(): RoleSummary | undefined { return this.#role; }
+  get hostKey(): string { return this.#options.pinnedHostKey; }
   get receiveState(): ReceiveState | undefined { return this.#receiveState; }
   onRole(listener: (role: RoleSummary) => void) { this.#roles.push(listener); }
   onReceiveState(listener: (state: ReceiveState) => void) { this.#receiveListeners.push(listener); }
