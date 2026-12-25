@@ -27,6 +27,50 @@ Client apps connect to a browser receiver, which handles decoding. Use the brows
    - Account tokens are never sent to a host.
 5. **Enforcement on the host.** Every message is filtered by the client's role before it leaves the host, and every command is checked against the role's permissions. The client UI hides what a user can't do, but the host decides.
 
+### Unified receiver invites and phone sharing (opt-in)
+
+Share one link, QR code or `dsdweb-invite2.` key. Open or scan the link, or enter the key in the
+web app. A valid key starts the connection automatically. For a cold offline client, open the
+bridge-served app and enter the same key. The app tries the verified LAN bridge, then hosted
+direct, then optional TURN after hosted ICE failure. Denial or host identity mismatch stops the
+attempt. Role, guest expiry, bans, use count and revocation are enforced by the running host.
+
+To issue from a phone, first use the running receiver's local Share panel to create a one-use
+unified invite with the built-in **Owner** role for that phone. After the phone connects to that
+receiver, **Share an invite** asks the same host to issue a guest invite. Operator, Listener, and
+custom roles cannot issue. The phone can issue for the non-owner built-in roles; use the local
+Share panel to grant Owner access, use a custom role, or revoke a guest invite. Revoking the
+phone's Owner grant ends its ability to issue. Previously issued guest invites have their own
+expiry and revocation. No signing key or host mailbox credential leaves the receiver.
+
+#### Native client interoperability
+
+- `packages/remote/src/invite.ts` defines `dsdweb-invite2.` plus unpadded base64url JSON: `v=2`,
+  `h` pinned host key, `r` role, `l` label, `i` invite ID, `e` expiry (epoch milliseconds or null),
+  optional `a` HTTPS bridge origin, optional `m` configured mailbox receiver UUID, and `s`.
+  The existing P-256 signature covers the length-prefixed `dsdweb-remote/v2/invite` statement in
+  field order `h,r,l,i,String(e),a-or-empty,m-or-empty`. A link uses `#join=<key>` on the configured
+  public app (or bridge for LAN-only). Neither a link origin nor `m` selects a hosted API server.
+- Use one persistent device identity scoped to the invite/receiver before selecting a route. LAN
+  posts a `dsdweb-pair1.` signed offer at `/lan-pair/offer`; the first offer signs `i`, while saved
+  LAN reconnect omits it. Keep the verified routes and invite ID for saved hosted reconnect.
+  `packages/sync/src/receiver-mailbox.ts` defines exact request fields and replies for
+  `remote_receiver_open_attempt`, `submit_offer`, `read_answer`, `cancel` and guest TURN. Hosted
+  opens with the signed receiver/host and invite ID plus a fresh per-attempt credential. Use the
+  existing `hostedPairingId` and signed offer implementation in `packages/remote/src/pairing.ts`;
+  always prove the device and pinned host again in the authenticated peer handshake. Scope answer
+  reads and cancellation to that attempt. The direct answer permits a short-lived optional guest
+  TURN lookup after ICE failure; a relay offer cannot admit a different device or spend another use.
+- Browser and native should fail closed on explicit denial or identity mismatch and try later
+  routes only on transport failure. Do not treat a route as a new grant. Authoritative fixtures:
+  `packages/remote/src/invite.test.ts`, `host-service.test.ts`,
+  `packages/sync/src/receiver-mailbox-migration.test.ts`, and `tests/e2e/remote-reconnect.spec.ts`.
+  The local TURN browser case checks fallback and credential configuration, not relayed media.
+- The web phone uses `receiver.invite_options` and `receiver.issue_invite` inside the existing
+  peer `request` / `reply` envelopes (`packages/remote/src/invite-issuance.ts`). Only a live unified
+  built-in Owner grant on an enabled host can use them. Clients must probe support before offering
+  issuance; native recipient interoperability does not require either command.
+
 ## What is streamed
 
 | Stream | Content | Transport |

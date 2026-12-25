@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { builtinRoles, createInvite, createReceiverInvite, inviteTokenHash, keyFingerprint, lanPairingEndpoint, serveLanMailbox, type AuditFilter, type AuditRecord, type InviteRecord, type MemberBan, type MemberRecord } from '@dsdweb/remote';
+import { builtinRoles, createInvite, createReceiverInvite, inviteTokenHash, keyFingerprint, lanPairingEndpoint, RemoteError, serveLanMailbox,
+  type AuditFilter, type AuditRecord, type HostService, type InviteRecord, type MemberBan, type MemberRecord, type RemoteInviteOptions } from '@dsdweb/remote';
 import type { ReceiverHostMailbox } from '@dsdweb/sync';
 import { useEffect, useState } from 'react';
 import { AuditSection } from './audit-section';
@@ -18,6 +19,40 @@ const roleLabel = (id: string, custom: RoleEntry[] = []) =>
 const when = (time?: number) => time ? new Date(time).toLocaleString() : 'never';
 const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const publicApp = publicInviteAppUrl(import.meta.env.VITE_DSDWEB_PUBLIC_APP_URL);
+type HostedRoute = { id: string; mailbox: ReceiverHostMailbox; app: string };
+
+async function issueUnifiedInvite(service: HostService, options: Omit<RemoteInviteOptions, 'role'> & { role: string },
+  endpoint: string | undefined, online: HostedRoute | undefined, stillAllowed?: () => Promise<boolean>) {
+  if (!service.enabled || (!endpoint && !online)) throw new RemoteError('failed', 'Connect at least one sharing route first.');
+  if (!(await service.roles.resolve(options.role))) throw new RemoteError('invalid_params', 'Unknown role.');
+  const { role, label, hours, uses, guestMinutes, inviteName, hostComment } = options;
+  const { invite, text: key } = await createReceiverInvite(service.identity, {
+    role, label, ttlMs: hours === null ? null : hours * 3600_000, endpoint, mailbox: online?.id,
+  });
+  const digest = online ? await inviteTokenHash(invite.id) : undefined;
+  const requireAuthority = async () => {
+    if (!service.enabled || (stillAllowed && !await stillAllowed())) throw new RemoteError('denied', 'Owner access ended before the invite was issued.');
+  };
+  await requireAuthority();
+  await service.invites.add({ id: invite.id, role, label: invite.label, expires: invite.expires, maxUses: uses,
+    boundAccess: true, inviteName, hostComment, ...(guestMinutes !== undefined && { guestSeconds: guestMinutes * 60 }),
+    routes: { ...(endpoint && { lan: true }), mailbox: online?.id, digest } });
+  try {
+    if (online && digest) {
+      const published = await online.mailbox.publish(digest, invite.expires, AbortSignal.timeout(5000)).catch(() => false);
+      if (!published) throw new RemoteError('failed', 'Could not publish the internet route. Try again when hosted signaling is ready.');
+    }
+    await requireAuthority();
+    if (!await service.invites.get(invite.id)) {
+      if (online && digest) await service.invites.queueMailboxRevoke(online.id, digest);
+      throw new RemoteError('denied', 'The invite was revoked before it could be shared.');
+    }
+  } catch (error) {
+    await service.revokeReceiverInvite(invite.id);
+    throw error;
+  }
+  return { id: invite.id, key, link: inviteLink(key, undefined, online?.app ?? `${endpoint}/`) };
+}
 
 function RoleSelect({ label, value, onChange, custom, disabled }: { label: string; value: string; onChange(role: string): void; custom: RoleEntry[]; disabled?: boolean }) {
   return <select aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
@@ -103,11 +138,26 @@ export function SharePanel() {
     return () => { current = false; };
   }, [service, revision, typeFilter, memberFilter]);
 
+  const endpoint = bridgeReady ? bridge?.endpoint : undefined;
+  const entryApp = publicApp && new URL(publicApp).origin !== bridge?.endpoint ? publicApp : undefined;
+  const onlineRoute = unifiedInvites && hostedReady && entryApp && hosted ? { ...hosted, app: entryApp } : undefined;
+  const onlineId = onlineRoute?.id;
+  const onlineMailbox = onlineRoute?.mailbox;
+  const onlineApp = onlineRoute?.app;
+  useEffect(() => {
+    if (!service || !unifiedInvites) return;
+    const online = onlineId && onlineMailbox && onlineApp ? { id: onlineId, mailbox: onlineMailbox, app: onlineApp } : undefined;
+    const issue = async (options: RemoteInviteOptions, stillAllowed: () => Promise<boolean>) => {
+      const { key, link } = await issueUnifiedInvite(service, options, endpoint, online, stillAllowed);
+      void service.invites.list().then(setOpenInvites, () => undefined);
+      return { key, link };
+    };
+    return service.setInviteIssuer({ routes: { lan: Boolean(endpoint), internet: Boolean(online) }, issue });
+  }, [service, unifiedInvites, endpoint, onlineId, onlineMailbox, onlineApp]);
+
   if (!service) return <div className="page"><p className="empty-row">{loadError || 'Opening the host store…'}</p></div>;
   const clients = service.clientDetails();
   const online = new Set(clients.map((client) => client.clientKey));
-  const entryApp = publicApp && new URL(publicApp).origin !== bridge?.endpoint ? publicApp : undefined;
-  const onlineRoute = unifiedInvites && hostedReady && entryApp && hosted ? { ...hosted, app: entryApp } : undefined;
   const available = bridgeReady || Boolean(onlineRoute);
   const managedInvites = mode === 'lan' ? openInvites : openInvites.filter((row) => row.routes);
 
@@ -180,39 +230,27 @@ export function SharePanel() {
           event.preventDefault();
           void invites.run(async () => {
             if (!service.enabled || !available) throw new Error('Connect at least one sharing route first.');
-            if (!(await service.roles.resolve(role))) throw new Error('Unknown role.');
             const { hours, noExpiry, guest, guestMinutes, inviteName, hostComment } = fields;
-            const endpoint = bridgeReady ? bridge?.endpoint : undefined;
-            const options = { role, label, ttlMs: noExpiry ? null : hours * 3600_000, endpoint, mailbox: onlineRoute?.id };
-            const { invite: made, text } = await (unifiedInvites ? createReceiverInvite(service.identity, options) : createInvite(service.identity, options));
-            const digest = onlineRoute ? await inviteTokenHash(made.id) : undefined;
-            await service.invites.add({ id: made.id, role: made.role, label: made.label, expires: made.expires, maxUses: uses,
-              boundAccess: true, inviteName, hostComment, ...(guest ? { guestSeconds: guestMinutes * 60 } : {}),
-              ...(unifiedInvites && { routes: { ...(endpoint && { lan: true }), mailbox: onlineRoute?.id, digest } }) });
-            if (onlineRoute && digest) {
-              try {
-                if (!await onlineRoute.mailbox.publish(digest, made.expires, AbortSignal.timeout(5000))) throw new Error('Publication failed.');
-              } catch {
-                await service.revokeReceiverInvite(made.id);
-                throw new Error('Could not publish the internet route. Try again when hosted signaling is ready.');
-              }
-              // A revoke in another host tab can land while publication is in flight.
-              if (!await service.invites.get(made.id)) {
-                await service.invites.queueMailboxRevoke(onlineRoute.id, digest);
-                throw new Error('The invite was revoked before it could be shared.');
-              }
+            if (unifiedInvites) {
+              setInvite(await issueUnifiedInvite(service, { role, label, hours: noExpiry ? null : hours, uses, inviteName, hostComment,
+                ...(guest && { guestMinutes }) }, endpoint, onlineRoute));
+            } else {
+              if (!(await service.roles.resolve(role))) throw new Error('Unknown role.');
+              const { invite: made, text } = await createInvite(service.identity, { role, label, ttlMs: noExpiry ? null : hours * 3600_000, endpoint });
+              await service.invites.add({ id: made.id, role: made.role, label: made.label, expires: made.expires, maxUses: uses,
+                boundAccess: true, inviteName, hostComment, ...(guest && { guestSeconds: guestMinutes * 60 }) });
+              setInvite({ id: made.id, key: text, link: inviteLink(text) });
             }
-            const app = onlineRoute?.app ?? (unifiedInvites && endpoint ? `${endpoint}/` : undefined);
-            setInvite({ id: made.id, key: text, link: inviteLink(text, undefined, app) });
             setOpenInvites(await service.invites.list());
           }, 'Invite created.');
         }}>
           <Row label="Role"><RoleSelect label="Invite role" value={role} onChange={setRole} custom={custom} /></Row>
+          {unifiedInvites && role === 'owner' && <p className="note">Give this key only to your own trusted device. The Owner role can control the receiver and create guest invites.</p>}
           <Row label="Uses"><input type="number" aria-label="Invite uses" min={1} max={100} value={uses} onChange={(event) => setUses(Math.max(1, Math.min(100, Number(event.target.value) || 1)))} /></Row>
           <Row label="Receiver name"><input type="text" aria-label="Receiver name" value={label} maxLength={64} placeholder="Shown to the invited device"
             onChange={(event) => setLabel(event.target.value)} /></Row>
           <InviteFields fields={fields} onChange={setFields} />
-          <div className="btns single"><button className="btn" type="submit" disabled={!enabled || !available || invites.busy || !label.trim()}>Create invite</button></div>
+            <div className="btns single"><button className="btn" type="submit" disabled={!enabled || !available || invites.busy || !label.trim()}>Create invite</button></div>
         </form>
         <Outcome message={invites.message} error={invites.error} />
         </>}

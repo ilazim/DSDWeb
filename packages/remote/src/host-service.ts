@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Link } from './channel';
+import { RemoteError } from './client';
+import { inviteOptionsCommand, remoteInviteOptions, type ReceiverInviteIssuer } from './invite-issuance';
 import { AuditLog } from './audit';
 import { HostConnection, type AuditEntry, type HostOptions, type ReceiverControls } from './host';
 import type { RadioNameLookup } from './filter';
@@ -127,6 +129,7 @@ export class HostService {
   #timers: ReturnType<typeof setInterval>[] = [];
   #rechecking?: Promise<void>;
   #enabled = false;
+  #inviteIssuer?: ReceiverInviteIssuer;
   readonly #lastSpectrum = new Map<string, number>();
   #spectrumSeq = 0;
 
@@ -154,6 +157,36 @@ export class HostService {
   get hostKey() { return this.#options.identity.publicKey; }
   get enabled() { return this.#enabled; }
   get identity() { return this.#options.identity; }
+
+  /** The local Share panel owns the live route configuration and the signing path. */
+  setInviteIssuer(issuer: ReceiverInviteIssuer): () => void {
+    this.#inviteIssuer = issuer;
+    return () => { if (this.#inviteIssuer === issuer) this.#inviteIssuer = undefined; };
+  }
+
+  async #ownerInviteRequest(clientKey: string, command: string, params: unknown, stillConnected: () => boolean) {
+    const issuer = this.#inviteIssuer;
+    if (!issuer) throw new RemoteError('unknown_command', 'Receiver invite issuance is not enabled on this host.');
+    const authorized = async () => {
+      // Only the built-in Owner explicitly granted by this receiver's local owner can issue. Legacy directory roles and
+      // custom roles with Manage members are not authority to sign unified invitations for this host.
+      const member = await this.members.get(clientKey);
+      if (!member?.receiverInvite || member.source || member.role !== 'owner' || !member.inviteId || this.members.expired(member)) return false;
+      if (await this.members.isBanned(clientKey) || !await this.invites.check(member.inviteId, clientKey)) return false;
+      const latest = await this.members.get(clientKey);
+      return Boolean(this.#enabled && this.#inviteIssuer === issuer && stillConnected() && latest?.receiverInvite
+        && !latest.source && latest.role === 'owner' && latest.inviteId === member.inviteId && !this.members.expired(latest));
+    };
+    if (!await authorized()) throw new RemoteError('denied', 'Only this receiver’s Owner can issue invites.');
+    if (command === inviteOptionsCommand) {
+      if (params !== undefined) throw new RemoteError('invalid_params', 'Invalid invite options request.');
+      return issuer.routes;
+    }
+    const options = remoteInviteOptions.safeParse(params);
+    if (!options.success) throw new RemoteError('invalid_params', 'Choose a non-owner role and valid invite limits.');
+    this.#log({ type: 'request', clientKey, command });
+    return issuer.issue(options.data, authorized);
+  }
 
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);
@@ -426,6 +459,7 @@ export class HostService {
       execute: (command, params, { receiver, stillAllowed }) => this.#options.control
         ? this.#options.control(command, params, receiver, stillAllowed)
         : receiver === defaultReceiverId ? this.#options.command(command, params) : this.#options.command(command, params, receiver),
+      inviteRequest: (command, params, stillConnected) => this.#ownerInviteRequest(expectedKey, command, params, stillConnected),
       ...(this.#options.history ? { history: this.#options.history } : {}),
       recording: this.#options.recording,
       radioNames: this.#options.radioNames,
