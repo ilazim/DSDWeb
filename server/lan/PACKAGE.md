@@ -6,7 +6,7 @@ The package contains a foreground Node launcher, the signed Remote v3 browser ho
 node node_modules/playwright/cli.js install chromium --only-shell
 ```
 
-The reference Linux target is Ubuntu 24.04 x86-64 with the standard Playwright Chromium shared libraries. For Windows use a supported x64 version of Windows 11 with current Chrome installed for all users. Keep `bin`, `lib` (Linux), `web`, `fixtures`, `node_modules` and the top-level launcher files together. `fixtures` contains generated clear DMR I/Q and its sidecar. `service/` provides opt-in [systemd](#linux-systemd) and [Windows Task Scheduler](#windows-task-scheduler) setup. Starting the host at boot does not start the receiver. These recipes require a local `replay` or `receive` command; automatic reception is not part of this setup.
+The reference Linux target is Ubuntu 24.04 x86-64 with the standard Playwright Chromium shared libraries. For Windows use a supported x64 version of Windows 11 with current Chrome installed for all users. Use [Windows after sign-in](#windows-after-sign-in) or [Linux systemd](#linux-systemd). Keep `bin`, `lib` (Linux), `web`, `fixtures`, `node_modules` and the top-level launcher files together. `fixtures` contains generated clear DMR I/Q and its sidecar. Start reception or replay with its local command after the host is ready.
 
 The packaged host requires Chromium's sandbox and stops before readiness if the browser cannot launch with it. Run Linux hosts as a dedicated unprivileged account on a system whose kernel and security policy allow the browser's namespace sandbox under the same account and service restrictions. Use the Windows Chrome sandbox on a supported Windows installation. The launcher does not retry with the sandbox disabled. If the first launch fails and leaves a Chromium directory without a profile binding, retry with a fresh private state directory; keep any existing bound profile intact.
 
@@ -96,7 +96,7 @@ mode=dmr
 timeout_seconds=15
 ```
 
-On Windows the decoder ends in `.exe`. For live reception, use `action: "receive"` with the [named RTL-SDR configuration](https://github.com/ilazim/DSDWeb/blob/headless-builds/server/README.md#receive-with-a-named-rtl-sdr) and set an explicit `timeout_seconds` for a bounded receive session. The default is manual: selecting `receive` does not start the radio. The Rust receiver enforces the configured timeout and the clear-audio rules.
+On Windows the decoder ends in `.exe`. For live reception, use `action: "receive"` with the [named RTL-SDR configuration](https://github.com/ilazim/DSDWeb/blob/headless-builds/server/README.md#receive-with-a-named-rtl-sdr) and set an explicit `timeout_seconds` for a bounded receive session. Start the radio with the local `receive` command. The Rust receiver enforces the configured timeout and the clear-audio rules.
 
 Create a loopback-only certificate for the internal admin page. Its SPKI is scoped to the host browser's loopback connection; this is not the guest LAN certificate. For example, in your private directory with OpenSSL:
 
@@ -205,9 +205,29 @@ Use this only with a locally supported **libusb RTL-SDR build**, a uniquely iden
 3. Run `sudo udevadm control --reload`, reconnect only the authorized dongle, and verify `stat -Lc '%a %G %t:%T' /dev/dsdweb_receiver_rtl` shows mode `660`, group `dsdweb` and the expected device. `systemctl status dev-dsdweb_receiver_rtl.device` must report the device active. The drop-in binds the host to this device: after unplugging it, reconnect and start the service again. Remove the drop-in to run the host with no dongle attached.
 4. Set the host to `action: "receive"` with the corresponding bounded, named configuration. Run `sudo systemctl daemon-reload` and start the host, then use the local `receive` command only when reception is wanted. A system policy, incompatible USB backend or kernel driver claiming the device can still prevent access. When removing the integration, stop the service, remove its drop-in and udev rule, reload both managers, and reconnect the dongle so the remaining policy takes effect.
 
+## Windows after sign-in
+
+Sign in using the standard Windows account that will own the receiver state. Keep the extracted package, verified Node 24 x64 runtime, and private configuration in local directories. Follow [Local configuration](#local-configuration) for the initial synthetic replay, and keep its config, TLS key and state accessible only to this account, Administrators and SYSTEM.
+
+From PowerShell, with `$Node` set to the absolute path to `node.exe`, `$Package` to the extracted package, and `$Config` and `$State` to the private `host.json` and its state directory:
+
+```powershell
+& $Node "$Package\receiver-host.mjs" serve $Config
+```
+
+Keep that process running while signed in. After `Headless HTTPS host ready.`, use a second PowerShell window under the same account to confirm readiness and stop the receiver before signing out or updating:
+
+```powershell
+& $Node "$Package\receiver-host.mjs" counts $State
+# When ready to shut down:
+& $Node "$Package\receiver-host.mjs" stop $State
+```
+
+Reuse the same private state and HTTPS origins to preserve saved access. After a crash, follow the [stale-lock recovery instructions](#foreground-service-and-commands) before relaunching.
+
 ## Windows Task Scheduler
 
-This recipe uses a boot-start scheduled task configured for a dedicated **standard local account**, whether that account is logged on or not. It does not install a Service Control Manager service. Task Scheduler **End**, forced machine shutdown, and crashes may bypass launcher cleanup. Use the mailbox stop below for planned shutdown or maintenance. The boot/noninteractive Chrome run and shutdown behavior must be accepted on the target before relying on unattended service; offline definition validation does not exercise Session 0 or account policies.
+This optional recipe is for deployments that specifically need a boot-start scheduled task. It uses a dedicated **standard local account**, whether that account is logged on or not. It does not install a Service Control Manager service. Task Scheduler **End**, forced machine shutdown, and crashes may bypass launcher cleanup. Use the mailbox stop below for planned shutdown or maintenance. Qualify noninteractive Chrome startup and shutdown on the target before using this recipe; offline definition validation does not exercise Session 0 or account policies.
 
 On the target, provision a standard local account (for example `dsdweb`), with permission to **Log on as a batch job** and no administrator membership. Install current Google Chrome for all users; use a trusted Node 24 x64 `node.exe` from a verified distribution. From an elevated Windows PowerShell, lay down the package and runtime under a freshly created root, after restricting access. Adapt these paths consistently if Windows is on another drive:
 
