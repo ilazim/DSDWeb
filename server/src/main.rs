@@ -14,7 +14,7 @@ const USAGE: &str = "Usage: dsdweb-headless check --config <file>
 
   check    Validate the source and ask the decoder to parse its options, without starting reception.
   replay   Run one local WAV or I/Q capture and exit at EOF.
-  receive  Run one foreground RTL-SDR session until stopped or the decoder exits.
+  receive  Run one foreground RTL-SDR session; retry native receiver failures on the same serial.
   --pcm    Write raw decoded audio to a new file; audio is discarded by default.
 
 Configuration: UTF-8 text, one key=value per line; # starts a comment line.
@@ -26,7 +26,7 @@ Configuration: UTF-8 text, one key=value per line; # starts a comment line.
   gain_db          0 (automatic) or 1..49; required for rtl.
   ppm              -1000..1000; required for rtl.
   mode             auto (default), p25-phase1 or dmr.
-  timeout_seconds  1..86400 (default 60 for replay, unlimited for receive).
+  timeout_seconds  1..86400 for the whole session, including retries (default 60 for replay, unlimited for receive).
 Relative configuration paths resolve from that file's directory; --pcm is relative to the current directory.";
 
 fn run() -> Result<ExitCode, String> {

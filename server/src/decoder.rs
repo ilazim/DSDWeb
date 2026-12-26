@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
@@ -15,6 +15,13 @@ const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const STOP_GRACE: Duration = Duration::from_millis(500);
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
+const RECEIVE_BACKOFF: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(8),
+];
 
 pub enum Action {
     Check,
@@ -31,42 +38,121 @@ pub fn run(config: &Config, action: Action, pcm: Option<&Path>) -> Result<ExitCo
     if shutdown::requested() {
         return Ok(ExitCode::from(130));
     }
-    let mut command = decoder_command(config, pcm.is_some());
-    if matches!(action, Action::Check) {
-        command.arg("--print-config").stdout(Stdio::null());
-    } else if let Some(path) = pcm {
-        let output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|err| format!("cannot create PCM output {}: {err}", path.display()))?;
-        command.stdout(output);
-    }
-
-    let child = command
-        .spawn()
-        .map_err(|err| format!("cannot start decoder {}: {err}", config.decoder.display()))?;
-    // Drop the parent's copy of the PCM file handle as soon as the child has inherited it.
-    drop(command);
-    let mut decoder = Decoder(Some(child));
-    match decoder.wait(timeout) {
-        Ok(Outcome::Exited(status)) if status.success() => {
+    let started = Instant::now();
+    let output = pcm.map(open_pcm).transpose()?;
+    let backoff = if matches!(action, Action::Receive) {
+        &RECEIVE_BACKOFF[..]
+    } else {
+        &[]
+    };
+    let result = supervise(started, timeout, backoff, || {
+        let mut command = decoder_command(config, output.is_some());
+        if matches!(action, Action::Check) {
+            command.arg("--print-config").stdout(Stdio::null());
+        } else if let Some(file) = &output {
+            command.stdout(
+                file.try_clone()
+                    .map_err(|err| format!("cannot share PCM output: {err}"))?,
+            );
+        }
+        command
+            .spawn()
+            .map_err(|err| format!("cannot start decoder {}: {err}", config.decoder.display()))
+    })?;
+    match result {
+        SessionEnd::Completed => {
             println!("{success}");
             Ok(ExitCode::SUCCESS)
         }
-        Ok(Outcome::Exited(status)) => Err(format!("decoder failed ({status})")),
-        Ok(Outcome::Interrupted) => {
-            decoder
-                .stop(true)
-                .map_err(|err| format!("interrupted; {err}"))?;
+        SessionEnd::Interrupted => {
             eprintln!("dsdweb-headless: decoder interrupted");
             Ok(ExitCode::from(130))
         }
-        Ok(Outcome::TimedOut(limit)) => {
-            let error = format!("decoder timed out after {} seconds", limit.as_secs());
-            Err(stop_after_error(&mut decoder, error))
+    }
+}
+
+fn open_pcm(path: &Path) -> Result<File, String> {
+    // One open file spans every attempt. Children inherit duplicates of the same append-only
+    // handle; no attempt reopens the path, truncates data or follows a replacement file.
+    OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|err| format!("cannot create PCM output {}: {err}", path.display()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SessionEnd {
+    Completed,
+    Interrupted,
+}
+
+fn supervise(
+    started: Instant,
+    timeout: Option<Duration>,
+    backoff: &[Duration],
+    mut spawn: impl FnMut() -> Result<Child, String>,
+) -> Result<SessionEnd, String> {
+    let mut retries = backoff.iter().copied().enumerate();
+    loop {
+        if shutdown::requested() {
+            return Ok(SessionEnd::Interrupted);
         }
-        Err(error) => Err(stop_after_error(&mut decoder, error)),
+        if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
+            return Err(timeout_error(limit));
+        }
+        let mut decoder = Decoder(Some(spawn()?));
+        match decoder.wait(started, timeout) {
+            Ok(Outcome::Exited(status)) if status.success() => return Ok(SessionEnd::Completed),
+            Ok(Outcome::Exited(status)) => {
+                // The pinned decoder uses exit 1 for terminal USB failures. Startup failures
+                // can share that exit code, so retry them under the same finite budget.
+                if status.code() != Some(1) || backoff.is_empty() {
+                    return Err(format!("decoder failed ({status})"));
+                }
+                let Some((retry, delay)) = retries.next() else {
+                    return Err(format!(
+                        "decoder failed ({status}); all {} receive retries exhausted",
+                        backoff.len()
+                    ));
+                };
+                eprintln!(
+                    "dsdweb-headless: decoder failed ({status}); retry {}/{} in {} ms with the same RTL-SDR serial and settings",
+                    retry + 1,
+                    backoff.len(),
+                    delay.as_millis()
+                );
+                let delay = timeout.map_or(delay, |limit| {
+                    delay.min(limit.saturating_sub(started.elapsed()))
+                });
+                wait_retry(delay);
+            }
+            Ok(Outcome::Interrupted) => {
+                decoder
+                    .stop(true)
+                    .map_err(|err| format!("interrupted; {err}"))?;
+                return Ok(SessionEnd::Interrupted);
+            }
+            Ok(Outcome::TimedOut(limit)) => {
+                return Err(stop_after_error(&mut decoder, timeout_error(limit)));
+            }
+            Err(error) => return Err(stop_after_error(&mut decoder, error)),
+        }
+    }
+}
+
+fn timeout_error(limit: Duration) -> String {
+    format!("decoder timed out after {} seconds", limit.as_secs())
+}
+
+fn wait_retry(delay: Duration) {
+    let started = Instant::now();
+    while !shutdown::requested() {
+        let remaining = delay.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return;
+        }
+        thread::sleep(POLL_INTERVAL.min(remaining));
     }
 }
 
@@ -119,8 +205,7 @@ fn stop_after_error(decoder: &mut Decoder, error: String) -> String {
 }
 
 impl Decoder {
-    fn wait(&mut self, timeout: Option<Duration>) -> Result<Outcome, String> {
-        let started = Instant::now();
+    fn wait(&mut self, started: Instant, timeout: Option<Duration>) -> Result<Outcome, String> {
         loop {
             if shutdown::requested() {
                 return Ok(Outcome::Interrupted);
@@ -192,6 +277,112 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retries_after_exit_one_and_preserves_pcm_across_attempts() {
+        let path = std::env::temp_dir().join(format!("dsdweb-recovery-{}.pcm", std::process::id()));
+        let file = open_pcm(&path).unwrap();
+        let mut exits = [1, 0].into_iter();
+        let result = supervise(Instant::now(), None, &[Duration::ZERO], || {
+            fixture_child(exits.next().expect("at most two attempts"))
+                .stdout(file.try_clone().unwrap())
+                .spawn()
+                .map_err(|err| err.to_string())
+        });
+        drop(file);
+        let data = std::fs::read(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(result.unwrap(), SessionEnd::Completed);
+        let data = data.unwrap();
+        let first = data.windows(2).position(|pair| pair == [1, 0]).unwrap();
+        let second = data.windows(2).position(|pair| pair == [0, 0]).unwrap();
+        assert!(
+            first < second,
+            "first attempt's marker must precede the second attempt's marker"
+        );
+    }
+
+    #[test]
+    fn stops_after_exhausting_the_retry_budget() {
+        let mut attempts = 0;
+        let result = supervise(Instant::now(), None, &[Duration::ZERO; 2], || {
+            attempts += 1;
+            fixture_child(1)
+                .stdout(Stdio::null())
+                .spawn()
+                .map_err(|err| err.to_string())
+        });
+        assert_eq!(attempts, 3);
+        assert!(result
+            .unwrap_err()
+            .contains("all 2 receive retries exhausted"));
+    }
+
+    #[test]
+    fn does_not_retry_unrelated_exit_codes_or_spawn_failures() {
+        let mut attempts = 0;
+        let result = supervise(Instant::now(), None, &[Duration::ZERO; 2], || {
+            attempts += 1;
+            fixture_child(42)
+                .stdout(Stdio::null())
+                .spawn()
+                .map_err(|err| err.to_string())
+        });
+        assert_eq!(attempts, 1);
+        assert!(result.unwrap_err().contains("42"));
+        let result = supervise(Instant::now(), None, &[Duration::ZERO; 2], || {
+            attempts += 1;
+            Err("not executable".into())
+        });
+        assert_eq!(attempts, 2);
+        assert_eq!(result.unwrap_err(), "not executable");
+    }
+
+    #[test]
+    fn session_deadline_also_limits_backoff() {
+        let mut attempts = 0;
+        let started = Instant::now();
+        let result = supervise(
+            started,
+            Some(Duration::from_secs(1)),
+            &[Duration::from_secs(4)],
+            || {
+                attempts += 1;
+                fixture_child(1)
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .map_err(|err| err.to_string())
+            },
+        );
+        assert_eq!(attempts, 1);
+        assert!(result.unwrap_err().contains("timed out after 1 seconds"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    fn fixture_child(exit: i32) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--ignored", "--exact", "decoder::tests::fixture_decoder"])
+            .env("HEADLESS_TEST_DECODER_EXIT", exit.to_string())
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    #[test]
+    #[ignore = "child process for the retry tests"]
+    fn fixture_decoder() {
+        use std::io::Write;
+
+        let Some(exit) = std::env::var_os("HEADLESS_TEST_DECODER_EXIT") else {
+            return;
+        };
+        let exit = exit.to_str().unwrap().parse::<u8>().unwrap();
+        // Write a two-byte sample marker directly; the parent ignores libtest's text.
+        std::io::stdout().write_all(&[exit, 0]).unwrap();
+        std::io::stdout().flush().unwrap();
+        std::process::exit(i32::from(exit));
+    }
+
+    #[test]
     fn terminates_and_reaps_a_running_decoder_after_timeout() {
         // The test runner's own executable makes a direct child on both platforms.
         // No shell, real decoder, platform package, or radio is needed.
@@ -205,7 +396,7 @@ mod tests {
         let started = Instant::now();
         let mut decoder = Decoder(Some(child));
         let limit = Duration::from_millis(100);
-        let result = decoder.wait(Some(limit));
+        let result = decoder.wait(started, Some(limit));
         if decoder.0.is_some() {
             decoder.stop(false).unwrap();
         }

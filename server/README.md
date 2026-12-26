@@ -34,7 +34,9 @@ server/target/release/dsdweb-headless check --config receiver.conf
 server/target/release/dsdweb-headless receive --config receiver.conf --pcm received.pcm
 ```
 
-On Windows PowerShell use `.\server\target\release\dsdweb-headless.exe` in place of the executable above. `check` validates config and runs the native CLI preflight; it does not open the dongle or establish hardware readiness. `receive` runs until stopped or until the decoder exits. Add `timeout_seconds=120` to impose a two-minute limit. It does not automatically restart the decoder or switch inputs.
+On Windows PowerShell use `.\server\target\release\dsdweb-headless.exe` in place of the executable above. `check` validates config and runs the native CLI preflight; it does not open the dongle or establish hardware readiness. Add `timeout_seconds=120` to impose a two-minute limit on the whole `receive` session, including attempts and waits.
+
+DSD-neo monitors USB sample progress and can reset and reopen an eligible stalled receiver itself. If the native process exits with status `1`, the supervisor reaps it and waits before opening the same serial with the same tuning. There are at most five retries per `receive` invocation, with delays of 1, 2, 4, 8 and 8 seconds. The pinned native CLI also uses exit `1` for some startup errors, so they share that limited budget. A normal exit, other exit code, process launch error, manual stop or whole-session timeout does not cause a retry. The supervisor does not use RF or audio activity to detect a stall, and cannot diagnose a native hang that never exits; configure `timeout_seconds` if the invocation must end by a specific time.
 
 ## Replay a local capture
 
@@ -53,7 +55,7 @@ server/target/release/dsdweb-headless check --config replay.conf
 server/target/release/dsdweb-headless replay --config replay.conf --pcm voice.pcm
 ```
 
-`--pcm <new-file>` works with `replay` and `receive` and writes the decoder's raw audio to a new file. The path is relative to the shell's working directory; an existing file is never overwritten. Audio is discarded when the flag is omitted. P25 Phase 1 produces 8 kHz signed 16-bit little-endian mono PCM; DMR produces 8 kHz signed 16-bit little-endian interleaved stereo. For `auto`, the file carries the decoder preset's native output without conversion or a format header. Files can be empty or partial if there was no decoded audio, startup failed, or the session ended early. A successful exit alone does not imply voice was decoded.
+`--pcm <new-file>` works with `replay` and `receive` and writes the decoder's raw audio to a new file. The path is relative to the shell's working directory; an existing file is never overwritten. Receive retries append to the same open file, with no silence or timestamps added for gaps. Audio is discarded when the flag is omitted. P25 Phase 1 produces 8 kHz signed 16-bit little-endian mono PCM; DMR produces 8 kHz signed 16-bit little-endian interleaved stereo. For `auto`, the file carries the decoder preset's native output without conversion or a format header. Files can be empty or partial if there was no decoded audio, startup failed, or the session ended early. A successful exit alone does not imply voice was decoded.
 
 ## Stop and verify
 
