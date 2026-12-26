@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { HostService } from '../../packages/remote/src/host-service';
-import { openHostDb } from '../../packages/remote/src/host-db';
+import { openHostDb, type InviteRecord } from '../../packages/remote/src/host-db';
 import { openIdentity } from '../../packages/remote/src/identity';
 import { createReceiverInvite } from '../../packages/remote/src/invite';
 import { serveLanMailbox } from '../../packages/remote/src/lan-signaling';
@@ -14,8 +14,36 @@ const role = 'headless-view';
 const audioRole = 'headless-clear-audio';
 const profile = 'dsdweb-headless-lan';
 
-async function start(endpoint: string, token: string, name: string, clearPcm: boolean, acceptance?: DmrAcceptance, mailbox = endpoint) {
-  const [identity, db] = await Promise.all([openIdentity('host', profile + '-identity'), openHostDb(profile + '-host')]);
+const identityStore = `${profile}-identity`;
+const grantStore = `${profile}-host`;
+const bindingKey = `${profile}-binding`;
+const profileBinding = (endpoint: string, key: string) => JSON.stringify({ endpoint, key });
+
+// Initialize both stores before publishing the receiver binding. On restart a
+// missing store must not be mistaken for a receiver that has no grants yet.
+async function prepare(endpoint: string) {
+  if (localStorage.getItem(bindingKey) !== null
+    || (await indexedDB.databases()).some(({ name }) => name === identityStore || name === grantStore)) {
+    throw new Error('Unbound receiver storage requires operator recovery.');
+  }
+  const identity = await openIdentity('host', identityStore);
+  (await openHostDb(grantStore)).close();
+  localStorage.setItem(bindingKey, profileBinding(endpoint, identity.publicKey));
+  return identity.publicKey;
+}
+
+async function start(endpoint: string, token: string, name: string, clearPcm: boolean, acceptance?: DmrAcceptance, mailbox = endpoint,
+  expectedKey?: string) {
+  if (expectedKey !== undefined) {
+    const names = (await indexedDB.databases()).map(({ name }) => name);
+    if (localStorage.getItem(bindingKey) !== profileBinding(endpoint, expectedKey)
+      || !names.includes(identityStore) || !names.includes(grantStore)) {
+      throw new Error('The durable profile is missing matching receiver storage.');
+    }
+  }
+  const identity = await openIdentity('host', identityStore);
+  if (expectedKey !== undefined && identity.publicKey !== expectedKey) throw new Error('Durable receiver identity has changed.');
+  const db = await openHostDb(grantStore);
   const snapshot = new Map<Topic, unknown>();
   const audio = clearPcm ? new HostAudio() : undefined;
   const service = new HostService({ identity, db, snapshot: () => [...snapshot],
@@ -33,7 +61,16 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
     healthMs: 1000,
   });
   await service.roles.put(role, { name: 'Headless live view', permissions: ['live.view'] });
-  if (audio) await service.roles.put(audioRole, { name: 'Headless clear audio', permissions: ['live.view', 'audio.listen'] });
+  await service.roles.put(audioRole, { name: 'Headless clear audio', permissions: clearPcm ? ['live.view', 'audio.listen'] : ['live.view'] });
+  // Admission, one-use counts and revocation all live in the existing IndexedDB
+  // stores. An invite's private export file is only delivery scratch.
+  // Include expired records so an explicit revoke can still remove the grant.
+  const stored = await db.getAll('invites');
+  if (stored.length > 1 || stored.some((invite) => (invite.role !== role && invite.role !== audioRole)
+    || !invite.boundAccess || !invite.routes?.lan || invite.routes.mailbox || invite.maxUses !== 1)) {
+    throw new Error('Invalid standalone receiver grants.');
+  }
+  let grant: InviteRecord | undefined = stored[0];
   service.setReceiver({ id: defaultReceiverId, name, input: 'none', up: false });
   service.setEnabled(true);
   let mailboxReady = false;
@@ -47,7 +84,6 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
   let recovery: 'retrying' | 'failed' | null = null;
   const sources = new Map<number, string>();
   let generation = 0;
-  let listenGranted = false;
   const resetAudio = () => {
     sources.clear();
     audio?.resetInput(defaultReceiverId);
@@ -58,23 +94,29 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
     if (source) audio?.revokeTaggedSource(source, defaultReceiverId);
     sources.delete(slot);
   };
+  const revoke = async () => {
+    if (!grant) return;
+    const id = grant.id;
+    grant = undefined;
+    resetAudio();
+    await service.revokeReceiverInvite(id);
+  };
   return {
     ready: () => mailboxReady,
     async issue(listen: boolean) {
       if (!mailboxReady) throw new Error('LAN mailbox is not ready.');
-      if (listen && !audio) throw new Error('Clear PCM is disabled.');
-      const grant = listen ? audioRole : role;
-      const { invite, text } = await createReceiverInvite(identity, { role: grant, label: name, endpoint });
-      await service.invites.add({ id: invite.id, role: grant, label: invite.label, expires: invite.expires, maxUses: 1,
-        boundAccess: true, routes: { lan: true } });
-      listenGranted = listen;
-      return { id: invite.id, key: text };
+      if ((listen && !audio) || (grant && (grant.expires === null || grant.expires > Date.now()))) return null;
+      // Remove the old binding as well as the expired invite, so that a former
+      // member can redeem a new explicitly issued grant.
+      await revoke();
+      const { invite, text } = await createReceiverInvite(identity, { role: listen ? audioRole : role, label: name, endpoint });
+      const record: InviteRecord = { id: invite.id, role: invite.role, label: invite.label, expires: invite.expires, maxUses: 1,
+        boundAccess: true, routes: { lan: true } };
+      await service.invites.add(record);
+      grant = record;
+      return text;
     },
-    async revoke(id: string) {
-      listenGranted = false;
-      resetAudio();
-      await service.revokeReceiverInvite(id);
-    },
+    revoke,
     async counts() {
       return { connected: service.clientDetails().length, members: (await service.members.list()).length,
         invites: (await service.invites.list()).length };
@@ -88,7 +130,7 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
       }
       if (audio && local.type === 'clear-pcm') {
         // Rust already checked this private child pipe. Decode the exact little-endian 8 kHz block.
-        if (!up || recovery || !listenGranted) return;
+        if (!up || recovery || grant?.role !== audioRole || (grant.expires !== null && grant.expires <= Date.now())) return;
         const dmr = local.protocol === 'dmr';
         if (local.verdict !== 'clear' || (local.slot !== 0 && !(dmr && local.slot === 1))
           || typeof local.pcm !== 'string' || !/^[0-9a-f]{640}$/.test(local.pcm)) {
@@ -144,5 +186,6 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
 }
 
 export type LanHost = Awaited<ReturnType<typeof start>>;
-declare global { interface Window { startHeadlessLan: typeof start; headlessLan: LanHost } }
+declare global { interface Window { prepareHeadlessLan: typeof prepare; startHeadlessLan: typeof start; headlessLan: LanHost } }
+window.prepareHeadlessLan = prepare;
 window.startHeadlessLan = start;

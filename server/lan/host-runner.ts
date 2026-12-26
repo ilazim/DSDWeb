@@ -2,7 +2,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer, request, type RequestOptions } from 'node:https';
 import { isIP } from 'node:net';
 import { checkServerIdentity } from 'node:tls';
@@ -15,9 +15,10 @@ import { liveWindowMs, ReceiverAcceptance, type DmrAcceptance } from './receiver
 import { bridgeAddress, checkCertificate, httpsOrigin } from './host-network';
 
 const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode,
-  receiverAction, receiverDistro, acceptanceMode, liveSeconds, lanAddress, lanCert, lanKey, lanCa] = process.argv.slice(2);
+  receiverAction, receiverDistro, acceptanceMode, liveSeconds, lanAddress, lanCert, lanKey, lanCa, run] = process.argv.slice(2);
 const distro = receiverDistro === '-' ? undefined : receiverDistro;
 const packaged = process.env.DSDWEB_PACKAGED_HOST === '1';
+if (packaged && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(run ?? '')) throw new Error('Missing command mailbox session.');
 if (![bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile].every(Boolean)) {
   throw new Error('See server/lan/README.md for the launcher arguments.');
 }
@@ -47,10 +48,13 @@ if (acceptance?.source === 'rtl-sdr') {
   }
 }
 const commands = ['issue', 'issue-audio', 'revoke', 'counts', 'receiver-counts', action, 'stop'] as const;
-const commandPath = (command: typeof commands[number], suffix: string) => join(state, `${command}.${suffix}`);
+const commandPath = (command: typeof commands[number], suffix: string) =>
+  join(state, `${packaged && command !== 'stop' ? `run-${run}.` : ''}${command}.${suffix}`);
 const inviteFile = join(state, 'invite.key');
+const pendingInvite = join(state, 'invite.key.pending');
 await access(state, constants.R_OK | constants.W_OK);
-for (const path of [inviteFile, join(state, 'ready'), ...commands.flatMap((command) => ['request', 'done'].map((suffix) => commandPath(command, suffix)))]) {
+for (const path of [inviteFile, join(state, 'ready'), ...commands.filter((command) => !packaged || command !== 'stop')
+  .flatMap((command) => ['request', 'done'].map((suffix) => commandPath(command, suffix)))]) {
   if (await access(path).then(() => true, () => false)) throw new Error('Use a fresh private command directory.');
 }
 
@@ -98,7 +102,7 @@ let hostBrowser: BrowserContext | undefined;
 let browser: Browser | undefined;
 let bridgeProcess: ChildProcess | undefined;
 let decoder: ChildProcess | undefined;
-let inviteId: string | undefined;
+let issued = false;
 let stopping = false;
 let decoderDone: Promise<void> | undefined;
 let receiver: ReceiverAcceptance | undefined;
@@ -127,7 +131,44 @@ let stage = 'opening loopback admin';
 process.on('SIGINT', () => { stopping = true; });
 process.on('SIGTERM', () => { stopping = true; });
 
+async function profileBinding() {
+  const directory = resolve(profile!);
+  const path = join(state, 'host-profile.json');
+  const binding = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
+  if (binding && (!binding.isFile() || (process.getuid && (binding.uid !== process.getuid() || (binding.mode & 0o077))))) {
+    throw new Error('The durable host binding must be a private regular file.');
+  }
+  const origins = { version: 1, admin: adminUrl.origin, endpoint: bridgeUrl.origin };
+  let key: string | null = null;
+  if (binding) {
+    const stored = JSON.parse(await readFile(path, 'utf8'));
+    if (stored.version !== origins.version || stored.admin !== origins.admin || stored.endpoint !== origins.endpoint) {
+      console.error('The durable profile does not match the configured HTTPS origins. Restore the original origins or provision a new private state directory.');
+      throw new Error('Invalid host profile binding.');
+    }
+    if (typeof stored.key !== 'string' || !/^[A-Za-z0-9_-]{87}$/.test(stored.key)) throw new Error('Invalid host profile identity.');
+    key = stored.key;
+  } else if (await lstat(directory).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  })) {
+    // An existing Chromium profile without a binding could hold an identity at
+    // another origin. Do not open it as a newly provisioned receiver.
+    throw new Error('The existing profile has no validated binding.');
+  }
+  if (binding) {
+    const info = await lstat(directory);
+    if (!info.isDirectory() || (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077)))) {
+      throw new Error('Use a dedicated private Chromium profile within the state directory.');
+    }
+  }
+  return { path, directory, origins, key };
+}
+
 try {
+  stage = 'checking private host profile';
+  const durable = packaged ? await profileBinding() : undefined;
+  stage = 'opening loopback admin';
   await new Promise<void>((ok, fail) => {
     adminServer.once('error', fail);
     adminServer.listen(Number(adminUrl.port), '127.0.0.1', ok);
@@ -169,6 +210,7 @@ try {
   });
 
   stage = 'launching headless Chromium';
+  if (durable && durable.key === null) await mkdir(durable.directory, { mode: 0o700 });
   const browserOptions = {
     // The dedicated unattended sender may need the Web Audio fallback sink.
     ...(process.platform === 'win32' && { channel: 'chrome' }), headless: true,
@@ -176,23 +218,40 @@ try {
       ...(numericIce ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
       ...(clearPcm ? ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling'] : [])],
   };
-  if (acceptance || packaged) {
+  if (acceptance) {
     browser = await chromium.launch(browserOptions);
     hostBrowser = await browser.newContext({ acceptDownloads: false });
   } else {
-    hostBrowser = await chromium.launchPersistentContext(resolve(profile!), browserOptions);
+    hostBrowser = await chromium.launchPersistentContext(resolve(profile!), {
+      ...browserOptions, ...(packaged && { acceptDownloads: false, serviceWorkers: 'block' as const }),
+    });
   }
   await hostBrowser.route('**/*', (route) => {
     const origin = new URL(route.request().url()).origin;
     return origin === adminUrl.origin || (!lanAddress && origin === bridgeUrl.origin) ? route.continue() : route.abort();
   });
-  const page = hostBrowser.pages()[0] ?? await hostBrowser.newPage();
+  const page = packaged ? await hostBrowser.newPage() : (hostBrowser.pages()[0] ?? await hostBrowser.newPage());
+  if (packaged) {
+    await Promise.all(hostBrowser.pages().filter((other) => other !== page).map((other) => other.close()));
+    hostBrowser.on('page', (other) => { void other.close().catch(() => undefined); });
+  }
   stage = 'loading signed LAN mailbox host';
   await page.goto(adminUrl.origin);
   await page.waitForFunction(() => Boolean(window.startHeadlessLan));
-  await page.evaluate(async ({ endpoint, token, clearPcm, acceptance, mailbox }) => {
-    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm, acceptance, mailbox);
-  }, { endpoint: endpoint!, token: hostToken!, clearPcm, acceptance, mailbox: lanAddress ? adminUrl.origin : bridgeUrl.origin });
+  if (durable && durable.key === null) {
+    stage = 'initializing durable receiver identity';
+    durable.key = await page.evaluate((origin) => window.prepareHeadlessLan(origin), bridgeUrl.origin);
+    const bindingFile = await open(durable.path, 'wx', 0o600);
+    try {
+      await bindingFile.writeFile(JSON.stringify({ ...durable.origins, key: durable.key }));
+      await bindingFile.sync();
+    } finally { await bindingFile.close(); }
+  } else if (durable) stage = 'checking durable receiver identity and grants';
+  await page.evaluate(async ({ endpoint, token, clearPcm, acceptance, mailbox, hostKey }) => {
+    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm, acceptance, mailbox, hostKey);
+  }, { endpoint: endpoint!, token: hostToken!, clearPcm, acceptance, mailbox: lanAddress ? adminUrl.origin : bridgeUrl.origin,
+    hostKey: durable?.key ?? undefined });
+  stage = 'checking signed LAN mailbox readiness';
   await page.waitForFunction(() => window.headlessLan?.ready());
 
   async function take(command: typeof commands[number]) {
@@ -209,6 +268,8 @@ try {
   function startReceiver() {
     if (decoder || receiver) throw new Error('This receiver is already running or has completed its one attempt.');
     const args = [action, '--config', config!, clearPcm ? '--clear-pcm' : '--telemetry'];
+    const liveAcceptance = acceptance?.source === 'rtl-sdr';
+    if (liveAcceptance) args.push('--terminal-outcome');
     const child = spawn(distro ? 'wsl.exe' : runner!, distro ? ['-d', distro, '--exec', runner!, ...args] : args,
       { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     decoder = child;
@@ -243,7 +304,8 @@ try {
       try {
         frame = JSON.parse(line);
         if (!frame || typeof frame !== 'object') throw new Error('Invalid receiver frame.');
-        observed?.observe(frame);
+        if (observed?.observe(frame) === false) return;
+        if (frame.type === 'receiver-terminal') throw new Error('Unexpected final receiver outcome.');
       }
       catch {
         rejected = true;
@@ -273,9 +335,9 @@ try {
       if (deadline) clearTimeout(deadline);
       await outputClosed;
       await delivery;
-      await page.evaluate(() => window.headlessLan.receiverEnded()).catch(() => undefined);
-      observed?.finish(child.exitCode, stopRequested);
-      if (!stopping) await acknowledge(action, observed ? { ok: !rejected, receiver: observed.snapshot() }
+      const ended = await page.evaluate(() => window.headlessLan.receiverEnded()).then(() => true, () => false);
+      const deadlineReaped = observed?.finish(child.exitCode, stopRequested || stopping, ended && !rejected);
+      if (!stopping) await acknowledge(action, observed ? { ok: !rejected && (!liveAcceptance || deadlineReaped === true), receiver: observed.snapshot() }
         : { ok: child.exitCode === 0 && !rejected });
     })().catch(() => {
       exitCode = 1;
@@ -283,36 +345,39 @@ try {
     }).finally(() => { decoder = undefined; });
   }
 
-  await writeFile(join(state, 'ready'), action, { flag: 'wx', mode: 0o600 });
+  if (packaged) {
+    const pending = join(state, 'ready.pending');
+    await writeFile(pending, JSON.stringify({ action, run }), { flag: 'wx', mode: 0o600 });
+    await rename(pending, join(state, 'ready'));
+  } else await writeFile(join(state, 'ready'), action, { flag: 'wx', mode: 0o600 });
   stage = 'serving local commands';
   while (!stopping) {
     if (await take('stop')) break;
     for (const command of acceptance ? ['issue-audio'] as const : ['issue', 'issue-audio'] as const) {
       if (!await take(command)) continue;
-      if (inviteId || (command === 'issue-audio' && !clearPcm)) {
+      const invite = await page.evaluate((listen) => window.headlessLan.issue(listen), command === 'issue-audio');
+      if (!invite) {
         if (packaged) {
           await acknowledge(command, false);
           continue;
         }
         throw new Error('An active invite or audio configuration prevents issuing this invite.');
       }
-      const invite = await page.evaluate((listen) => window.headlessLan.issue(listen), command === 'issue-audio');
-      inviteId = invite.id;
-      await writeFile(inviteFile, invite.key, { flag: 'wx', mode: 0o600 });
+      issued = true;
+      await writeFile(pendingInvite, invite, { flag: 'wx', mode: 0o600 });
+      await rename(pendingInvite, inviteFile);
       await acknowledge(command);
     }
     if (await take('revoke')) {
-      if (inviteId) {
-        await page.evaluate((id) => window.headlessLan.revoke(id), inviteId);
-        await unlink(inviteFile);
-        inviteId = undefined;
-      }
+      await page.evaluate(() => window.headlessLan.revoke());
+      await unlink(inviteFile).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
+      issued = false;
       await acknowledge('revoke');
     }
     if (await take('counts')) await acknowledge('counts', await page.evaluate(() => window.headlessLan.counts()));
     if (acceptance && await take('receiver-counts')) await acknowledge('receiver-counts', receiver?.snapshot() ?? null);
     if ((!packaged || !decoder) && await take(action)) {
-      if (acceptance && (!inviteId || (await page.evaluate(() => window.headlessLan.counts())).connected !== 1)) {
+      if (acceptance && (!issued || (await page.evaluate(() => window.headlessLan.counts())).connected !== 1)) {
         throw new Error('Pair the clear audio listener before starting reception.');
       }
       startReceiver();
@@ -322,10 +387,7 @@ try {
   }
   stopping = true;
   if (decoder) await terminateReceiver?.();
-  if (inviteId) {
-    await page.evaluate((id) => window.headlessLan.revoke(id), inviteId);
-    await unlink(inviteFile);
-  }
+  if (!packaged && issued) await page.evaluate(() => window.headlessLan.revoke());
   await page.evaluate(() => window.headlessLan.close());
 } catch {
   // Do not let Playwright or an SDP error put private launch arguments or invites in a log.
@@ -341,6 +403,7 @@ try {
   adminServer.close();
   adminServer.closeAllConnections();
   if (packaged) await unlink(join(state, 'ready')).catch(() => undefined);
+  await unlink(pendingInvite).catch(() => undefined);
   await unlink(inviteFile).catch(() => undefined);
   process.exitCode = exitCode;
 }

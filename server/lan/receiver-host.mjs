@@ -2,8 +2,8 @@
 
 import { spawn } from 'node:child_process';
 import { watch } from 'node:fs';
-import { access, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
-import { createHash, X509Certificate } from 'node:crypto';
+import { access, open, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -15,8 +15,11 @@ const paths = {
   app: join(root, 'web'), host: join(root, 'host-runner.mjs'),
 };
 const verbs = ['issue', 'issue-audio', 'counts', 'replay', 'receive', 'revoke', 'stop'];
-const stateFiles = ['ready', 'invite.key', ...verbs.flatMap((verb) =>
-  ['request', 'pending', 'done', 'lock'].map((suffix) => `${verb}.${suffix}`))];
+const commands = [...verbs, 'receiver-counts'];
+const sharedScratch = new Set(['ready', 'ready.pending', 'invite.key', 'invite.key.pending']);
+const commandScratch = new Set(commands.flatMap((verb) =>
+  ['request', 'pending', 'done', 'lock'].map((suffix) => `${verb}.${suffix}`)));
+const runPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const shutdownGrace = 12_000;
 const forceStopTimeout = 4000;
 const shutdownTimeout = shutdownGrace + forceStopTimeout + 2000;
@@ -43,22 +46,27 @@ async function waitFor(check, ms, signal) {
 async function command(verb, state) {
   if (verb === 'stop') return requestStop(state);
   const ready = join(state, 'ready');
-  const request = join(state, `${verb}.request`);
-  const action = (await readFile(ready, 'utf8')).trim();
+  const marker = await readFile(ready, 'utf8');
+  const { action, run } = JSON.parse(marker);
+  if (typeof run !== 'string' || !runPattern.test(run)) throw new Error('No active command mailbox.');
+  const commandFile = (suffix) => join(state, `run-${run}.${verb}.${suffix}`);
   const receiverAction = verb === 'replay' || verb === 'receive';
   if (receiverAction && verb !== action) throw new Error('This host is configured for a different receiver action.');
-  const result = join(state, `${verb}.done`);
-  const lock = join(state, `${verb}.lock`);
+  const result = commandFile('done');
+  const lock = commandFile('lock');
+  const checkRun = async () => {
+    if (await readFile(ready, 'utf8') !== marker) throw new Error('The host instance has changed.');
+  };
   await writeFile(lock, '', { flag: 'wx', mode: 0o600 });
   try {
-    await access(ready);
+    await checkRun();
     if (await exists(result)) throw new Error('A result from the last operation is still waiting.');
-    await writeFile(request, '', { flag: 'wx', mode: 0o600 });
+    await writeFile(commandFile('request'), '', { flag: 'wx', mode: 0o600 });
     const response = await waitFor(async () => {
       const reply = await readFile(result, 'utf8').catch((error) => {
         if (error.code !== 'ENOENT') throw error;
       });
-      if (reply === undefined) await access(ready);
+      if (reply === undefined) await checkRun();
       return reply;
     }, receiverAction ? Infinity : 20_000);
     await unlink(result);
@@ -105,13 +113,28 @@ async function exists(file) {
   }
 }
 
+async function removeScratch(state, run) {
+  for (const name of await readdir(state)) {
+    const [prefix, ...suffix] = name.split('.');
+    const session = prefix.startsWith('run-') ? prefix.slice(4) : '';
+    const sessionFile = runPattern.test(session) && commandScratch.has(suffix.join('.'));
+    const owned = sharedScratch.has(name) || name === 'stop.request'
+      || (run === undefined ? commandScratch.has(name) || sessionFile : sessionFile && run === session);
+    if (!owned) continue;
+    await unlink(join(state, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+  }
+}
+
 async function serve(file) {
   const settings = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
   const clearAudio = settings.clearAudio === undefined ? false : settings.clearAudio;
   const fromConfig = (name) => resolve(dirname(file), settings[name]);
   const app = await realpath(paths.app);
   const state = await realpath(fromConfig('state'));
-  if (process.platform !== 'win32' && ((await stat(state)).mode & 0o077)) throw new Error('Use a mode-0700 state directory.');
+  const stateInfo = await stat(state);
+  if (!stateInfo.isDirectory() || (process.getuid && (stateInfo.uid !== process.getuid() || (stateInfo.mode & 0o077)))) {
+    throw new Error('Use a private state directory owned by the service account (mode 0700 on Linux).');
+  }
   const cert = await realpath(fromConfig('adminCertificate'));
   const key = await realpath(fromConfig('adminKey'));
   const config = await realpath(fromConfig('receiverConfig'));
@@ -129,16 +152,17 @@ async function serve(file) {
   }
   const fingerprint = new X509Certificate(await readFile(cert)).publicKey.export({ type: 'spki', format: 'der' });
   const pin = createHash('sha256').update(fingerprint).digest('base64');
+  const run = randomUUID();
   const args = [paths.host, paths.bridge, paths.runner, config, app, root, state, cert, key, pin,
-    settings.endpoint, settings.admin, '-', clearAudio ? '--clear-pcm' : '--telemetry', settings.action,
-    '-', '', '', settings.bind ?? '', lanCert ?? '', lanKey ?? '', ca ?? ''];
+    settings.endpoint, settings.admin, join(state, 'chromium-profile'), clearAudio ? '--clear-pcm' : '--telemetry', settings.action,
+    '-', '', '', settings.bind ?? '', lanCert ?? '', lanKey ?? '', ca ?? '', run];
   const env = { ...process.env, DSDWEB_PACKAGED_HOST: '1' };
   if (process.platform === 'linux') env.LD_LIBRARY_PATH = [join(root, 'lib'), env.LD_LIBRARY_PATH].filter(Boolean).join(':');
   for (const name of ['DEBUG', 'DEBUG_FILE', 'NODE_DEBUG', 'PWDEBUG', 'SSLKEYLOGFILE']) delete env[name];
-  await supervise(args, env, state);
+  await supervise(args, env, state, run);
 }
 
-async function supervise(args, env, state) {
+async function supervise(args, env, state, run) {
   const lockPath = join(state, 'host.lock');
   const stopRequest = join(state, 'stop.request');
   let lock;
@@ -186,12 +210,16 @@ async function supervise(args, env, state) {
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   try {
-    // A stop already present before the lock was published belongs to a stale directory.
-    if (await exists(stopRequest)) throw new Error('Use a fresh private state directory.');
-    lock = await open(lockPath, 'wx+', 0o600);
-    for (const name of stateFiles) {
-      if (name !== 'stop.request' && await exists(join(state, name))) throw new Error('Use a fresh private state directory.');
+    lock = await open(lockPath, 'wx+', 0o600).catch((error) => {
+      if (error.code === 'EEXIST') console.error('Host lock is held. For a stale lock, verify the prior service and children are stopped before removing host.lock.');
+      throw error;
+    });
+    // Keep the original refusal for an unmanaged stop marker on an unbound
+    // directory. A configured profile can retire prior-instance scratch.
+    if (await exists(stopRequest) && !(await exists(join(state, 'host-profile.json')))) {
+      throw new Error('Unexpected stop marker in an unbound state directory.');
     }
+    await removeScratch(state);
     if ((await lock.stat()).size || await exists(stopRequest) || stopRequested) {
       await unlink(stopRequest).catch(() => undefined);
       return;
@@ -232,7 +260,7 @@ async function supervise(args, env, state) {
         // An exited worker can still have descendants in its private group.
         killGroup();
       }
-      for (const name of stateFiles) await unlink(join(state, name)).catch(() => undefined);
+      await removeScratch(state, run);
     }
   } finally {
     mailbox?.close();
