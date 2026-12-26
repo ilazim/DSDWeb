@@ -10,6 +10,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.security.MessageDigest
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -35,11 +36,23 @@ internal class InternetMailbox(
 
     suspend fun claim(access: InternetAccess, identity: DeviceIdentity): InternetAccess {
         val token = checkNotNull(access.pendingToken)
+        val scope = buildJsonObject {
+            put("invite_token", token); put("expected_host_key", access.hostKey)
+            put("client_key", identity.publicKey); put("credential", access.credential)
+        }
+        val proof = identity.sign(inviteClaimStatement(access.hostKey, identity.publicKey, token, access.credential))
         val result = try {
-            rpc("remote_claim_invite", buildJsonObject {
-                put("invite_token", token); put("expected_host_key", access.hostKey)
-                put("client_key", identity.publicKey); put("credential", access.credential)
-            })
+            withTimeoutOrNull(35_000) {
+                var value = rpc("remote_claim_invite", buildJsonObject {
+                    scope.forEach { (field, value) -> put(field, value) }
+                    put("device_proof", proof)
+                })
+                while (value == JsonNull) {
+                    delay(1_000)
+                    value = rpc("remote_invite_claim_status", scope)
+                }
+                value
+            } ?: throw RemoteFailure(Failure.NETWORK, "The receiver did not accept the invite in time. Keep sharing on and try again.")
         } catch (error: RpcError) {
             if (error.code == "22023") throw RemoteFailure(Failure.REFUSED, "This Internet invite is invalid, expired, already used, or revoked.")
             throw publicError(error)
@@ -131,6 +144,12 @@ internal class InternetMailbox(
             }
         })
     }
+}
+
+internal fun inviteClaimStatement(hostKey: String, deviceKey: String, token: String, credential: String): ByteArray {
+    fun digest(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+    return statement("dsdweb-remote/v1/invite-claim", hostKey, deviceKey, digest(token), digest(credential))
 }
 
 private fun readRpc(response: Response): JsonElement {

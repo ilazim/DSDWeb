@@ -5,6 +5,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { expect, test } from 'vitest';
 import { builtinRoles } from '../../remote/src/permissions';
 import { generateIdentity } from '../../remote/src/identity';
+import { signInviteClaim, verifyInviteClaim } from '../../remote/src/invite-claim';
 import { openRemoteTestDatabase } from '../test/remote-database';
 
 const ann = '70ff0c67-aa49-4df3-a257-7ecc878ed091';
@@ -16,8 +17,8 @@ const token = (letter: string) => letter.repeat(22);
 const proof = (letter = 'P') => letter.repeat(86);
 const hash = (text: string) => new Uint8Array(createHash('sha256').update(text).digest());
 
-async function setup() {
-  const db = await openRemoteTestDatabase();
+async function setup(beforeMigration?: string) {
+  const db = await openRemoteTestDatabase(beforeMigration);
   await db.exec(`insert into auth.users values ('${ann}'), ('${bob}'), ('${cy}'), ('${dee}');`);
   const as = (user: string | null) => db.exec(user
     ? `set role authenticated; set request.jwt.claim.sub = '${user}';`
@@ -68,9 +69,124 @@ async function setup() {
 }
 
 const refused = /permission denied|row-level security|violates|Invalid invite|Not signed in|Not a member|already in use/i;
+const claimMigration = '20261226000100_invite_claim_proof.sql';
+
+test('hosted invite grants are created only after receiver-scoped proof verification', async () => {
+  const { db, as, root, rows } = await setup(claimMigration);
+  try {
+    const [host, phone, spare, wrong] = await Promise.all(Array.from({ length: 4 }, () => generateIdentity()));
+    const owner = 'o'.repeat(43);
+    const otherOwner = 'p'.repeat(43);
+    const phoneCredential = 'a'.repeat(43);
+    const spareCredential = 'b'.repeat(43);
+    const retiredCredential = 'c'.repeat(43);
+    const unverifiedCredential = 'd'.repeat(43);
+    const text = token('q');
+    const legacy = token('z');
+    const short = token('s');
+    const rpc = <T = unknown>(name: string, ...args: unknown[]) => rows<{ value: T }>(
+      `select public.${name}(${args.map((_, index) => `$${index + 1}`).join(', ')}) as value`, args,
+    ).then(([row]) => row.value);
+    await as(null);
+    const { id } = await rpc<{ id: string }>('remote_host_register', owner, host.publicKey, 'Fixture');
+    const other = await rpc<{ id: string }>('remote_host_register', otherOwner, host.publicKey, 'Other');
+    const create = (text: string, uses: number, guest: number | null = null, hours: number | null = null) =>
+      rpc('remote_host_create_invite_with_policy', id, owner, 'listener', hash(text), hours, uses, guest, null, null);
+    await create(legacy, 1);
+    const saved = await rpc('remote_claim_invite', legacy, host.publicKey, wrong.publicKey, retiredCredential);
+    await create(text, 2);
+    await create(short, 1, 7200, 1);
+    await root();
+    await db.exec(readFileSync(new URL(`../../../supabase/migrations/${claimMigration}`, import.meta.url), 'utf8'));
+    await as(null);
+
+    type Claim = Parameters<typeof verifyInviteClaim>[1] & { id: string };
+    const list = (credential = owner, receiver = id) => rpc<Claim[]>('remote_host_invite_claims', receiver, credential);
+    const finish = (claim: Claim, accepted: boolean, credential = owner, receiver = id) =>
+      rpc('remote_host_finish_invite_claim', receiver, credential, claim.id, accepted);
+    const args = [text, host.publicKey, phone.publicKey, phoneCredential] as const;
+    const proof = await signInviteClaim(phone, host.publicKey, Buffer.from(hash(text)).toString('hex'), phoneCredential);
+    expect(await rpc('remote_claim_invite', legacy, host.publicKey, wrong.publicKey, retiredCredential)).toEqual(saved);
+    await expect(rpc('remote_claim_invite', ...args)).rejects.toThrow('Invalid or unavailable invite');
+    expect(await rpc('remote_claim_invite', text, host.publicKey, phone.publicKey, unverifiedCredential, proof)).toBeNull();
+    expect(await rpc('remote_claim_invite', ...args, proof)).toBeNull();
+    expect(await rpc('remote_claim_invite', ...args, proof)).toBeNull();
+    expect(await rpc('remote_invite_claim_status', ...args)).toBeNull();
+    expect(await rpc('remote_invite_presence', phoneCredential)).toBeNull();
+    await expect(rpc('remote_send_invite_offer', phoneCredential, token('w'), 'pending')).rejects.toThrow(/expired|revoked/);
+    await expect(list(otherOwner)).rejects.toThrow('Not the receiver owner');
+    await expect(list(phoneCredential)).rejects.toThrow('Not the receiver owner');
+    expect(await list(otherOwner, other.id)).toEqual([]);
+    const claims = await list();
+    await expect(rpc('remote_account_invite_claims', id)).rejects.toThrow(/permission denied/);
+    await as(ann);
+    await expect(rpc('remote_account_invite_claims', id)).rejects.toThrow('Not the receiver owner');
+    const account = (await rows<{ id: string }>('insert into public.remote_servers (name, host_key) values ($1, $2) returning id', ['Legacy', host.publicKey]))[0].id;
+    expect(await rpc('remote_account_invite_claims', account)).toEqual([]);
+    const accountToken = token('l');
+    await rows(`insert into public.remote_invites (server_id, role_id, token_hash, invite_only, bound_access)
+      values ($1, 'monitor', $2, true, true)`, [account, hash(accountToken)]);
+    await as(bob);
+    await expect(rpc('remote_account_invite_claims', account)).rejects.toThrow('Not the receiver owner');
+    await as(null);
+    const accountArgs = [accountToken, host.publicKey, phone.publicKey, 'l'.repeat(43)] as const;
+    const accountProof = await signInviteClaim(phone, host.publicKey, Buffer.from(hash(accountToken)).toString('hex'), accountArgs[3]);
+    expect(await rpc('remote_claim_invite', ...accountArgs, accountProof)).toBeNull();
+    await as(ann);
+    const [accountClaim] = await rpc<Claim[]>('remote_account_invite_claims', account);
+    await rpc('remote_account_finish_invite_claim', account, accountClaim.id, await verifyInviteClaim(host.publicKey, accountClaim));
+    await as(null);
+    expect(await rpc('remote_invite_claim_status', ...accountArgs)).toMatchObject({ server_id: account, role_id: 'monitor' });
+    const checks = await Promise.all(claims.map(async (claim) => ({ claim, accepted: await verifyInviteClaim(host.publicKey, claim) })));
+    expect(checks.map(({ accepted }) => accepted).sort()).toEqual([false, true]);
+    const pending = checks.find(({ accepted }) => accepted)!.claim;
+    await expect(finish(pending, true, phoneCredential)).rejects.toThrow('Not the receiver owner');
+    await finish(pending, true, otherOwner, other.id);
+    expect(await rpc('remote_invite_claim_status', ...args)).toBeNull();
+    await Promise.all(checks.map(({ claim, accepted }) => finish(claim, accepted)));
+    await finish(pending, true);
+    await expect(rpc('remote_invite_claim_status', text, host.publicKey, phone.publicKey, unverifiedCredential)).rejects.toThrow('Invalid or unavailable invite');
+    const admitted = await rpc('remote_invite_claim_status', ...args);
+    expect(admitted).toMatchObject({ server_id: id, role_id: 'listener', expires_at: null });
+    expect(await rpc('remote_claim_invite', ...args, proof)).toEqual(admitted);
+    const repeatedArgs = [text, host.publicKey, phone.publicKey, 'r'.repeat(43)] as const;
+    const repeatedProof = await signInviteClaim(phone, host.publicKey, Buffer.from(hash(text)).toString('hex'), repeatedArgs[3]);
+    expect(await rpc('remote_claim_invite', ...repeatedArgs, repeatedProof)).toBeNull();
+    const [repeated] = await list();
+    await finish(repeated, await verifyInviteClaim(host.publicKey, repeated));
+    await expect(rpc('remote_invite_claim_status', ...repeatedArgs)).rejects.toThrow('Invalid or unavailable invite');
+
+    const spareArgs = [short, host.publicKey, spare.publicKey, spareCredential] as const;
+    const spareProof = await signInviteClaim(spare, host.publicKey, Buffer.from(hash(short)).toString('hex'), spareCredential);
+    expect(await rpc('remote_claim_invite', ...spareArgs, spareProof)).toBeNull();
+    const [guest] = await list();
+    await finish(guest, await verifyInviteClaim(host.publicKey, guest));
+    const expires = await rpc<{ expires_at: string }>('remote_invite_claim_status', ...spareArgs);
+
+    const deleted = token('x');
+    await create(deleted, 1);
+    const newDevice = await generateIdentity();
+    const newArgs = [deleted, host.publicKey, newDevice.publicKey, 'y'.repeat(43)] as const;
+    const newProof = await signInviteClaim(newDevice, host.publicKey, Buffer.from(hash(deleted)).toString('hex'), newArgs[3]);
+    expect(await rpc('remote_claim_invite', ...newArgs, newProof)).toBeNull();
+    const [unredeemed] = await list();
+    await root();
+    expect(await rows('select use_count from public.remote_invites where token_hash = $1', [hash(text)])).toEqual([{ use_count: 1 }]);
+    const [invite] = await rows<{ expires_at: string }>('select expires_at::text from public.remote_invites where token_hash = $1', [hash(short)]);
+    expect(Date.parse(expires.expires_at)).toBe(Date.parse(invite.expires_at));
+    const [deletedInvite] = await rows<{ id: string }>('select id from public.remote_invites where token_hash = $1', [hash(deleted)]);
+    await rows("update public.remote_invite_grants set expires_at = clock_timestamp() - interval '1 second' where device_key = $1", [spare.publicKey]);
+    await as(null);
+    await rpc('remote_host_delete_invite', id, owner, deletedInvite.id);
+    await finish(unredeemed, true);
+    await expect(rpc('remote_invite_claim_status', ...newArgs)).rejects.toThrow('Invalid or unavailable invite');
+    await expect(rpc('remote_invite_claim_status', ...spareArgs)).rejects.toThrow('Invalid or unavailable invite');
+  } finally { await db.close(); }
+}, 20_000);
 
 test('a signed-out host registers, issues and revokes role-bound invites and serves a private mailbox and presence', async () => {
-  const { db, as, root, rows } = await setup();
+  // Historical coverage of grants already issued by the four-argument RPC.
+  const { db, as, root, rows } = await setup(claimMigration);
   try {
     const [host, phone, spare, extra] = await Promise.all(Array.from({ length: 4 }, () => generateIdentity()));
     const secret = 'o'.repeat(43);
@@ -208,7 +324,7 @@ test('legacy receivers can delegate management without transferring ownership, i
 }, 20000);
 
 test('new hosted invite expiry bounds the grant and host-only metadata follows the issuing invite', async () => {
-  const { db, as, root, rows } = await setup();
+  const { db, as, root, rows } = await setup(claimMigration);
   try {
     const [host, phone, tablet, desk, spare, legacy] = await Promise.all(Array.from({ length: 6 }, () => generateIdentity()));
     const owner = 'o'.repeat(43);
@@ -271,7 +387,7 @@ test('new hosted invite expiry bounds the grant and host-only metadata follows t
 }, 20000);
 
 test('an invite-only grant scopes signaling, locks the role, and cannot be replayed after use or revocation', async () => {
-  const { db, as, root, rows, invite, redeem } = await setup();
+  const { db, as, root, rows, invite, redeem } = await setup(claimMigration);
   try {
     const [host, phone, spare, otherHost] = await Promise.all(Array.from({ length: 4 }, () => generateIdentity()));
     const addServer = async (owner: string, key: string) => {
@@ -682,7 +798,7 @@ test('signaling topics are per member: only that member and the owner can use on
     expect(await topicAllowed(cy, own)).toEqual({ send: true, receive: true });
     expect(await topicAllowed(cy, `remote:${anns}:${dee}`)).toEqual({ send: false, receive: false });
     expect(await topicAllowed(dee, own)).toEqual({ send: false, receive: false });
-    expect(await topicAllowed(cy, own, 'presence')).toEqual({ send: true, receive: true });
+    expect(await topicAllowed(cy, own, 'presence')).toEqual({ send: false, receive: false });
     expect(await topicAllowed(dee, own, 'presence')).toEqual({ send: false, receive: false });
     // A member cannot name another account to get in, nor use another server's topic; strangers and anon get nothing.
     expect(await topicAllowed(bob, own)).toEqual({ send: false, receive: false });

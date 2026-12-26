@@ -21,11 +21,18 @@ private const val HOST = "BGvk9P9hlC8poPycWp-xpXLNhyiKau0L0nINfUgRqkadpFmlD4IErL
 private const val TOKEN = "aF_BRDOP745sCfoeKD4v_Q"
 
 class InternetMailboxTest {
+    @Test fun verifiesAClaimMadeByWebCrypto() {
+        val device = "BL8xdZpsj6yZXIXg3eHbVYny0T4CuZLRRYZvRejbF5qBZAOfItGR1YU7053sfM9VtZyHKDK4J42QqYR9fKgCFro"
+        val proof = "F1pTX8SRtx8Ckm5CldCdvExuNYCtl6Gj9uOm9uleTp5fEaroGQHM0_UIYmkyhSAvI6zN1Hr-V4mzbOcI4Vr8uA"
+        assertTrue(verifySignature(device, inviteClaimStatement(HOST, device, TOKEN, "a".repeat(43)), proof))
+    }
+
     @Test fun accountFreeClaimAndReconnectUseSameCredentialAndSignedRequestId() = localMailbox { server, mailbox ->
         val invite = parseInternetInvite("https://unrelated.example/#join=$TOKEN.$HOST")
         val identity = identity()
         val pending = InternetAccess("scope", invite.hostKey, nonce(32), invite.token)
         val claim = """{"server_id":"11111111-1111-1111-1111-111111111111","name":"Fixture","host_key":"$HOST","role_id":"listener","expires_at":null}"""
+        server.enqueue(MockResponse().setBody("null"))
         server.enqueue(MockResponse().setBody(claim))
         val access = mailbox.claim(pending, identity)
         assertNull(access.pendingToken)
@@ -34,7 +41,15 @@ class InternetMailboxTest {
         assertEquals("/rest/v1/rpc/remote_claim_invite", original.path)
         assertEquals("sb_publishable_fixture", original.getHeader("apikey"))
         assertNull(original.getHeader("Authorization"))
-        assertEquals(identity.publicKey, parseObject(original.body.readByteArray()).text("client_key", 87))
+        val submitted = parseObject(original.body.readByteArray())
+        assertEquals(identity.publicKey, submitted.text("client_key", 87))
+        val proof = submitted.text("device_proof", 86)
+        val expected = inviteClaimStatement(HOST, identity.publicKey, TOKEN, pending.credential)
+        assertTrue(verifySignature(identity.publicKey, expected, proof))
+        assertFalse(verifySignature(identity.publicKey, inviteClaimStatement(HOST, identity.publicKey, TOKEN, nonce(32)), proof))
+        val poll = server.takeRequest()
+        assertEquals("/rest/v1/rpc/remote_invite_claim_status", poll.path)
+        assertEquals(JsonObject(submitted - "device_proof"), parseObject(poll.body.readByteArray()))
         server.enqueue(MockResponse().setBody(claim))
         mailbox.claim(pending, identity)
         val repeated = parseObject(server.takeRequest().body.readByteArray())
