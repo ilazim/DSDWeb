@@ -3,6 +3,7 @@ import { maxSelectedTalkgroups, remoteEventKey, type AudibleCall, type ReceivePr
 import type { CallSlot } from '@dsdweb/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { InternetConnect } from './internet-connect';
+import { RemoteInviteShare } from './remote-invite-share';
 import { onJoinLink, pendingJoin, type InternetInvite } from './remote-internet';
 import { RemotePlots } from './signal-plots';
 import { modeView, parseKeywords, parseRadioIds, parseTalkgroups } from './client-rules';
@@ -363,6 +364,7 @@ function View({ mobile }: { mobile: boolean }) {
         {readout}
         {show.audio && <EnableAudio />}
       </section>
+      {permissions.includes('members.manage') && <RemoteInviteShare />}
       {(seeLive || show.audio) && <CurrentCalls calls={seeLive ? active : playing} names={names} showSource={seeLive} quiet={quietLine} hiddenEncrypted={hiddenEncrypted} />}
       <MobileDisclosure title="Controls" caption={modes.find(([id]) => id === mode)?.[1]}>
         {show.audio && <AudioSection mobile />}
