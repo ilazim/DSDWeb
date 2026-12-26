@@ -42,18 +42,37 @@ test('a stale credential cannot overwrite a newer one when remembering a receive
   } finally { store.close(); }
 });
 
+test('receiver invite access survives reload and does not replace a legacy grant', async () => {
+  const receiver = { key: 'same-key', host: joined.host_key, label: 'Roof', endpoint: 'https://receiver.test:8766', expires: null };
+  const first = await openInviteAccessStore();
+  const grant = await first.prepare(receiver.key);
+  await first.remember(grant, joined);
+  await first.receiverInvites.remember(receiver);
+  first.close();
+  const second = await openInviteAccessStore();
+  try {
+    expect(await second.receiverInvites.get(receiver.key)).toEqual(receiver);
+    expect(await second.receiverInvites.list()).toContainEqual(receiver);
+    await second.receiverInvites.forget(receiver.key);
+    expect(await second.receiverInvites.get(receiver.key)).toBeUndefined();
+    expect(await second.get(receiver.key)).toEqual({ ...grant, receiver: joined });
+  } finally { second.close(); }
+});
+
 test('invite access calls only the anonymous RPCs, with the secret as an argument', async () => {
-  const rpc = vi.fn(async (_name: string, _args: Record<string, string>) => ({ data: joined, error: null }));
+  const rpc = vi.fn((_name: string, _args: Record<string, string>) => Object.assign(Promise.resolve({ data: joined, error: null }), {
+    abortSignal: async () => ({ data: joined, error: null }),
+  }));
   const access = createInviteAccess({ rpc } as unknown as SupabaseClient);
-  await expect(access.claim('t'.repeat(22), 'host', 'device', 'c'.repeat(43))).resolves.toEqual(joined);
+  await expect(access.claim('t'.repeat(22), 'host', 'device', 'c'.repeat(43), 'proof')).resolves.toEqual(joined);
   await access.sendOffer('c'.repeat(43), 'r'.repeat(22), 'offer');
   await access.takeAnswer('c'.repeat(43), 'r'.repeat(22));
   expect(rpc.mock.calls.map((call) => call[0])).toEqual(['remote_claim_invite', 'remote_send_invite_offer', 'remote_take_invite_answer']);
-  expect(rpc).toHaveBeenNthCalledWith(1, 'remote_claim_invite', { invite_token: 't'.repeat(22), expected_host_key: 'host', client_key: 'device', credential: 'c'.repeat(43) });
+  expect(rpc).toHaveBeenNthCalledWith(1, 'remote_claim_invite', { invite_token: 't'.repeat(22), expected_host_key: 'host', client_key: 'device', credential: 'c'.repeat(43), device_proof: 'proof' });
 });
 
 test('a refused claim surfaces the database message', async () => {
-  const rpc = vi.fn(async () => ({ data: null, error: { message: 'Invalid or unavailable invite' } }));
+  const rpc = vi.fn(() => ({ abortSignal: async () => ({ data: null, error: { message: 'Invalid or unavailable invite' } }) }));
   const access = createInviteAccess({ rpc } as unknown as SupabaseClient);
-  await expect(access.claim('t'.repeat(22), 'host', 'device', 'c'.repeat(43))).rejects.toThrow('Invalid or unavailable invite');
+  await expect(access.claim('t'.repeat(22), 'host', 'device', 'c'.repeat(43), 'proof')).rejects.toThrow('Invalid or unavailable invite');
 });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { invitePrefix, maxInviteText, type RealtimeClientLike } from '@dsdweb/remote';
-import { createDeviceHost, createInviteAccess, createRemoteDirectory, createSyncClient, enableLocalHost, hostCredential, type AccountSession } from '@dsdweb/sync';
+import { invitePrefix, maxInviteText, receiverInvitePrefix, type RealtimeClientLike } from '@dsdweb/remote';
+import { createDeviceHost, createInviteAccess, createReceiverMailbox, createRemoteDirectory, createSyncClient, enableLocalHost, hostCredential, type AccountSession } from '@dsdweb/sync';
 import { useEffect, useState } from 'react';
 import { defaultAdapter, syncClient } from './account-sync';
 
@@ -12,6 +12,17 @@ const inviteClient = import.meta.env.VITE_DSDWEB_INTERNET !== 'off' && project ?
 export const internetAvailable = Boolean(inviteClient);
 export const directory = inviteClient && syncClient && createRemoteDirectory(syncClient);
 export const inviteAccess = inviteClient && createInviteAccess(inviteClient);
+const unifiedEnabled = import.meta.env.VITE_DSDWEB_UNIFIED_INVITES === 'on';
+// A rollback of the Share form must still serve and redeem already-issued receiver invites.
+export const receiverMailbox = inviteClient && createReceiverMailbox(inviteClient);
+export const unifiedInviteIssuer = () => unifiedEnabled && !(typeof __E2E__ !== 'undefined' && __E2E__
+  && new URLSearchParams(location.search).has('legacy-share'));
+
+export async function hostedMailbox(hostKey: string, receiver: string) {
+  if (!receiverMailbox || !project) return undefined;
+  const credential = await hostCredential(project, hostKey, false);
+  return credential ? receiverMailbox.forHost(receiver, credential, hostKey) : undefined;
+}
 
 export async function localHost(hostKey: string, create = false) {
   if (!inviteClient || !project) return undefined;
@@ -37,13 +48,19 @@ const tokenPattern = /^[A-Za-z0-9_-]{22,64}$/;
 // 65-byte uncompressed NIST P-256 point, encoded by openIdentity as unpadded base64url.
 const hostKeyPattern = /^B[A-P][A-Za-z0-9_-]{84}[AEIMQUYcgkosw048]$/;
 
-export type InternetInvite = { token: string; hostKey?: string; lan?: never } | { lan: string; token?: never; hostKey?: never };
+export type InternetInvite = { token: string; hostKey?: string; lan?: never; receiver?: never }
+  | { lan: string; token?: never; hostKey?: never; receiver?: never }
+  | { receiver: string; token?: never; hostKey?: never; lan?: never };
 
 /** New invites carry the host identity with the token. Old links and bare tokens still redeem. */
 export function parseJoinLink(text: string): InternetInvite | undefined {
   const trimmed = text.trim();
   const match = /[#&]join=([^&\s]+)/.exec(trimmed);
   const key = match?.[1] ?? trimmed;
+  if (key.startsWith(receiverInvitePrefix)) {
+    const receiver = match ? key : key.replace(/\s+/g, '');
+    return receiver.length <= maxInviteText && /^[A-Za-z0-9_-]+$/.test(receiver.slice(receiverInvitePrefix.length)) ? { receiver } : undefined;
+  }
   if (key.startsWith(invitePrefix) && key.length <= maxInviteText && /^[A-Za-z0-9_-]+$/.test(key.slice(invitePrefix.length))) return { lan: key };
   const [token, hostKey, extra] = key.split('.');
   if (!token || !tokenPattern.test(token) || extra !== undefined) return undefined;
@@ -53,6 +70,16 @@ export function parseJoinLink(text: string): InternetInvite | undefined {
 
 export function inviteLink(token: string, hostKey?: string, base = `${location.origin}${location.pathname}${location.search}`): string {
   return `${base}#join=${token}${hostKey ? `.${hostKey}` : ''}`;
+}
+
+/** The deployer supplies the app page, independently of the signaling API and the issuing tab's origin. */
+export function publicInviteAppUrl(configured: string | undefined): string | undefined {
+  if (!configured) return;
+  try {
+    const url = new URL(configured.trim());
+    if (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(url.href)) return;
+    return url.href;
+  } catch { return undefined; }
 }
 
 let pending: InternetInvite | undefined;
@@ -93,7 +120,8 @@ export function clearPendingJoin() {
 }
 export function setPendingJoin(invite: InternetInvite) {
   pending = invite;
-  try { sessionStorage.setItem(joinKey, invite.lan ?? (invite.hostKey ? `${invite.token}.${invite.hostKey}` : invite.token)); } catch { /* Storage may be disabled. */ }
+  const key = invite.receiver ?? invite.lan ?? (invite.hostKey ? `${invite.token}.${invite.hostKey}` : invite.token);
+  try { if (key !== undefined) sessionStorage.setItem(joinKey, key); } catch { /* Storage may be disabled. */ }
 }
 
 const connectedHostKeys = new Map<string, string>();

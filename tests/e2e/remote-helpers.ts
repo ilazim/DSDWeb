@@ -49,7 +49,7 @@ export const forceTransportFailure = (page: Page) => page.evaluate(() => {
 
 /**
  * Waits for the client to be connected: first the WebRTC connection itself, then the signed handshake showing on screen.
- * On failure the peer connection and ICE states of both pages are logged, so a slow runner can be told from a broken connection.
+ * On failure log only peer states and the selected pair's candidate types, without addresses or SDP.
  */
 export async function expectConnected(client: Page, host?: Page) {
   try {
@@ -57,11 +57,26 @@ export async function expectConnected(client: Page, host?: Page) {
     await expect(client.getByLabel('Connection')).toBeVisible({ timeout: 20_000 });
   } catch (error) {
     const history = (page: Page) => page.evaluate(() => (window as unknown as { __peerHistory?: string[] }).__peerHistory ?? []).catch(() => []);
-    console.log('client peers:', JSON.stringify(await peerStates(client).catch(() => [])), JSON.stringify(await history(client)));
+    console.log('client peers:', JSON.stringify(await peerStates(client).catch(() => [])), JSON.stringify(await history(client)),
+      'selected ICE pairs:', JSON.stringify(await peerCandidates(client).catch(() => [])));
     console.log('client says:', JSON.stringify(await client.getByRole('alert').allTextContents().catch(() => [])));
-    if (host) console.log('host peers:', JSON.stringify(await peerStates(host).catch(() => [])), JSON.stringify(await history(host)));
+    if (host) console.log('host peers:', JSON.stringify(await peerStates(host).catch(() => [])), JSON.stringify(await history(host)),
+      'selected ICE pairs:', JSON.stringify(await peerCandidates(host).catch(() => [])));
     throw error;
   }
+}
+
+function peerCandidates(page: Page) {
+  return page.evaluate(async () => Promise.all(
+    ((window as unknown as { __peers?: RTCPeerConnection[] }).__peers ?? []).map(async (peer) => {
+      const stats = await peer.getStats();
+      const transport = [...stats.values()].find((stat) => stat.type === 'transport' && stat.selectedCandidatePairId);
+      const pair = transport && stats.get(transport.selectedCandidatePairId);
+      const kind = (value: unknown) => ['host', 'srflx', 'prflx', 'relay'].includes(String(value)) ? String(value) : 'unknown';
+      return pair ? { local: kind(stats.get(pair.localCandidateId)?.candidateType),
+        remote: kind(stats.get(pair.remoteCandidateId)?.candidateType) } : null;
+    }),
+  ));
 }
 
 export async function replay(page: Page, fixture: string, mode = 'p25-phase1') {
@@ -78,10 +93,10 @@ const testBridge = 'https://lan-pair.test';
 const mailboxes = new WeakMap<Page, string>();
 
 /** Uses an in-process mailbox per host while exercising real WebRTC and the browser pairing UI. */
-async function setupLan(host: Page, client: Page) {
+export async function setupLan(host: Page, client: Page, bridge?: string) {
   let endpoint = mailboxes.get(host);
   if (!endpoint) {
-    endpoint = testBridge.replace('lan-pair', `lan-pair-${crypto.randomUUID()}`);
+    endpoint = bridge ?? testBridge.replace('lan-pair', `lan-pair-${crypto.randomUUID()}`);
     mailboxes.set(host, endpoint);
     const pending = new Map<string, { code: string; claimed: boolean; finish(answer: string): void }>();
     await host.context().route(`${endpoint}/lan-pair/**`, async (route) => {
@@ -140,6 +155,17 @@ export async function enterInvite(client: Page, invite: string) {
 
 /** Shares one key; a paste starts the connection with no further action on either device. */
 export async function pair(host: Page, client: Page, role: string, name: string, viaLink = false, uses?: number) {
+  return pairLan(host, client, role, name, { viaLink, uses });
+}
+
+export async function pairReceiverInvite(host: Page, client: Page, name: string) {
+  return pairLan(host, client, 'Listener', name, { viaLink: true, receiverInvite: true });
+}
+
+async function pairLan(host: Page, client: Page, role: string, name: string, { viaLink, uses, receiverInvite }: {
+  viaLink?: boolean; uses?: number; receiverInvite?: boolean;
+}) {
+  if (!receiverInvite) await useLegacyShare(host);
   await openShare(host);
   await setupLan(host, client);
   await host.getByLabel('Invite role').selectOption({ label: role });
@@ -151,7 +177,7 @@ export async function pair(host: Page, client: Page, role: string, name: string,
   await host.getByRole('button', { name: 'Create invite' }).click();
   await expect(invitebox).not.toHaveValue(before);
   const invite = await invitebox.inputValue();
-  expect(invite).toMatch(/^dsdweb-invite1\./);
+  expect(invite).toMatch(receiverInvite ? /^dsdweb-invite2\./ : /^dsdweb-invite1\./);
   await expect(host.getByRole('img', { name: 'Invite QR code' })).toBeVisible();
 
   if (await client.getByRole('tab', { name: 'Remote' }).isVisible()) {
@@ -172,4 +198,15 @@ export async function pair(host: Page, client: Page, role: string, name: string,
   await expect(client.getByLabel('Answer code')).toHaveCount(0);
   await expect(host.getByRole('button', { name: 'Review offer' })).toHaveCount(0);
   return { invite };
+}
+
+/** Old issued invites and grants are exercised against the unchanged issuer in the fixture build. */
+export async function useLegacyShare(host: Page) {
+  const url = new URL(host.url());
+  if (url.searchParams.has('legacy-share')) return;
+  await host.evaluate(() => {
+    const url = new URL(location.href);
+    url.searchParams.set('legacy-share', '1');
+    history.replaceState(null, '', url);
+  });
 }

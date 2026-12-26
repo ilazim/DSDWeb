@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Link } from './channel';
+import { RemoteError } from './client';
+import { inviteOptionsCommand, remoteInviteOptions, type ReceiverInviteIssuer } from './invite-issuance';
 import { AuditLog } from './audit';
 import { HostConnection, type AuditEntry, type HostOptions, type ReceiverControls } from './host';
 import type { RadioNameLookup } from './filter';
@@ -7,10 +9,11 @@ import type { HostDatabase, MemberRecord } from './host-db';
 import type { DirectoryEntry } from './directory';
 import type { Identity } from './identity';
 import { ControlLock, hasControl, lockStateFor, type LockEvent } from './lock';
+import { receiverMailboxSchema } from './invite';
 import { InviteStore, MembersStore } from './members';
 import { builtinRoles, defaultReceiverId, hasPermission, receiverIdPattern, type Role } from './permissions';
 import { isBuiltinRoleId, resolveMemberRole, RolesStore } from './roles';
-import { decodePairOffer, type PairOffer } from './pairing';
+import { decodePairOffer, hostedPairingId, type PairOffer } from './pairing';
 import { acceptOffer, internetRtcConfig, type PeerOptions } from './peer';
 import { maxReceivers, type BandwidthMode, type InputKind, type ReceiverEntry, type Topic, type UsbRecovery } from './protocol';
 import { summarizePeerStats, type PeerStats } from './dashboard';
@@ -45,6 +48,17 @@ interface ServiceOptions {
   recheckMs?: number;
   /** The control lock expires after this many ms without a control command (default 60 s). */
   lockIdleMs?: number;
+}
+
+interface HostedPairing {
+  attempt: string;
+  inviteId: string;
+  useRelay: boolean;
+  signal: AbortSignal;
+  active(): Promise<boolean>;
+  publish(answer: string, member: MemberRecord): Promise<boolean>;
+  answered(): Promise<boolean>;
+  relay?(member: MemberRecord): Promise<RTCIceServer | undefined>;
 }
 
 export type HostServiceOptions = ServiceOptions & (
@@ -83,8 +97,9 @@ interface ActiveConnection {
   info: ConnectedClient;
   inviteName?: string;
   inviteId?: string;
-  boundLanInvite?: string;
+  boundInvite?: string;
   source?: 'internet';
+  userId?: string;
 }
 
 const roleIdOf = (name: string): string | undefined =>
@@ -115,6 +130,7 @@ export class HostService {
   #timers: ReturnType<typeof setInterval>[] = [];
   #rechecking?: Promise<void>;
   #enabled = false;
+  #inviteIssuer?: ReceiverInviteIssuer;
   readonly #lastSpectrum = new Map<string, number>();
   #spectrumSeq = 0;
 
@@ -143,6 +159,36 @@ export class HostService {
   get enabled() { return this.#enabled; }
   get identity() { return this.#options.identity; }
 
+  /** The local Share panel owns the live route configuration and the signing path. */
+  setInviteIssuer(issuer: ReceiverInviteIssuer): () => void {
+    this.#inviteIssuer = issuer;
+    return () => { if (this.#inviteIssuer === issuer) this.#inviteIssuer = undefined; };
+  }
+
+  async #ownerInviteRequest(clientKey: string, command: string, params: unknown, stillConnected: () => boolean) {
+    const issuer = this.#inviteIssuer;
+    if (!issuer) throw new RemoteError('unknown_command', 'Receiver invite issuance is not enabled on this host.');
+    const authorized = async () => {
+      // Only the built-in Owner explicitly granted by this receiver's local owner can issue. Legacy directory roles and
+      // custom roles with Manage members are not authority to sign unified invitations for this host.
+      const member = await this.members.get(clientKey);
+      if (!member?.receiverInvite || member.source || member.role !== 'owner' || !member.inviteId || this.members.expired(member)) return false;
+      if (await this.members.isBanned(clientKey) || !await this.invites.check(member.inviteId, clientKey)) return false;
+      const latest = await this.members.get(clientKey);
+      return Boolean(this.#enabled && this.#inviteIssuer === issuer && stillConnected() && latest?.receiverInvite
+        && !latest.source && latest.role === 'owner' && latest.inviteId === member.inviteId && !this.members.expired(latest));
+    };
+    if (!await authorized()) throw new RemoteError('denied', 'Only this receiver’s Owner can issue invites.');
+    if (command === inviteOptionsCommand) {
+      if (params !== undefined) throw new RemoteError('invalid_params', 'Invalid invite options request.');
+      return issuer.routes;
+    }
+    const options = remoteInviteOptions.safeParse(params);
+    if (!options.success) throw new RemoteError('invalid_params', 'Choose a non-owner role and valid invite limits.');
+    this.#log({ type: 'request', clientKey, command });
+    return issuer.issue(options.data, authorized);
+  }
+
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
@@ -162,6 +208,11 @@ export class HostService {
       return { ...info, mode: connection.mode, receiver: connection.receiver, delaySeconds: connection.role?.delaySeconds ?? 0,
         ...(inviteName ? { inviteName } : {}), ...(report ? { report } : {}), ...(peer ? { peer } : {}) };
     });
+  }
+
+  /** Whether this directory account has a connection that completed the device handshake. */
+  accountOnline(userId: string): boolean {
+    return [...this.#connections].some((entry) => entry.connection.ready && entry.source === 'internet' && entry.userId === userId);
   }
 
   /** Reads the WebRTC statistics of every connection (candidate type, round trip, audio bitrate). */
@@ -256,7 +307,16 @@ export class HostService {
   }
 
   /** Checks the signed request, admits the device under the invite's role, and returns an answer to the bridge. */
-  async answerLanInvite(code: string): Promise<string> {
+  answerLanInvite(code: string): Promise<string> {
+    return this.#answerReceiverInvite(code);
+  }
+
+  /** The hosted mailbox forwards the signed offer; it does not assign a role or spend an invite. */
+  answerHostedInvite(code: string, mailbox: string, pairing: HostedPairing): Promise<string> {
+    return this.#answerReceiverInvite(code, { ...pairing, mailbox });
+  }
+
+  async #answerReceiverInvite(code: string, pairing?: HostedPairing & { mailbox: string }): Promise<string> {
     const reject = (reason: string, clientKey?: string): never => {
       this.#log({ type: 'pair_rejected', reason, ...(clientKey ? { clientKey } : {}) });
       throw new Error(reason);
@@ -265,33 +325,69 @@ export class HostService {
     let offer: PairOffer;
     try { offer = await decodePairOffer(code, this.hostKey); } catch (error) { return reject(error instanceof Error ? error.message : 'Invalid pairing code.'); }
     if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
-    const { member, changed } = await this.members.admitLan(offer.clientKey, offer.name, offer.inviteId)
-      .catch((error: unknown) => reject(error instanceof Error ? error.message : 'The device could not join.', offer.clientKey));
+    const { clientKey, name } = offer;
+    const inviteId = pairing?.inviteId ?? offer.inviteId;
+    if (pairing) {
+      if (!receiverMailboxSchema.safeParse(pairing.mailbox).success) return reject('The hosted offer has no receiver invite.', clientKey);
+      const expected = await hostedPairingId(pairing.inviteId, pairing.mailbox, pairing.attempt, pairing.useRelay);
+      if (offer.inviteId !== expected) return reject('The pairing code does not match this attempt.', clientKey);
+      if (!await pairing.active()) throw new Error('The connection attempt ended.');
+      pairing.signal.throwIfAborted();
+      if (!this.#enabled) return reject('Sharing is off.', clientKey);
+    }
+    const admission = pairing ? this.members.admitHostedInvite(clientKey, name, pairing.inviteId, pairing.mailbox, pairing.useRelay)
+      : this.members.admitLan(clientKey, name, inviteId);
+    const { member, changed } = await admission.catch((error: unknown) =>
+      reject(error instanceof Error ? error.message : 'The device could not join.', offer.clientKey));
     if (changed) {
       const role = await this.roles.resolve(member.role);
       this.#log({ type: 'member_added', clientKey: member.clientKey, name: member.name, detail: role?.name ?? member.role });
       const invite = member.inviteId ? await this.invites.get(member.inviteId) : undefined;
-      if (role) for (const entry of this.#connections) if (entry.connection.ready && entry.info.clientKey === member.clientKey) {
+      if (role) for (const entry of this.#connections) if (entry.connection.ready && !entry.source && entry.info.clientKey === member.clientKey) {
         this.#applyMembership(entry, member, invite?.inviteName);
         this.#applyRole(entry, role);
       }
       this.#changed();
     }
+    let relayServer: RTCIceServer | undefined;
+    if (pairing?.relay) {
+      const latest = await this.members.get(clientKey);
+      if (!latest || latest.inviteId !== inviteId || typeof await this.#stillMember(latest) === 'string') return reject('Access ended.', clientKey);
+      relayServer = await pairing.relay(latest);
+    }
+    pairing?.signal.throwIfAborted();
     if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
-    const { answer, link } = await acceptOffer(offer.offer, this.#options.peer);
-    void link.then((open) => this.attach(open, offer.clientKey), () => undefined);
-    return encodeSignal(answer);
+    const peer = pairing ? { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer } : this.#options.peer;
+    const { answer, link, cancel } = await acceptOffer(offer.offer, peer);
+    const expectedInvite = member.receiverInvite ? member.inviteId : undefined;
+    try {
+      const description = await encodeSignal(answer);
+      if (pairing) {
+        const latest = await this.members.get(clientKey);
+        pairing.signal.throwIfAborted();
+        if (!this.#enabled || !latest || latest.inviteId !== inviteId || typeof await this.#stillMember(latest) === 'string'
+          || !await pairing.publish(description, latest)) throw new Error('The connection attempt ended.');
+      }
+      void link.then(async (open) => {
+        if (pairing && (!await pairing.answered().catch(() => false) || pairing.signal.aborted)) open.close();
+        else this.attach(open, clientKey, undefined, expectedInvite);
+      }, () => undefined);
+      return description;
+    } catch (error) { cancel(); throw error; }
   }
 
   /**
    * Answers offers that arrive through a signaling adapter (internet mode). The adapter checked that the offer was signed by the
    * device key it names and says which account channel or invite grant it came from. The offer is answered only if `directory`
    * has that key for the signaling sender. The device is then in the local member store (with the directory's role
-   * and expiry), and the connection still has to pass the signed handshake in `attach`. Returns a function that stops listening.
+   * and expiry), and the connection still has to pass the signed handshake in `attach`. The optional TURN lookup runs only
+   * after the offer is admitted. Returns a function that stops listening.
    */
-  serveSignaling(adapter: SignalingAdapter, directory: DirectorySource): () => void {
+  serveSignaling(adapter: SignalingAdapter, directory: DirectorySource,
+    relay?: (entry: DirectoryEntry, signal: AbortSignal) => Promise<RTCIceServer | undefined>): () => void {
     this.#directory = directory;
-    let listening = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     const stop = adapter.listen(async (offer, from) => {
       const reject = (reason: string): never => {
         this.#log({ type: 'pair_rejected', ...(from ? { clientKey: from.clientKey } : {}), reason });
@@ -311,25 +407,36 @@ export class HostService {
       if (!before || before.role !== entry.role) {
         this.#log({ type: before ? 'role_changed' : 'member_added', clientKey: member.clientKey, name: member.name, detail: role.name });
       }
-      for (const live of this.#connections) if (live.connection.ready && live.info.clientKey === member.clientKey) {
+      for (const live of this.#connections) if (live.connection.ready && live.source === 'internet'
+        && live.userId === entry.userId && live.info.clientKey === member.clientKey) {
         this.#applyMembership(live, member, member.inviteName);
         this.#applyRole(live, role);
       }
       this.#changed();
-      const { answer, link } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, ...this.#options.peer });
+      const relayServer = relay ? await relay(entry, signal) : undefined;
+      signal.throwIfAborted();
+      if (!this.#enabled) return reject('Sharing is off.');
+      const { answer, link, cancel } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer });
+      try {
+        // ICE gathering can take seconds; don't release the host's candidates if access ended meanwhile.
+        const latest = (await directory()).find((item) => item.clientKey === entry.clientKey && item.userId === entry.userId);
+        const banned = await this.members.isBanned(entry.clientKey, entry.userId);
+        signal.throwIfAborted();
+        if (!this.#enabled || !latest || banned || (latest.expiresAt !== undefined && latest.expiresAt <= this.#now())) return reject('Access ended.');
+      } catch (failure) { cancel(); throw failure; }
       void link.then((open) => {
-        if (listening) this.attach(open, from.clientKey, entry.userId);
+        if (!signal.aborted) this.attach(open, from.clientKey, entry.userId);
         else open.close();
       }, () => undefined);
       return answer;
     });
-    return () => { listening = false; stop(); };
+    return () => { controller.abort(); stop(); };
   }
   /**
    * Starts serving an open link. Only `expectedKey` is let in: the device that was approved. The role is read from the
    * member store at the moment the device proves its key, so a member removed in between is refused.
    */
-  attach(link: Link, expectedKey: string, expectedUserId?: string): HostConnection | undefined {
+  attach(link: Link, expectedKey: string, expectedUserId?: string, expectedInvite?: string): HostConnection | undefined {
     if (!this.#enabled || this.#connections.size >= (this.#options.maxClients ?? 10)) {
       this.#log({ type: 'rejected', clientKey: expectedKey, reason: this.#enabled ? 'too many clients' : 'sharing is off' });
       link.close();
@@ -337,6 +444,7 @@ export class HostService {
     }
     const entry: ActiveConnection = {
       info: { clientKey: expectedKey, name: '', role: builtinRoles.monitor, since: 0 }, connection: undefined as unknown as HostConnection,
+      boundInvite: expectedInvite,
     };
     const connection = new HostConnection({
       link, identity: this.#options.identity, lock: this.lock, lockFor: (receiver) => this.lockOf(receiver),
@@ -344,10 +452,11 @@ export class HostService {
       authorize: async (clientKey) => {
         if (!this.#enabled || clientKey !== expectedKey) return undefined;
         const member = await this.members.get(clientKey);
-        if (!member || this.members.expired(member) || (expectedUserId && member.userId !== expectedUserId)) return undefined;
+        if (!member || this.members.expired(member) || (expectedUserId && member.userId !== expectedUserId)
+          || (expectedInvite && (!member.receiverInvite || member.inviteId !== expectedInvite))) return undefined;
         // A revoke racing the async invite and role checks must also close this pending handshake.
         entry.inviteId = member.inviteId;
-        entry.boundLanInvite = member.boundInvite ? member.inviteId : undefined;
+        entry.boundInvite = member.boundInvite ? member.inviteId : undefined;
         entry.source = member.source;
         // An internet membership may have been revoked or changed since its offer was answered.
         const directory = member.source === 'internet' ? await this.#directory?.().catch(() => undefined) : undefined;
@@ -364,6 +473,7 @@ export class HostService {
       execute: (command, params, { receiver, stillAllowed }) => this.#options.control
         ? this.#options.control(command, params, receiver, stillAllowed)
         : receiver === defaultReceiverId ? this.#options.command(command, params) : this.#options.command(command, params, receiver),
+      inviteRequest: (command, params, stillConnected) => this.#ownerInviteRequest(expectedKey, command, params, stillConnected),
       ...(this.#options.history ? { history: this.#options.history } : {}),
       recording: this.#options.recording,
       radioNames: this.#options.radioNames,
@@ -449,8 +559,9 @@ export class HostService {
     entry.connection.setLabel(member.name);
     entry.inviteName = inviteName;
     entry.inviteId = member.inviteId;
-    entry.boundLanInvite = member.boundInvite ? member.inviteId : undefined;
+    entry.boundInvite = member.boundInvite ? member.inviteId : undefined;
     entry.source = member.source;
+    entry.userId = member.userId;
     entry.connection.setAccessDeadline(member.expiresAt);
   }
 
@@ -527,13 +638,18 @@ export class HostService {
     if (!connections.length) return;
     let directory: DirectoryEntry[] | undefined;
     let failed = false;
-    if (this.#directory) {
+    if (this.#directory && connections.some(({ source }) => source === 'internet')) {
       try { directory = await this.#directory(); this.#directoryFailures = 0; } catch { failed = true; this.#directoryFailures += 1; }
     }
     for (const entry of connections) {
       const { clientKey } = entry.info;
       const member = await this.members.get(clientKey);
       if (!this.#connections.has(entry)) continue;
+      if (member && entry.source === 'internet' && (member.source !== 'internet' || entry.userId !== member.userId)) {
+        this.#log({ type: 'revoked', clientKey, name: entry.info.name, reason: 'membership changed' });
+        entry.connection.close('revoked');
+        continue;
+      }
       if (member?.source === 'internet' && failed && !this.members.expired(member)) {
         if (this.#directoryFailures >= 3) { this.#log({ type: 'revoked', clientKey, name: member.name, reason: 'account directory unreachable' }); entry.connection.close('directory unreachable'); }
         continue;
@@ -561,12 +677,14 @@ export class HostService {
   /** Tells the host that the account directory may have changed (a member revoked, a role edited). */
   directoryChanged(): void { void this.recheck().catch(() => undefined); }
 
-  /** Stop new redemptions and close live sessions bound to this LAN invite. Legacy memberships stay admitted. */
-  async revokeLanInvite(id: string): Promise<void> {
+  /** Stops new redemptions and closes sessions bound to this local invite across all routes. */
+  async revokeReceiverInvite(id: string): Promise<void> {
     if (!await this.invites.remove(id)) return;
-    this.#closeInviteConnections((entry) => entry.boundLanInvite === id);
+    this.#closeInviteConnections((entry) => entry.boundInvite === id);
     this.#changed();
   }
+
+  revokeLanInvite(id: string): Promise<void> { return this.revokeReceiverInvite(id); }
 
   /** Called once the owner has deleted an internet invite and its grants. */
   async disconnectInternetInvite(id: string): Promise<void> {

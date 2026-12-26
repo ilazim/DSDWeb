@@ -5,6 +5,8 @@ import { callPolicy, effectiveSelection, revealsEncrypted } from './call-policy'
 import { randomToken } from './encoding';
 import { decideCommand, filterFrame, filterGetResult, filterHistoryItem, mayReceiveSpectrum, remoteEventKey, type RadioNameLookup } from './filter';
 import { clientStatement, hostStatement, verifySignature, type Identity } from './identity';
+import { RemoteError } from './client';
+import { inviteOptionsCommand, issueInviteCommand } from './invite-issuance';
 import { hasControl, mayTakeOver, type ControlLock } from './lock';
 import { defaultReceiverId, hasPermission, mayChooseReceiver, talkgroupLimit, type Role } from './permissions';
 import {
@@ -28,6 +30,7 @@ export interface HostOptions {
   authorize(clientKey: string, name: string | undefined): Role | undefined | Promise<Role | undefined>;
   /** Runs a command that the role filter already allowed. Its result is filtered again before it is sent. */
   execute(command: string, params: Record<string, unknown> | undefined, context: { clientKey: string; role: Role; receiver: string; stillAllowed(): boolean }): Promise<unknown>;
+  inviteRequest?(command: string, params: Record<string, unknown> | undefined, stillConnected: () => boolean): Promise<unknown>;
   /** A recording provider receives the role to page over permitted entries. Results are filtered again before sending. */
   history?(kind: 'events' | 'recordings', page: { before?: number; limit: number }, receiver?: string, role?: Role): Promise<{ items: unknown[]; next?: number }>;
   recording?: RecordingSource;
@@ -521,6 +524,19 @@ export class HostConnection {
     const { id, command } = message;
     const clientKey = this.#clientKey;
     if (this.#pending >= limits.pendingRequests) return this.#reply(id, false, { code: 'busy', message: 'too many requests' });
+    if (command === inviteOptionsCommand || command === issueInviteCommand) {
+      if (!this.#options.inviteRequest) return this.#reply(id, false, { code: 'unknown_command', message: 'unknown command' });
+      this.#pending++;
+      try {
+        const result = await this.#options.inviteRequest(command, message.params, () => this.ready && this.enforceAccessDeadline());
+        if (this.ready) this.#reply(id, true, result);
+      } catch (error) {
+        const failure = error instanceof RemoteError ? error : new RemoteError('failed', 'Could not issue a receiver invite.');
+        this.#options.audit?.({ type: 'denied', clientKey, command, reason: failure.code });
+        if (this.ready) this.#reply(id, false, { code: failure.code, message: failure.message });
+      } finally { this.#pending--; }
+      return;
+    }
     const decision = decideCommand(role, command, message.params);
     if (!decision.allowed) {
       this.#options.audit?.({ type: 'denied', clientKey, command, reason: decision.reason });

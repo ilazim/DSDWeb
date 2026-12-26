@@ -81,6 +81,7 @@ func main() {
 	lanCert := flag.String("lan-cert", "", "TLS certificate for LAN pairing")
 	lanKey := flag.String("lan-key", "", "TLS private key for LAN pairing")
 	lanApp := flag.String("lan-app", "", "serve a built web app as well as LAN pairing (optional)")
+	lanAppOrigin := flag.String("lan-app-origin", "", "exact HTTPS origin of the bridge-served app when different from -origin")
 	flag.StringVar(&cfg.mode, "mode", "rtl-tcp", "rtl-tcp, pcm-tcp or pcm-udp")
 	flag.StringVar(&cfg.endpoint, "endpoint", "", "upstream TCP host:port or local UDP port")
 	flag.StringVar(&cfg.rig, "rigctl", "", "optional SDR++ rigctl host:port in PCM mode")
@@ -90,10 +91,18 @@ func main() {
 		if err := validateLanConfig(*lanListen, cfg.origin, *lanCert, *lanKey); err != nil {
 			log.Fatal(err)
 		}
+		if *lanAppOrigin != "" {
+			if *lanApp == "" {
+				log.Fatal("-lan-app-origin requires -lan-app")
+			}
+			if err := validateOrigin(*lanAppOrigin); err != nil {
+				log.Fatal(err)
+			}
+		}
 		var secret [24]byte
 		rand.Read(secret[:])
 		token := base64.RawURLEncoding.EncodeToString(secret[:])
-		server := &http.Server{Addr: *lanListen, Handler: lanHandler(cfg.origin, token, *lanApp),
+		server := &http.Server{Addr: *lanListen, Handler: lanHandler(cfg.origin, token, *lanApp, *lanAppOrigin),
 			ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second,
 			IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8192}
 		fmt.Printf("LAN pairing listening on %s\nHost token: %s\n", *lanListen, token)

@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { expect, test, vi } from 'vitest';
 import { ClientConnection, RemoteError } from './client';
 import { openHostDb } from './host-db';
-import { generateIdentity } from './identity';
+import { generateIdentity, type Identity } from './identity';
 import { HostService } from './host-service';
 import { linkPair } from './testing';
 import {
@@ -11,6 +11,9 @@ import {
   encodeConstellation, encodeEye, eyeSamples, trimEye,
 } from './spectrum';
 import type { BuiltinRoleId } from './permissions';
+import { inviteTokenHash } from './device-claim';
+import { encodePairOffer, hostedPairingId } from './pairing';
+import { inviteOptionsCommand, issueInviteCommand } from './invite-issuance';
 import type { SignalDescription, SignalingAdapter } from './signaling';
 
 let counter = 0;
@@ -59,6 +62,48 @@ test('a Listener cannot tune and the denial is audited without reaching the deco
   await vi.waitFor(async () => {
     expect((await service.audit.recent()).find((row) => row.type === 'denied')).toMatchObject({ command: 'rtl_set_freq', name: 'Phone' });
   }, { timeout: 5000, interval: 10 });
+});
+
+test('only a current unified Owner may issue a guest invite through the connected receiver', async () => {
+  const { service, command, hostId } = await setup(null);
+  const issue = vi.fn(async (_options, allowed: () => Promise<boolean>) => {
+    if (!await allowed()) throw new RemoteError('denied', 'Owner access ended.');
+    return { key: 'fixture', link: 'https://app.example.test/' };
+  });
+  const stop = service.setInviteIssuer({ routes: { lan: true, internet: false }, issue });
+  const options = { role: 'listener', label: 'Guest receiver', uses: 1, hours: 24 };
+  async function connect(role: string) {
+    const identity = await generateIdentity();
+    const id = `invite-${role}`;
+    await service.invites.add({ id, role, label: 'Receiver', expires: null, routes: { lan: true }, boundAccess: true });
+    await service.members.admitLan(identity.publicKey, role, id);
+    const pair = linkPair();
+    service.attach(pair.host, identity.publicKey, undefined, id);
+    const client = new ClientConnection({ link: pair.client, identity, pinnedHostKey: hostId.publicKey });
+    await client.connect();
+    return { client, key: identity.publicKey, id };
+  }
+  try {
+    await service.saveRole('named-owner', { name: 'Owner', permissions: ['members.manage', 'live.view'] });
+    for (const role of ['operator', 'listener', 'named-owner']) {
+      const { client } = await connect(role);
+      await expect(client.request(inviteOptionsCommand)).rejects.toMatchObject({ code: 'denied' });
+      await expect(client.request(issueInviteCommand, options)).rejects.toMatchObject({ code: 'denied' });
+      client.close();
+    }
+    expect(issue).not.toHaveBeenCalled();
+    const { client, key, id } = await connect('owner');
+    await expect(client.request(inviteOptionsCommand)).resolves.toEqual({ lan: true, internet: false });
+    await expect(client.request(issueInviteCommand, { ...options, role: 'owner' })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(client.request(issueInviteCommand, { ...options, endpoint: 'https://untrusted.test' })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(client.request(issueInviteCommand, options)).resolves.toMatchObject({ link: 'https://app.example.test/' });
+    await service.setRole(key, 'operator');
+    await expect(client.request(issueInviteCommand, options)).rejects.toMatchObject({ code: 'denied' });
+    expect(issue).toHaveBeenCalledOnce();
+    await service.revokeReceiverInvite(id);
+    expect(await issue.mock.calls[0][1]()).toBe(false);
+    expect(command).not.toHaveBeenCalled();
+  } finally { stop(); service.close(); }
 });
 
 test('a device that is not a member is refused and logged', async () => {
@@ -283,15 +328,102 @@ function fakePeer() {
   return peer;
 }
 
-async function signaled(role: BuiltinRoleId | undefined, sharing = true) {
+test('a hosted receiver offer uses the same admission and loses access on local revocation', async () => {
+  const [host, phone] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const db = await openHostDb(`svc-${counter++}`);
+  const mailbox = '2c1743bb-0db8-45cf-9b01-ec863b85b8dc';
+  const inviteId = 'fixture-receiver-invite';
+  const digest = await inviteTokenHash(inviteId);
+  const makePeer = vi.fn(() => fakePeer() as unknown as RTCPeerConnection);
+  const service = new HostService({ db, identity: host, command: vi.fn(async () => ({})), peer: { createPeer: makePeer, timeoutMs: 5 } });
+  const relay = vi.fn(async () => undefined);
+  const active = vi.fn(async () => true);
+  const publish = vi.fn(async () => true);
+  const attempt = '9c898756-720f-43c6-a4ad-24136e7e6e1c';
+  const signal = new AbortController().signal;
+  service.setEnabled(true);
+  try {
+    await service.invites.add({ id: inviteId, label: 'Receiver', role: 'listener', expires: null,
+      boundAccess: true, routes: { lan: true, mailbox, digest } });
+    const encode = (binding: string) => encodePairOffer(phone, { hostKey: host.publicKey, name: 'Phone', inviteId: binding, offer: { type: 'offer', sdp: sdpWith(1) } });
+    const code = await encode(inviteId);
+    const pairing = { inviteId, attempt, signal, active, publish, answered: async () => true, useRelay: false };
+    const direct = await encode(await hostedPairingId(inviteId, mailbox, attempt, false));
+    const relayed = await encode(await hostedPairingId(inviteId, mailbox, attempt, true));
+    const relayPairing = { ...pairing, useRelay: true, relay };
+    await expect(service.answerHostedInvite(direct, mailbox, { ...pairing, attempt: '0b42c031-d8de-487c-84e8-cd2952f3257f' })).rejects.toThrow(/attempt/);
+    await expect(service.answerHostedInvite(direct, mailbox, { ...pairing, active: async () => false })).rejects.toThrow(/ended/);
+    await expect(service.answerHostedInvite(relayed, mailbox, relayPairing)).rejects.toThrow(/active member/);
+    expect(makePeer).not.toHaveBeenCalled();
+    expect(relay).not.toHaveBeenCalled();
+    await expect(service.answerLanInvite(code)).resolves.toMatch(/^dsdweb1\./);
+    await expect(service.answerHostedInvite(direct, mailbox, pairing)).resolves.toMatch(/^dsdweb1\./);
+    await expect(service.answerHostedInvite(relayed, mailbox, relayPairing)).resolves.toMatch(/^dsdweb1\./);
+    expect(relay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientKey: phone.publicKey }));
+    expect((await service.invites.get(inviteId))?.useCount).toBe(1);
+
+    const connected = async () => {
+      const { host: serverLink, client } = linkPair();
+      service.attach(serverLink, phone.publicKey, undefined, inviteId);
+      const connection = new ClientConnection({ link: client, identity: phone, pinnedHostKey: host.publicKey });
+      await connection.connect();
+      const close = vi.fn();
+      connection.onClose(close);
+      return close;
+    };
+    const sessions = await Promise.all([connected(), connected()]);
+    await service.revokeReceiverInvite(inviteId);
+    expect(await service.invites.pendingMailboxRevokes(mailbox)).toEqual([[mailbox, digest]]);
+    expect(await service.invites.pendingMailboxRevokes('other-mailbox')).toEqual([]);
+    await service.invites.clearMailboxRevoke(mailbox, digest);
+    expect(await service.invites.pendingMailboxRevokes(mailbox)).toEqual([]);
+    for (const close of sessions) expect(close).toHaveBeenCalledOnce();
+    await expect(service.answerHostedInvite(direct, mailbox, pairing)).rejects.toThrow();
+    await expect(service.answerLanInvite(code)).rejects.toThrow();
+    expect(relay).toHaveBeenCalledOnce();
+  } finally { service.close(); db.close(); }
+});
+
+test('simultaneous LAN and hosted offers share one use and a guest deadline, even when the key never expires', async () => {
+  const [host, lan, hosted] = await Promise.all([generateIdentity(), generateIdentity(), generateIdentity()]);
+  const db = await openHostDb(`svc-${counter++}`);
+  const mailbox = 'd8d27bc0-9111-453d-bd6e-5811be586828';
+  const attempt = 'be73fabe-fac6-4d33-8bc5-5ac2400c1b28';
+  const id = 'one-use-fixture-id';
+  let now = 1_000_000;
+  const service = new HostService({ db, identity: host, now: () => now, command: vi.fn(async () => ({})),
+    peer: { createPeer: () => fakePeer() as unknown as RTCPeerConnection, timeoutMs: 5 } });
+  const pairing = { inviteId: id, attempt, signal: new AbortController().signal, active: async () => true,
+    publish: async () => true, answered: async () => true, useRelay: false };
+  const encode = (device: Identity, binding: string) => encodePairOffer(device, {
+    hostKey: host.publicKey, name: 'Device', inviteId: binding, offer: { type: 'offer', sdp: sdpWith(1) },
+  });
+  service.setEnabled(true);
+  try {
+    await service.invites.add({ id, role: 'listener', label: 'Guest', expires: null, guestSeconds: 60, boundAccess: true, routes: { lan: true, mailbox } });
+    const [localOffer, hostedOffer] = await Promise.all([encode(lan, id), encode(hosted, await hostedPairingId(id, mailbox, attempt, false))]);
+    const connect = [() => service.answerLanInvite(localOffer), () => service.answerHostedInvite(hostedOffer, mailbox, pairing)];
+    const results = await Promise.allSettled(connect.map((answer) => answer()));
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    const [winner] = await service.members.list();
+    expect(winner.expiresAt).toBe(now + 60_000);
+    expect((await service.invites.get(id))?.useCount).toBe(1);
+    const reconnect = connect[results.findIndex(({ status }) => status === 'fulfilled')];
+    now += 60_000;
+    await expect(reconnect()).rejects.toThrow(/expired/);
+    expect((await service.invites.get(id))?.useCount).toBe(1);
+  } finally { service.close(); db.close(); }
+});
+
+async function signaled(role: BuiltinRoleId | undefined, sharing = true, relay?: Parameters<HostService['serveSignaling']>[2]) {
   const [hostId, clientId] = await Promise.all([generateIdentity(), generateIdentity()]);
   const service = new HostService({ identity: hostId, db: await openHostDb(`svc-${counter++}`), command: vi.fn(async () => ({})), peer: { createPeer: () => fakePeer() as unknown as RTCPeerConnection, timeoutMs: 20 } });
   service.setEnabled(sharing);
-  let handler!: (offer: SignalDescription, from?: { clientKey: string; name: string }) => Promise<SignalDescription>;
+  let handler!: Parameters<SignalingAdapter['listen']>[0];
   const adapter: SignalingAdapter = { offer: async () => { throw new Error('host only'); }, listen: (next) => { handler = next; return () => {}; } };
   const lookup = vi.fn(async () => role ? [{ clientKey: clientId.publicKey, userId: 'u1', role }] : []);
-  service.serveSignaling(adapter, lookup);
-  return { service, clientId, handler: handler, lookup, offer: { type: 'offer', sdp: sdpWith(1) } as SignalDescription };
+  const stop = service.serveSignaling(adapter, lookup, relay);
+  return { service, clientId, handler, lookup, stop, offer: { type: 'offer', sdp: sdpWith(1) } as SignalDescription };
 }
 
 test('internet signaling: a member of the account directory is answered and added with the directory role', async () => {
@@ -299,6 +431,15 @@ test('internet signaling: a member of the account directory is answered and adde
   const answer = await handler(offer, { clientKey: clientId.publicKey, name: 'Phone' });
   expect(answer.type).toBe('answer');
   expect(await service.members.get(clientId.publicKey)).toMatchObject({ role: 'operator', name: 'Phone' });
+});
+
+test('internet signaling withholds the answer if the directory revokes access during ICE gathering', async () => {
+  const { service, clientId, handler, offer, lookup, stop } = await signaled('listener');
+  lookup.mockResolvedValueOnce([{ clientKey: clientId.publicKey, userId: 'u1', role: 'listener' }]).mockResolvedValueOnce([]);
+  try {
+    await expect(handler(offer, { clientKey: clientId.publicKey, name: 'Phone', userId: 'u1' })).rejects.toThrow('Access ended.');
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally { stop(); service.close(); }
 });
 
 test('internet signaling: a device the directory does not list, an unsigned offer and sharing off are refused', async () => {
@@ -313,4 +454,17 @@ test('internet signaling: a device the directory does not list, an unsigned offe
   expect(off.lookup).not.toHaveBeenCalled();
   const rows = (await stranger.service.audit.recent()).map((row) => row.type);
   expect(rows).toContain('pair_rejected');
+});
+
+test('internet signaling checks the signed sender and matching directory entry before asking for TURN', async () => {
+  const relay = vi.fn(async () => undefined);
+  const { service, clientId, handler, offer, stop } = await signaled('listener', true, relay);
+  const from = { clientKey: clientId.publicKey, name: 'Phone' };
+  await expect(handler(offer)).rejects.toThrow(/not signed/);
+  await expect(handler(offer, { ...from, userId: 'invite:unrelated-grant' })).rejects.toThrow(/not a member/);
+  expect(relay).not.toHaveBeenCalled();
+  await handler(offer, { ...from, userId: 'u1' });
+  expect(relay).toHaveBeenCalledExactlyOnceWith({ clientKey: clientId.publicKey, userId: 'u1', role: 'listener' }, expect.any(AbortSignal));
+  stop();
+  service.setEnabled(false);
 });

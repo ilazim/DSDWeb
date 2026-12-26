@@ -9,6 +9,7 @@ import { unshownEncrypted } from './encryption';
 import { EncryptionDetail, EncryptionFlag, EncryptionStatus } from './encryption-flag';
 import { disconnect, setMode, useRemote } from './remote-client';
 import { RemoteCallControls, RemoteControls } from './remote-controls';
+import { RemoteInviteShare } from './remote-invite-share';
 import { AlertSection, AudioSection, callTarget, hex, History, inputs, modes, ReceiverPicker, RemotePage, RemoteSignal, TalkgroupPicker } from './remote-page';
 import { RemoteRecordings } from './remote-recordings';
 import type { RemotePlot } from './signal-plots';
@@ -187,6 +188,7 @@ function Listen({ theme, mode, permissions }: { theme: ThemeSettings; mode: Band
       {live && <details className="mobile-details"><summary><span>Local alerts</span></summary><div className="mobile-details-body"><AlertSection mobile /></div></details>}
       <ReceiverPicker />
       <ThemePicker theme={theme.theme} onChange={theme.setTheme} />
+      {permissions.includes('members.manage') && <RemoteInviteShare />}
       <div className="mobile-setting mobile-spread"><span>Remote connection</span><button type="button" className="btn mobile-disconnect" onClick={disconnect}>Disconnect</button></div>
     </section>
   </>;

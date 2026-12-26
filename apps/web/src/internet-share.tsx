@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { buildDirectory, builtinRoles, InviteSignaling, RealtimeSignaling, roleFromRow, type CustomRole, type HostService, type PresenceEntry } from '@dsdweb/remote';
+import { buildDirectory, builtinRoles, grantIdFromDirectory, InviteSignaling, RealtimeSignaling, roleFromRow, verifyInviteClaim, type CustomRole, type HostService } from '@dsdweb/remote';
 import type { DeviceHost, RemoteHostState, RemoteServerRow } from '@dsdweb/sync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { initialInviteFields, InviteFields } from './invite-fields';
 import { QrCode } from './qr-code';
 import { directory, enableLocalReceiver, inviteLink, localHost, realtimeClient, registerLocalReceiver, useAccountSession } from './remote-internet';
+import { optionalRelay, relayEnabled } from './remote-relay';
 import { RolesEditor, roleOptions, type RoleEntry } from './roles-editor';
 import { Head, Outcome, Row, useRunner } from './ui';
 
@@ -12,7 +13,8 @@ const when = (iso: string | null) => iso ? new Date(iso).toLocaleString() : 'nev
 const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
 const refreshMs = 10_000;
 
-type ReceiverAccess = ReturnType<DeviceHost['forReceiver']>;
+type DeviceReceiverAccess = ReturnType<DeviceHost['forReceiver']>;
+type ReceiverAccess = Omit<DeviceReceiverAccess, 'relayCredentials'> & Partial<Pick<DeviceReceiverAccess, 'relayCredentials'>>;
 
 function legacyAccess(serverId: string): ReceiverAccess {
   const backend = directory!;
@@ -25,6 +27,8 @@ function legacyAccess(serverId: string): ReceiverAccess {
     deleteInvite: (id) => backend.deleteInvite(id),
     revokeInviteDevice: (id) => backend.revokeInviteDevice(serverId, id),
     takeInviteOffers: () => backend.takeInviteOffers(serverId),
+    inviteClaims: () => backend.inviteClaims(serverId),
+    finishInviteClaim: (id, accepted) => backend.finishInviteClaim(serverId, id, accepted),
     sendInviteAnswer: (id, answer) => backend.sendInviteAnswer(serverId, id, answer),
     saveRole: (role) => backend.saveRole(serverId, role),
     deleteRole: (id) => backend.deleteRole(serverId, id),
@@ -34,7 +38,7 @@ function legacyAccess(serverId: string): ReceiverAccess {
 
 const errorText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
-export function InternetShare({ service, revision }: { service: HostService; revision: number }) {
+export function InternetShare({ service, revision, manageOnly = false }: { service: HostService; revision: number; manageOnly?: boolean }) {
   const userId = useAccountSession()?.userId;
   const [local, setLocal] = useState<{ host: DeviceHost; server: RemoteServerRow }>();
   const [legacy, setLegacy] = useState<{ userId: string; server: RemoteServerRow }>();
@@ -42,7 +46,6 @@ export function InternetShare({ service, revision }: { service: HostService; rev
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('My receiver');
   const [state, setState] = useState<RemoteHostState>();
-  const [online, setOnline] = useState<PresenceEntry[]>([]);
   const [role, setRole] = useState('listener');
   const [fields, setFields] = useState(initialInviteFields);
   const [uses, setUses] = useState(1);
@@ -97,37 +100,45 @@ export function InternetShare({ service, revision }: { service: HostService; rev
     return () => clearInterval(timer);
   }, [serverId, service, service.enabled, reload]);
 
-  const hostName = server?.name;
   const ready = service.enabled && serverId !== undefined && readyServer === serverId;
   useEffect(() => {
-    setOnline([]);
     setReadyServer(undefined);
     setRealtimeProblem('');
     signaling.current = undefined;
     if (!backend || !serverId || !service.enabled) return;
     let current = true;
     const readDirectory = async () => buildDirectory(await backend.state());
+    const admitClaims = async () => {
+      const claims = await backend.inviteClaims();
+      await Promise.all(claims.map(async (claim) => {
+        const accepted = await verifyInviteClaim(service.hostKey, claim) && !await service.members.isBanned(claim.device_key);
+        if (current && service.enabled) await backend.finishInviteClaim(claim.id, accepted);
+      }));
+    };
     const mailbox = new InviteSignaling({ hostKey: service.hostKey, mailbox: {
       takeOffers: async () => {
-        try {
-          const offers = await backend.takeInviteOffers();
-          if (current) { setReadyServer(serverId); setProblem(''); }
-          return offers;
-        } catch (failure) {
-          if (current) setReadyServer(undefined);
-          throw failure;
+        const [claims, offers] = await Promise.allSettled([admitClaims(), backend.takeInviteOffers()]);
+        if (current) {
+          setReadyServer(claims.status === 'fulfilled' && offers.status === 'fulfilled' ? serverId : undefined);
+          setProblem(claims.status === 'rejected' ? errorText(claims.reason) : '');
         }
+        if (offers.status === 'rejected') throw offers.reason;
+        return offers.value;
       },
       sendAnswer: (id, answer) => backend.sendInviteAnswer(id, answer),
     }, onError: (failure) => setProblem(errorText(failure)) });
-    const stopInvite = service.serveSignaling(mailbox, readDirectory);
+    const getRelay = relayEnabled ? backend.relayCredentials : undefined;
+    const stopInvite = service.serveSignaling(mailbox, readDirectory, getRelay && (async ({ userId }, signal) => {
+      const grantId = grantIdFromDirectory(userId);
+      return grantId ? optionalRelay((bounded) => getRelay(grantId, bounded), signal) : undefined;
+    }));
     let stopAccount: (() => void) | undefined;
     setProblem('');
     if (legacyRealtime) void realtimeClient().then(async (client) => {
       if (!current) return;
       const adapter = new RealtimeSignaling({
-        client, serverId, hostKey: service.hostKey, name: hostName ?? '',
-        onPresence: (entries) => { if (current) setOnline(entries); }, onError: (failure) => { if (current) setRealtimeProblem(failure.message); },
+        client, serverId, hostKey: service.hostKey, identity: service.identity,
+        onError: (failure) => { if (current) setRealtimeProblem(failure.message); },
       });
       signaling.current = { serverId, adapter };
       stopAccount = service.serveSignaling(adapter, readDirectory);
@@ -135,7 +146,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
       if (current) adapter.setMembers(next.members.map((member) => member.user_id));
     }).catch((failure: unknown) => { if (current) setRealtimeProblem(errorText(failure)); });
     return () => { current = false; stopAccount?.(); stopInvite(); signaling.current = undefined; };
-  }, [backend, serverId, hostName, legacyRealtime, service, service.enabled]);
+  }, [backend, serverId, legacyRealtime, service, service.enabled]);
 
   const { members = [], devices = [], roles = [], invites = [], grants = [] } = state && state.serverId === serverId ? state : {};
   const custom: RoleEntry[] = roles.flatMap((row) => {
@@ -144,7 +155,6 @@ export function InternetShare({ service, revision }: { service: HostService; rev
     return parsed ? [{ id: row.id, role: parsed }] : [];
   });
   const label = (id: string) => (builtinRoles as Record<string, { name: string }>)[id]?.name ?? custom.find((entry) => entry.id === id)?.role.name ?? id;
-  const onlineKeys = new Set(online.filter((entry) => entry.kind === 'member' && entry.key).map((entry) => entry.key));
   const connectedKeys = new Set(service.clientDetails().map((client) => client.clientKey));
 
   return <>
@@ -172,6 +182,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         }, 'Browser management enabled.')}>Manage from this browser</button>
         <Outcome message={setup.message} error={setup.error} />
       </>}
+      {!manageOnly && <>
       <Head title="Invite key or link" />
       <form onSubmit={(event) => {
         event.preventDefault();
@@ -201,6 +212,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         <p className="note">Keep this browser tab open with sharing on. The recipient can open the link, scan the QR code or paste the invite key. No account or approval is needed.</p>
       </div>}
 
+      </>}
       <Head title="Issued invites" id="internet-invites-title">{invites.length}</Head>
       {invites.length ? <table className="grid" aria-label="Internet invites">
         <thead><tr><th>Invite name</th><th>Role</th><th>Used</th><th>Expires</th><th /></tr></thead>
@@ -238,7 +250,7 @@ export function InternetShare({ service, revision }: { service: HostService; rev
         <thead><tr><th>Device</th><th>Role</th><th>Until</th><th /></tr></thead>
         <tbody>{members.map((row) => {
           const keys = devices.filter((device) => device.user_id === row.user_id).map((device) => device.device_key);
-          const isOnline = keys.some((key) => onlineKeys.has(key));
+          const isOnline = service.accountOnline(row.user_id);
           const shown = short(keys.at(-1) ?? row.user_id);
           return <tr key={row.user_id}>
             <td className="muted" title={keys.join('\n')}>{shown}{isOnline && <span className="ok"> ● online</span>}</td>

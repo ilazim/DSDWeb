@@ -46,6 +46,37 @@ requires `on`, while preview defaults to enabled unless the variable is `off`. F
 set `VITE_DSDWEB_INTERNET=off` and `VITE_DSDWEB_ACCOUNTS=off`, and omit `.env.production` from the build
 inputs. LAN invites and local features do not need hosted configuration.
 
+`VITE_DSDWEB_UNIFIED_INVITES=on` opts into issuing invites from the unified Share form. Existing
+hosted receiver invites still work when the issuer is off, as long as internet sharing is enabled
+and the configured project has the receiver mailbox migration.
+To issue hosted or dual-route invites, set `VITE_DSDWEB_PUBLIC_APP_URL` at build time to the
+public HTTPS entry URL for the web app, with no query or fragment. It must serve the app for the
+same configured signaling project. Use this setting for the bridge-served build too: its hosted
+links and QR codes open the public app, while LAN-only links open the bridge app.
+A client with no internet must already have the web app available or open the bridge-served app
+and paste the same invite key. Saved device identity and access are scoped to the browser profile
+and app origin; the bridge app and the hosted app use separate identities.
+
+### Unified invites: rollout and rollback
+
+1. Use the authorized shared project and verify the migration ledger before enabling issuance.
+   Keep `20261219000100_dark_themes.sql`; the mailbox requires `20261219000700_remote_relay.sql`
+   before `20261222000100_receiver_mailbox.sql`. The mailbox replaces a shared legacy relay
+   function even though the production browser remains direct-only. The reviewed #142 migration
+   follows the mailbox and changes fresh legacy claims immediately when applied. Coordinate it
+   with the compatible web host and Android 0.5.0 build. Existing saved legacy grants keep their
+   credentials, and v2 does not use the legacy claims API. Rebuild the APK from the same approved
+   source used for live verification before publishing.
+2. Keep `DSDWEB_PRODUCTION_UNIFIED_INVITES: 'off'` in `.github/workflows/ci.yml` until live shared
+   backend acceptance for the web flow and the exact Android 0.5.0 candidate is approved. A
+   separate reviewed change may set it to `'on'`. Only a `main` deploy build uses that switch.
+   It requires HTTP `200` with JSON `null` from the no-write mailbox probe using the existing
+   browser publishable key, then builds links for `https://dsdweb.inteser.xyz/`. Production
+   internet sharing stays on and the account setting remains independent of issuance.
+3. To roll back issuance, restore `'off'` and deploy a unified-compatible build. Keep the same
+   project, mailbox migration and browser data to preserve redemption and revocation of issued
+   invites. This switch does not roll back any database API change.
+
 When enabling hosted sign-in, [configure the matching Supabase redirect URLs](../../supabase/README.md).
 If you use the local receiver bridge, set its `-origin` to the site's exact HTTPS origin, for example
 `https://dsdweb.inteser.xyz` (no trailing slash). The [HTTPS bridge](../../bridge/README.md#one-step-lan-invites)

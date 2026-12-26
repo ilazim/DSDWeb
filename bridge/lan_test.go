@@ -39,8 +39,8 @@ func TestLanAppServesGuideWithoutDirectoryListings(t *testing.T) {
 }
 
 func TestLanMailbox(t *testing.T) {
-	const origin, token = "https://app.example.test", "host-token"
-	server := httptest.NewTLSServer(lanMailbox(origin, token))
+	const origin, appOrigin, token = "https://app.example.test", "https://receiver.example.test:8766", "host-token"
+	server := httptest.NewTLSServer(lanMailbox(origin, token, appOrigin))
 	defer server.Close()
 	client := server.Client()
 	client.Timeout = 3 * time.Second
@@ -66,6 +66,7 @@ func TestLanMailbox(t *testing.T) {
 	}{
 		{"https://other.test", token, http.StatusForbidden},
 		{origin, "", http.StatusUnauthorized},
+		{appOrigin, "", http.StatusUnauthorized},
 	} {
 		res := request(http.MethodPost, "/offers", bad.from, bad.auth, "")
 		res.Body.Close()
@@ -76,13 +77,17 @@ func TestLanMailbox(t *testing.T) {
 	result := make(chan string, 1)
 	go func() {
 		req, _ := http.NewRequest(http.MethodPost, server.URL+lanPath+"/offer", strings.NewReader("dsdweb-pair1.test"))
-		req.Header.Set("Origin", origin)
+		req.Header.Set("Origin", appOrigin)
 		res, err := client.Do(req)
 		if err != nil {
 			result <- err.Error()
 			return
 		}
 		defer res.Body.Close()
+		if res.Header.Get("Access-Control-Allow-Origin") != appOrigin {
+			result <- "local app origin was not allowed"
+			return
+		}
 		text, _ := io.ReadAll(res.Body)
 		result <- string(text)
 	}()

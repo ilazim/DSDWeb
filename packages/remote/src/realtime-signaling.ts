@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from 'zod';
 import { fingerprintFromSdp } from './channel';
-import { randomToken } from './encoding';
-import type { Identity } from './identity';
+import { RemoteError } from './client';
+import { lengthPrefixed, randomToken, toBase64Url } from './encoding';
+import { verifySignature, type Identity } from './identity';
 import { decodePairOffer, encodePairOffer } from './pairing';
-import { publicKeySchema } from './protocol';
+import { publicKeySchema, signatureSchema } from './protocol';
 import { maxSignalText, type SignalDescription, type SignalingAdapter, type SignalSender } from './signaling';
 
 /** What the adapter needs from a Realtime channel. `@supabase/supabase-js` channels fit; tests use a fake. */
@@ -12,23 +13,15 @@ export interface RealtimeChannelLike {
   on(type: string, filter: Record<string, unknown>, callback: (message: any) => void): unknown;
   subscribe(callback?: (status: string, error?: Error) => void): unknown;
   send(message: { type: 'broadcast'; event: string; payload: unknown }): Promise<unknown>;
-  track(payload: Record<string, unknown>): Promise<unknown>;
-  presenceState(): Record<string, unknown[]>;
   unsubscribe(): Promise<unknown>;
 }
 export interface RealtimeClientLike {
-  channel(topic: string, options: { config: { private: boolean; broadcast: { self: boolean }; presence: { key: string } } }): RealtimeChannelLike;
+  channel(topic: string, options: { config: { private: boolean; broadcast: { self: boolean } } }): RealtimeChannelLike;
 }
 
 const idSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
-const offerMessage = z.strictObject({ id: idSchema, pair: z.string().min(1).max(maxSignalText) });
-const answerMessage = z.strictObject({ id: idSchema, to: publicKeySchema, sdp: z.string().min(1).max(32 * 1024) });
-const presenceSchema = z.strictObject({
-  kind: z.enum(['host', 'member']),
-  name: z.string().max(64).regex(/^[^\u0000-\u001f\u007f]*$/),
-  key: publicKeySchema.optional(),
-});
-export type PresenceEntry = z.infer<typeof presenceSchema>;
+const offerMessage = z.strictObject({ id: idSchema, expires: z.number().int().positive(), pair: z.string().min(1).max(maxSignalText) });
+const answerMessage = z.strictObject({ id: idSchema, to: publicKeySchema, sdp: z.string().min(1).max(32 * 1024), proof: signatureSchema });
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /**
@@ -37,6 +30,14 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  */
 export const signalingTopic = (serverId: string, userId: string) => `remote:${serverId}:${userId}`;
 
+async function offerBinding(topic: string, id: string, expires: number) {
+  return toBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', lengthPrefixed('dsdweb-remote/v1/account-offer', [topic, id, String(expires)]))));
+}
+
+function answerStatement(topic: string, id: string, to: string, sdp: string) {
+  return lengthPrefixed('dsdweb-remote/v1/account-answer', [topic, id, to, sdp]);
+}
+
 export interface RealtimeSignalingOptions {
   client: RealtimeClientLike;
   serverId: string;
@@ -44,55 +45,45 @@ export interface RealtimeSignalingOptions {
   hostKey: string;
   /** The signed-in account. A client joins only its own channel. */
   userId?: string;
-  /** Client side: the device key that signs offers. */
+  /** Device identity on the member side; receiver identity on the host side. */
   identity?: Identity;
-  /** Shown to other participants through presence, and sent to the host with the offer. */
+  /** The member's signed name, sent with the offer. */
   name?: string;
   /** How long a client waits for an answer. */
   timeoutMs?: number;
   /** How often the client repeats its offer while waiting (default 4 s). */
   resendMs?: number;
-  /** Called when who is online changes (entries that do not parse are ignored). */
-  onPresence?: (entries: PresenceEntry[]) => void;
   onError?: (error: Error) => void;
 }
 
 const maxPending = 4;
 const maxSeen = 256;
 const maxChannels = 60;
+const offerLifetimeMs = 60_000;
 
 type Joined = { channel: RealtimeChannelLike; ready: Promise<void>; close(): void };
 
 /**
- * Signaling over Supabase Realtime private channels, one per member. Joining one, and every broadcast and presence message
- * on it, is allowed by row-level security only to the server's owner and that member. It carries session
- * descriptions (which include the ICE candidates, gathered before sending) and presence, never radio data. It is not trusted
- * for identity: the offer is signed by the device key, and the connection itself proves the host key to the client.
+ * Realtime RLS restricts each private channel to the receiver owner and one account. Offers and answers
+ * are signed for that channel and request, and the connection proves both identities again.
  */
 export class RealtimeSignaling implements SignalingAdapter {
   readonly #options: RealtimeSignalingOptions;
-  readonly #hostChannels = new Map<string, Joined & { entries: PresenceEntry[] }>();
-  #onOffer?: (user: string, payload: unknown) => void;
-  #hostStopped = true;
+  readonly #hostChannels = new Map<string, Joined>();
+  #onOffer?: (user: string, joined: Joined, payload: unknown) => void;
 
   constructor(options: RealtimeSignalingOptions) { this.#options = options; }
 
-  #join(userId: string, track: PresenceEntry, key: string, handlers: { offer?: (payload: unknown) => void; answer?: (payload: unknown) => void } = {}, onSync?: (entries: PresenceEntry[]) => void): Joined {
+  #join(userId: string, handlers: { offer?: (payload: unknown) => void; answer?: (payload: unknown) => void }): Joined {
     const { client, serverId, onError } = this.#options;
     if (!uuid.test(serverId) || !uuid.test(userId)) throw new TypeError('Invalid server or account id.');
-    const channel = client.channel(signalingTopic(serverId, userId), { config: { private: true, broadcast: { self: false }, presence: { key } } });
+    const channel = client.channel(signalingTopic(serverId, userId), { config: { private: true, broadcast: { self: false } } });
     if (handlers.offer) channel.on('broadcast', { event: 'offer' }, (message) => handlers.offer!(message?.payload));
     if (handlers.answer) channel.on('broadcast', { event: 'answer' }, (message) => handlers.answer!(message?.payload));
-    channel.on('presence', { event: 'sync' }, () => {
-      if (!onSync) return;
-      const entries: PresenceEntry[] = [];
-      for (const list of Object.values(channel.presenceState())) {
-        for (const item of list) { const parsed = presenceSchema.safeParse(item); if (parsed.success) entries.push(parsed.data); }
-      }
-      onSync(entries);
-    });
+    let closing = false;
     const ready = new Promise<void>((resolve, reject) => {
       channel.subscribe((status, error) => {
+        if (closing) return;
         if (status === 'SUBSCRIBED') resolve();
         else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
           const failure = new Error('Could not join the signaling channel. Check that you are signed in and still a member.', { cause: error });
@@ -100,49 +91,60 @@ export class RealtimeSignaling implements SignalingAdapter {
           onError?.(failure);
         }
       });
-    }).then(() => channel.track(track)).then(() => undefined);
+    });
     ready.catch(() => undefined);
-    return { channel, ready, close: () => { void channel.unsubscribe().catch(() => undefined); } };
+    return { channel, ready, close: () => { closing = true; void channel.unsubscribe().catch(() => undefined); } };
   }
 
-  /** Client side: joins only its own channel to publish presence, until the returned function is called. */
-  watch(entry: PresenceEntry = { kind: 'member', name: this.#options.name ?? '' }): () => void {
-    const { userId, onPresence } = this.#options;
-    if (!userId) throw new Error('This adapter has no account');
-    return this.#join(userId, entry, randomToken(), {}, onPresence).close;
-  }
-
-  async offer(offer: SignalDescription): Promise<SignalDescription> {
-    const { identity, hostKey, userId, name = 'Browser', timeoutMs = 30_000, onPresence } = this.#options;
+  async offer(offer: SignalDescription, signal?: AbortSignal): Promise<SignalDescription> {
+    const { identity, hostKey, serverId, userId, name = 'Browser', timeoutMs = 30_000 } = this.#options;
     if (!identity || !userId) throw new Error('This adapter has no client side');
     if (offer.type !== 'offer') throw new TypeError('expected an offer');
+    signal?.throwIfAborted();
     const id = randomToken();
-    const pair = await encodePairOffer(identity, { hostKey, name, offer });
+    const expires = Date.now() + offerLifetimeMs;
+    const topic = signalingTopic(serverId, userId);
+    const pair = await encodePairOffer(identity, { hostKey, name, offer, inviteId: await offerBinding(topic, id, expires) });
+    signal?.throwIfAborted();
     let settle!: (answer: SignalDescription) => void;
     const answered = new Promise<SignalDescription>((resolve) => { settle = resolve; });
-    const joined = this.#join(userId, { kind: 'member', name, key: identity.publicKey }, identity.publicKey, {
-      answer: (payload) => {
+    const joined = this.#join(userId, {
+      answer: async (payload) => {
         const parsed = answerMessage.safeParse(payload);
-        // Only the owner's host and this member can use the channel; still, only an answer for this request and this device is considered.
-        // A forged one fails later, when the host's signature does not match the fingerprint in it.
         if (!parsed.success || parsed.data.id !== id || parsed.data.to !== identity.publicKey) return;
-        try { fingerprintFromSdp(parsed.data.sdp); } catch { return; }
-        settle({ type: 'answer', sdp: parsed.data.sdp });
+        const { sdp, to, proof } = parsed.data;
+        try { fingerprintFromSdp(sdp); } catch { return; }
+        if (await verifySignature(hostKey, answerStatement(topic, id, to, sdp), proof)) settle({ type: 'answer', sdp });
       },
-    }, onPresence);
+    });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let resend: ReturnType<typeof setInterval> | undefined;
+    let abort: (() => void) | undefined;
+    let finished = false;
     try {
-      await joined.ready;
-      const send = () => joined.channel.send({ type: 'broadcast', event: 'offer', payload: { id, pair } });
-      await send();
-      // The host joins a new member's channel on its next directory refresh, so the same offer is repeated until it is answered.
-      resend = setInterval(() => { void send().catch(() => undefined); }, this.#options.resendMs ?? 4000);
+      const send = () => joined.channel.send({ type: 'broadcast', event: 'offer', payload: { id, expires, pair } });
       return await Promise.race([
-        answered,
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('The receiver did not answer. It may be offline, or sharing may be off.')), timeoutMs); }),
+        joined.ready.then(async () => {
+          if (finished) throw new Error('The signaling request ended.');
+          // The host picks up new members on its next directory refresh. Repeat until it answers.
+          resend = setInterval(() => { void send().catch(() => undefined); }, this.#options.resendMs ?? 4000);
+          await send();
+          return answered;
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new RemoteError('timeout', 'The receiver did not answer. It may be offline, or sharing may be off.')), timeoutMs);
+          abort = () => reject(signal?.reason);
+          signal?.addEventListener('abort', abort, { once: true });
+          if (signal?.aborted) abort();
+        }),
       ]);
-    } finally { clearTimeout(timer); clearInterval(resend); joined.close(); }
+    } finally {
+      finished = true;
+      clearTimeout(timer);
+      clearInterval(resend);
+      if (abort) signal?.removeEventListener('abort', abort);
+      joined.close();
+    }
   }
 
   /**
@@ -150,56 +152,59 @@ export class RealtimeSignaling implements SignalingAdapter {
    * and on no other. An offer is handed to `handler` with the account of the channel it arrived on.
    */
   listen(handler: (offer: SignalDescription, from?: SignalSender) => Promise<SignalDescription>): () => void {
-    const { hostKey, name = 'Receiver', onError } = this.#options;
-    const seen = new Set<string>();
-    const pending = new Map<string, number>();
-    this.#hostStopped = false;
-    this.#onOffer = (user, payload) => {
+    const { hostKey, identity, serverId, onError } = this.#options;
+    if (!identity || identity.publicKey !== hostKey) throw new Error('This adapter has no receiver identity');
+    const seen = new Map<string, number>();
+    const pending = new Map<Joined, number>();
+    this.#onOffer = (user, joined, payload) => {
       const message = offerMessage.safeParse(payload);
-      const joined = this.#hostChannels.get(user);
-      if (!message.success || !joined || seen.has(message.data.id) || (pending.get(user) ?? 0) >= maxPending || this.#hostStopped) return;
-      seen.add(message.data.id);
-      if (seen.size > maxSeen) seen.delete(seen.values().next().value!);
-      pending.set(user, (pending.get(user) ?? 0) + 1);
+      if (!message.success || this.#hostChannels.get(user) !== joined || (pending.get(joined) ?? 0) >= maxPending) return;
+      const { id, expires, pair } = message.data;
+      const request = `${user}:${id}`;
+      const now = Date.now();
+      for (const [previous, deadline] of seen) if (deadline <= now) seen.delete(previous);
+      if (expires <= now || expires > now + 2 * offerLifetimeMs || seen.has(request) || seen.size >= maxSeen) return;
+      pending.set(joined, (pending.get(joined) ?? 0) + 1);
       void (async () => {
-        // The device signed this offer for this host; whether it holds the key for this account is for the handler to decide.
-        const pairOffer = await decodePairOffer(message.data.pair, hostKey);
+        const topic = signalingTopic(serverId, user);
+        const binding = await offerBinding(topic, id, expires);
+        const pairOffer = await decodePairOffer(pair, hostKey);
+        if (pairOffer.inviteId !== binding || this.#hostChannels.get(user) !== joined) return;
+        if (expires <= Date.now() || seen.has(request) || seen.size >= maxSeen) return;
+        seen.set(request, expires);
         const answer = await handler(pairOffer.offer, { clientKey: pairOffer.clientKey, name: pairOffer.name, userId: user });
-        if (this.#hostStopped || answer.type !== 'answer') return;
-        await joined.channel.send({ type: 'broadcast', event: 'answer', payload: { id: message.data.id, to: pairOffer.clientKey, sdp: answer.sdp } });
+        if (answer.type !== 'answer') return;
+        const to = pairOffer.clientKey;
+        const { sdp } = answer;
+        const proof = await identity.sign(answerStatement(topic, id, to, sdp));
+        if (expires <= Date.now() || this.#hostChannels.get(user) !== joined) return;
+        await joined.channel.send({ type: 'broadcast', event: 'answer', payload: { id, to, sdp, proof } });
       })().catch((error: unknown) => { if (error instanceof Error && !(error instanceof TypeError)) onError?.(error); })
-        .finally(() => { pending.set(user, Math.max(0, (pending.get(user) ?? 1) - 1)); });
+        .finally(() => {
+          const remaining = (pending.get(joined) ?? 1) - 1;
+          if (remaining) pending.set(joined, remaining);
+          else pending.delete(joined);
+        });
     };
     this.setMembers([...this.#hostChannels.keys()]);
     return () => {
-      this.#hostStopped = true;
       for (const joined of this.#hostChannels.values()) joined.close();
       this.#hostChannels.clear();
       this.#onOffer = undefined;
-      this.#publish();
     };
-  }
-
-  #publish() {
-    this.#options.onPresence?.([...this.#hostChannels.values()].flatMap((joined) => joined.entries));
   }
 
   /** The accounts whose channels the host serves. Channels of accounts that left are closed. */
   setMembers(userIds: readonly string[]) {
-    const { hostKey, name = 'Receiver' } = this.#options;
     const wanted = new Set(userIds.filter((id) => uuid.test(id)).slice(0, maxChannels));
     for (const [user, joined] of this.#hostChannels) {
       if (!wanted.has(user)) { joined.close(); this.#hostChannels.delete(user); }
     }
-    if (this.#hostStopped || !this.#onOffer) return;
+    if (!this.#onOffer) return;
     for (const user of wanted) {
       if (this.#hostChannels.has(user)) continue;
-      const joined = { ...this.#join(user, { kind: 'host', name, key: hostKey }, hostKey, { offer: (payload) => this.#onOffer?.(user, payload) }, (entries) => {
-        const own = this.#hostChannels.get(user);
-        if (own) { own.entries = entries; this.#publish(); }
-      }), entries: [] as PresenceEntry[] };
+      const joined: Joined = this.#join(user, { offer: (payload) => this.#onOffer?.(user, joined, payload) });
       this.#hostChannels.set(user, joined);
     }
-    this.#publish();
   }
 }

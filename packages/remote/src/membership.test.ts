@@ -196,6 +196,24 @@ test('an internet link uses the current role at authentication and cannot reconn
   } finally { service.close(); }
 });
 
+test('an open account session cannot inherit another account’s membership for the same device key', async () => {
+  const device = await generateIdentity();
+  const original: DirectoryEntry = { clientKey: device.publicKey, userId: ann, role: 'listener' };
+  let list = [original];
+  const { service, hostId } = await rig(() => list, { now: 5000 });
+  try {
+    const { closed } = await connectInternet(service, hostId, original, device);
+    expect(service.accountOnline(ann)).toBe(true);
+    const replacement = { ...original, userId: bob, role: 'operator' };
+    list = [replacement];
+    await service.members.put({ ...replacement, name: 'Phone', source: 'internet' });
+    await service.recheck();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(service.accountOnline(ann)).toBe(false);
+    expect(service.accountOnline(bob)).toBe(false);
+  } finally { service.close(); }
+});
+
 test('the LAN host also drops an expired guest and a member whose custom role was removed', async () => {
   const clock = { now: 5000 };
   const hostId = await generateIdentity();
@@ -382,6 +400,49 @@ test('new LAN invites cut off live access and reconnect, attribute by invite ID,
     expect(closed).toHaveBeenCalledOnce();
     await expect(service.members.admitLan(tablet.publicKey, 'Tablet')).rejects.toThrow(/not a member/);
   } finally { service.close(); }
+});
+
+test('a receiver invite spends one use across routes and keeps the same access deadline and host role', async () => {
+  const mailbox = '2c1743bb-0db8-45cf-9b01-ec863b85b8dc';
+  const db = await openHostDb(`receiver-invite-${counter++}`);
+  let now = 1000;
+  const members = new MembersStore(db, () => now);
+  const invites = new InviteStore(db, () => now);
+  try {
+    const [phone, tablet] = await Promise.all([generateIdentity(), generateIdentity()]);
+    await invites.add({ id: 'shared', label: 'Receiver', role: 'listener', expires: 45_000, guestSeconds: 60,
+      boundAccess: true, routes: { lan: true, mailbox } });
+    expect(await invites.consume('shared', phone.publicKey)).toBeUndefined();
+    await expect(members.admitHostedInvite(phone.publicKey, 'Phone', 'shared', 'other')).rejects.toThrow(/route/);
+    const first = await members.admitLan(phone.publicKey, 'Phone', 'shared');
+    await members.setRole(phone.publicKey, 'monitor');
+    now += 1000;
+    await expect(members.admitHostedInvite(phone.publicKey, 'Phone', 'shared', mailbox)).resolves.toMatchObject({
+      member: { addedAt: first.member.addedAt, expiresAt: 45_000, role: 'monitor', inviteId: 'shared' }, changed: false,
+    });
+    await expect(members.admitHostedInvite(tablet.publicKey, 'Tablet', 'shared', mailbox)).rejects.toThrow(/already used/);
+    await expect(members.put({ clientKey: phone.publicKey, name: 'Phone', role: 'owner', source: 'internet' })).rejects.toThrow(/bound/);
+    expect((await invites.get('shared'))?.useCount).toBe(1);
+    await expect(invites.remove('shared')).resolves.toBe(true);
+    await expect(members.admitLan(phone.publicKey, 'Phone')).rejects.toThrow(/not a member/);
+    await expect(members.admitHostedInvite(phone.publicKey, 'Phone', 'shared', mailbox)).rejects.toThrow();
+  } finally { db.close(); }
+});
+
+test('concurrent LAN and hosted redemption cannot spend the same single use on two devices', async () => {
+  const mailbox = '2c1743bb-0db8-45cf-9b01-ec863b85b8dc';
+  const db = await openHostDb(`receiver-race-${counter++}`);
+  const members = new MembersStore(db);
+  const invites = new InviteStore(db);
+  try {
+    const [lan, hosted] = await Promise.all([generateIdentity(), generateIdentity()]);
+    await invites.add({ id: 'one', label: 'Receiver', role: 'listener', expires: null, boundAccess: true, routes: { lan: true, mailbox } });
+    const results = await Promise.allSettled([members.admitLan(lan.publicKey, 'LAN', 'one'),
+      members.admitHostedInvite(hosted.publicKey, 'Hosted', 'one', mailbox)]);
+    expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((await invites.get('one'))?.useCount).toBe(1);
+    expect(await members.list()).toHaveLength(1);
+  } finally { db.close(); }
 });
 
 test('audit: filter by type or member, export as JSON and CSV with spreadsheet formulas defused, and the cap holds', async () => {

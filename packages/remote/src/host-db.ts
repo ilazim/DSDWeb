@@ -14,8 +14,10 @@ export interface MemberRecord {
   /** Host-only attribution. The key is the issued invite ID, not the device or grant ID. */
   inviteId?: string;
   inviteName?: string;
-  /** New LAN memberships also end if their issuing invite is revoked. */
+  /** Access ends when the issuing invite is revoked. */
   boundInvite?: true;
+  /** When present, only the routes of this local receiver invite may reconnect the device. */
+  receiverInvite?: true;
   /** `internet` members are listed by the account directory, which also decides their role and expiry. */
   source?: 'internet';
   /** The account that holds the device, for internet members. */
@@ -40,6 +42,8 @@ export interface InviteRecord {
   usedBy?: string[];
   /** Guest invite: members it adds are removed this many seconds after they join. */
   guestSeconds?: number;
+  /** Missing for legacy LAN invites. The mailbox is a receiver ID, not an admission authority. */
+  routes?: { lan?: true; mailbox?: string; digest?: string };
 }
 
 export interface RoleRecord {
@@ -74,6 +78,7 @@ export interface MemberBan {
 interface HostDb extends DBSchema {
   members: { key: string; value: MemberRecord };
   invites: { key: string; value: InviteRecord };
+  mailboxRevokes: { key: [receiver: string, digest: string]; value: true };
   audit: { key: number; value: AuditRecord };
   roles: { key: string; value: RoleRecord };
   bans: { key: string; value: MemberBan };
@@ -83,7 +88,7 @@ interface HostDb extends DBSchema {
 export type HostDatabase = IDBPDatabase<HostDb>;
 
 /** The host's local members, invites, bans, custom roles, radio name lists and audit log. */
-export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> => openDB<HostDb>(name, 4, {
+export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> => openDB<HostDb>(name, 5, {
   upgrade(db, oldVersion) {
     if (oldVersion < 1) {
       db.createObjectStore('members', { keyPath: 'clientKey' });
@@ -93,5 +98,6 @@ export const openHostDb = (name = 'dsdweb-remote-host'): Promise<HostDatabase> =
     if (oldVersion < 2) db.createObjectStore('roles', { keyPath: 'id' });
     if (oldVersion < 3) db.createObjectStore('bans', { keyPath: 'id' });
     if (oldVersion < 4) db.createObjectStore('radioNames');
+    if (oldVersion < 5) db.createObjectStore('mailboxRevokes');
   },
 });

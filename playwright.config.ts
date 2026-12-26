@@ -10,6 +10,7 @@ const liveHosted = process.env.DSDWEB_TEST_HOSTED === '1' && SUPABASE_TEST_URL &
 const captureArgs = [
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   `--use-file-for-fake-audio-capture=${resolve('build/test-results/wav/p25p1_c4fm_vc.wav')}`,
+  ...(!liveHosted ? ['--host-resolver-rules=MAP stun.cloudflare.com ~NOTFOUND, MAP relay.example.test ~NOTFOUND'] : []),
 ];
 
 export default defineConfig({
@@ -34,10 +35,13 @@ export default defineConfig({
     timeout: 240_000,
     env: {
       DSDWEB_E2E: '1',
+      VITE_DSDWEB_RELAY: 'off',
       ...(liveHosted ? {
         VITE_SUPABASE_URL: SUPABASE_TEST_URL,
         VITE_SUPABASE_ANON_KEY: SUPABASE_TEST_KEY,
       } : {
+        VITE_DSDWEB_UNIFIED_INVITES: 'on',
+        VITE_DSDWEB_PUBLIC_APP_URL: 'https://dsdweb-app.test/',
         VITE_SUPABASE_URL: 'https://dsdweb-rpc.test',
         VITE_SUPABASE_ANON_KEY: 'sb_publishable_local_e2e',
         VITE_DSDWEB_INTERNET: 'on',

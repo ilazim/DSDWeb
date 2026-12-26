@@ -64,6 +64,13 @@ with no internet access, point `-lan-app` at the built `apps/web/dist` and set `
 the bridge's own HTTPS origin, e.g. `https://receiver.example:8766`; both browsers then
 open that local address. A private DNS name and a certificate issued by a CA already
 trusted by both devices work without internet access.
+To let a host on a configured web app and a guest on the bridge-served app use the same
+mailbox, set `-origin` to the web app's origin and `-lan-app-origin` to the bridge's
+exact HTTPS origin.
+
+To issue unified internet invites from the bridge-served app, build it with the
+[public app URL](../apps/web/DEPLOY.md) for the same signaling project. The invite key
+also works when pasted into the bridge app on the LAN.
 
 On the receiver, turn on sharing, select **LAN without internet**, and enter the HTTPS
 address and the bridge's host token. Create an invite when the bridge is ready. The client

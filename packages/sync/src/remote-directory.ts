@@ -16,6 +16,8 @@ export interface RemoteInviteGrantRow {
   invite_id?: string; invite_name?: string | null;
 }
 export interface RemoteInviteOffer { request_id: string; grant_id: string; device_key: string; description: string }
+export interface RemoteInviteClaim { id: string; device_key: string; invite_digest: string; credential_digest: string; proof: string }
+export interface RemoteRelayCredentials { urls: [string, string]; username: string; credential: string }
 export interface InviteOptions {
   role: string;
   /** Null explicitly selects No expiry for an invite-only key. */
@@ -86,6 +88,12 @@ export function createRemoteDirectory(client: SupabaseClient) {
     },
     async takeInviteOffers(serverId: string): Promise<RemoteInviteOffer[]> {
       return check(await client.rpc('remote_take_invite_offers', { receiver: serverId }));
+    },
+    async inviteClaims(serverId: string): Promise<RemoteInviteClaim[]> {
+      return check(await client.rpc('remote_account_invite_claims', { receiver: serverId }));
+    },
+    async finishInviteClaim(serverId: string, id: string, accepted: boolean): Promise<void> {
+      check(await client.rpc('remote_account_finish_invite_claim', { receiver: serverId, claim_id: id, accepted }));
     },
     async sendInviteAnswer(serverId: string, requestId: string, description: string): Promise<void> {
       check(await client.rpc('remote_send_invite_answer', { receiver: serverId, request_id: requestId, description }));
@@ -172,8 +180,17 @@ export function createDeviceHost(client: SupabaseClient, credential: string, hos
           check(await client.rpc('remote_host_revoke_device', { ...scope, grant_id: id }));
         },
         async takeInviteOffers(): Promise<RemoteInviteOffer[]> { return check(await client.rpc('remote_host_take_offers', scope)); },
+        async inviteClaims(): Promise<RemoteInviteClaim[]> {
+          return check(await client.rpc('remote_host_invite_claims', scope));
+        },
+        async finishInviteClaim(id: string, accepted: boolean): Promise<void> {
+          check(await client.rpc('remote_host_finish_invite_claim', { ...scope, claim_id: id, accepted }));
+        },
         async sendInviteAnswer(id: string, description: string): Promise<void> {
           check(await client.rpc('remote_host_send_answer', { ...scope, request_id: id, description }));
+        },
+        async relayCredentials(grantId: string, signal: AbortSignal): Promise<RemoteRelayCredentials | null> {
+          return check(await client.rpc('remote_host_relay_credentials', { ...scope, grant_id: grantId }).abortSignal(signal));
         },
         async saveRole(role: RemoteRoleInput): Promise<void> {
           check(await client.rpc('remote_host_save_role', { ...scope, role: {
@@ -200,7 +217,7 @@ export class InviteMailboxError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) { super(message); }
 }
 
-function checkMailbox<T>(result: { data: T | null; status: number; error: { code: string; message: string } | null }): T {
+export function checkMailbox<T>(result: { data: T | null; status: number; error: { code: string; message: string } | null }): T {
   if (result.error) throw new InviteMailboxError(result.status, result.error.code, result.error.message);
   return result.data as T;
 }
@@ -208,10 +225,20 @@ function checkMailbox<T>(result: { data: T | null; status: number; error: { code
 /** A separate client sends the publishable key only, even when this browser also has a signed-in account. */
 export function createInviteAccess(client: SupabaseClient) {
   return {
-    async claim(token: string, hostKey: string, deviceKey: string, credential: string): Promise<RemoteJoined> {
-      return check(await client.rpc('remote_claim_invite', {
-        invite_token: token, expected_host_key: hostKey, client_key: deviceKey, credential,
-      }));
+    async claim(token: string, hostKey: string, deviceKey: string, credential: string, proof: string): Promise<RemoteJoined> {
+      const signal = AbortSignal.timeout(35_000);
+      const scope = { invite_token: token, expected_host_key: hostKey, client_key: deviceKey, credential };
+      const start = checkMailbox<RemoteJoined | null>(await client.rpc('remote_claim_invite', { ...scope, device_proof: proof }).abortSignal(signal));
+      if (start) return start;
+      while (!signal.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (signal.aborted) break;
+        const status = await client.rpc('remote_invite_claim_status', scope).abortSignal(signal);
+        if (signal.aborted) break;
+        const result = checkMailbox<RemoteJoined | null>(status);
+        if (result) return result;
+      }
+      throw new Error('The receiver did not accept the invite in time. Keep sharing on and try again.');
     },
     async sendOffer(credential: string, requestId: string, description: string, signal?: AbortSignal): Promise<void> {
       const request = client.rpc('remote_send_invite_offer', { credential, request_id: requestId, description });
@@ -224,6 +251,9 @@ export function createInviteAccess(client: SupabaseClient) {
     async presence(credential: string, signal?: AbortSignal): Promise<boolean | null> {
       const request = client.rpc('remote_invite_presence', { credential });
       return checkMailbox(await (signal ? request.abortSignal(signal) : request));
+    },
+    async relayCredentials(receiver: string, credential: string, signal: AbortSignal): Promise<RemoteRelayCredentials | null> {
+      return check(await client.rpc('remote_invite_relay_credentials', { receiver, credential }).abortSignal(signal));
     },
   };
 }
