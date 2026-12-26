@@ -15,7 +15,11 @@ test('LAN reconnects after a dropped peer and reload; Forget, sharing off, and a
   const [host, client] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`)]);
   let offers = 0;
   let failOnce = false;
+  let relayRequests = 0;
   client.context.on('request', (request) => { if (request.url().endsWith('/lan-pair/offer')) offers++; });
+  for (const { context } of [host, client]) context.on('request', (request) => {
+    if (request.url().endsWith('_relay_credentials')) relayRequests++;
+  });
   try {
     const { invite } = await pair(host.page, client.page, 'Listener', 'LAN phone', false, 2);
     const issued = host.page.getByRole('table', { name: 'Open invites' });
@@ -71,6 +75,7 @@ test('LAN reconnects after a dropped peer and reload; Forget, sharing off, and a
     await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
     expect(offers).toBe(7);
     await expect(issued).toContainText('1/2');
+    expect(relayRequests).toBe(0);
   } finally { await Promise.all([host.context.close(), client.context.close()]); }
 });
 
@@ -179,10 +184,16 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
   const name = 'Reconnect receiver';
   let claims = 0;
   let offers = 0;
+  let clientRelayRequests = 0;
+  let hostRelayRequests = 0;
   let failNext = false;
   client.context.on('request', (request) => {
     if (request.url().endsWith('/rpc/remote_claim_invite')) claims++;
     if (request.url().endsWith('/rpc/remote_send_invite_offer')) offers++;
+    if (request.url().endsWith('/rpc/remote_invite_relay_credentials')) clientRelayRequests++;
+  });
+  host.context.on('request', (request) => {
+    if (request.url().endsWith('/rpc/remote_host_relay_credentials')) hostRelayRequests++;
   });
   try {
     await host.page.getByRole('tab', { name: 'Share' }).click();
@@ -195,6 +206,13 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     const link = await host.page.getByLabel('Invite link', { exact: true }).inputValue();
     await client.page.evaluate((hash) => { location.hash = hash; }, new URL(link).hash);
     await expectConnected(client.page, host.page);
+    // The database has no relay configured. Both sides have still connected directly.
+    expect(clientRelayRequests).toBe(1);
+    expect(hostRelayRequests).toBe(1);
+
+    // Older backends may not have the RPC and a deployed issuer can fail independently of signaling.
+    await client.page.route('**/rpc/remote_invite_relay_credentials', (route) => route.fulfill({ status: 404 }));
+    await host.page.route('**/rpc/remote_host_relay_credentials', (route) => route.fulfill({ status: 503 }));
 
     await client.page.route('**/rpc/remote_send_invite_offer', async (offer) => {
       if (failNext) { failNext = false; await offer.fulfill({ status: 503, json: { message: 'Test outage' } }); }
@@ -206,6 +224,8 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     await expectConnected(client.page, host.page);
     expect(claims).toBe(1);
     expect(offers).toBe(3);
+    expect(clientRelayRequests).toBe(3);
+    expect(hostRelayRequests).toBe(2);
     await expect(host.page.getByRole('table', { name: 'Internet invites' })).toContainText('1/1');
     const grant = host.page.getByRole('table', { name: 'Invite devices' }).getByRole('row').nth(1);
     await expect(grant).toContainText('Listener');
@@ -297,11 +317,16 @@ test('a No expiry internet invite stays parked offline, never stops locally, and
     await forceTransportFailure(client.page);
     const offline = client.page.getByText(`This device is offline. Waiting to reconnect to ${name}.`);
     await expect(offline).toBeVisible();
-    await client.page.clock.fastForward(400 * 86_400_000);
+    // Advance the client wall clock while parked, then restore it before WebRTC reconnects.
+    // Playwright's fastForward truncates large deltas and also advances timers relative to the host.
+    const now = await client.page.evaluate(() => Date.now());
+    await client.page.clock.setSystemTime(now + 400 * 86_400_000);
+    await client.page.evaluate(() => document.dispatchEvent(new Event('resume')));
     await expect(offline).toBeVisible();
     await expect(client.page.getByRole('alert')).toHaveCount(0);
     expect(offers).toBe(1);
 
+    await client.page.clock.setSystemTime(now);
     await signalNetwork(client.page, true);
     await expectConnected(client.page, host.page);
     expect(offers).toBe(2);
@@ -331,6 +356,8 @@ test('parked internet access stops locally at its effective expiry', async ({ br
   let offers = 0;
   client.context.on('request', (request) => { if (request.url().endsWith('/rpc/remote_send_invite_offer')) offers++; });
   try {
+    // Install before claiming access, so the expiration timer is created on the virtual clock.
+    await client.page.clock.install();
     await host.page.getByRole('tab', { name: 'Share' }).click();
     await host.page.getByLabel('Internet receiver name').fill(name);
     await host.page.getByRole('button', { name: 'Register this receiver' }).click();
@@ -346,7 +373,6 @@ test('parked internet access stops locally at its effective expiry', async ({ br
     const { expires_at } = await (await claimed).json() as { expires_at: string };
     expect(Number.isFinite(Date.parse(expires_at))).toBe(true);
     await expectConnected(client.page, host.page);
-    await client.page.clock.install();
     await signalNetwork(client.page, false);
     await forceTransportFailure(client.page);
     await expect(client.page.getByText(/This device is offline/)).toBeVisible();

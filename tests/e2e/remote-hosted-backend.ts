@@ -8,6 +8,13 @@ export async function hostedTestBackend() {
   await db.exec('set role anon');
   return {
     close: () => db.close(),
+    async approveRelay(receiverName: string) {
+      await db.transaction(async (tx) => {
+        await tx.exec('set local role none');
+        await tx.query('insert into remote_relay_private.config (hostname, auth_secret) values ($1, $2)', ['relay.example.test', 't'.repeat(43)]);
+        await tx.query('insert into remote_relay_private.receivers (server_id) select id from public.remote_servers where name = $1', [receiverName]);
+      });
+    },
     intercept: async (context: BrowserContext) => {
       await context.route('https://dsdweb-rpc.test/**', async (route) => {
         const path = new URL(route.request().url()).pathname;

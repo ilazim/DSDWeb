@@ -287,11 +287,14 @@ export class HostService {
    * Answers offers that arrive through a signaling adapter (internet mode). The adapter checked that the offer was signed by the
    * device key it names and says which account channel or invite grant it came from. The offer is answered only if `directory`
    * has that key for the signaling sender. The device is then in the local member store (with the directory's role
-   * and expiry), and the connection still has to pass the signed handshake in `attach`. Returns a function that stops listening.
+   * and expiry), and the connection still has to pass the signed handshake in `attach`. The optional TURN lookup runs only
+   * after the offer is admitted. Returns a function that stops listening.
    */
-  serveSignaling(adapter: SignalingAdapter, directory: DirectorySource): () => void {
+  serveSignaling(adapter: SignalingAdapter, directory: DirectorySource,
+    relay?: (entry: DirectoryEntry, signal: AbortSignal) => Promise<RTCIceServer | undefined>): () => void {
     this.#directory = directory;
-    let listening = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     const stop = adapter.listen(async (offer, from) => {
       const reject = (reason: string): never => {
         this.#log({ type: 'pair_rejected', ...(from ? { clientKey: from.clientKey } : {}), reason });
@@ -316,14 +319,17 @@ export class HostService {
         this.#applyRole(live, role);
       }
       this.#changed();
-      const { answer, link } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, ...this.#options.peer });
+      const relayServer = relay ? await relay(entry, signal) : undefined;
+      signal.throwIfAborted();
+      if (!this.#enabled) return reject('Sharing is off.');
+      const { answer, link } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer });
       void link.then((open) => {
-        if (listening) this.attach(open, from.clientKey, entry.userId);
+        if (!signal.aborted) this.attach(open, from.clientKey, entry.userId);
         else open.close();
       }, () => undefined);
       return answer;
     });
-    return () => { listening = false; stop(); };
+    return () => { controller.abort(); stop(); };
   }
   /**
    * Starts serving an open link. Only `expectedKey` is let in: the device that was approved. The role is read from the
