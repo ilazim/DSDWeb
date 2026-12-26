@@ -1,17 +1,18 @@
 # Headless receiver CLI
 
-`dsdweb-headless` runs one foreground `dsd-neo` decoder on Windows or Linux. It receives from one named RTL-SDR or replays a local discriminator WAV or I/Q capture. It opens no network listener: the decoder's TCP API and uploads are disabled, and inherited `DSD_NEO_*` settings are cleared. Use a trusted local config and decoder executable.
+`dsdweb-headless` runs one foreground `dsd-neo` decoder on Windows or Linux. It receives from one named RTL-SDR or replays a local discriminator WAV or I/Q capture. Decoder uploads are disabled and inherited `DSD_NEO_*` settings are cleared. The decoder API is off in normal runs; the optional local telemetry mode uses an authenticated IPv4 loopback connection. Use a trusted local config and decoder executable.
 
 ## Build
 
 Use Rust 1.74 or later. From the repository root:
 
 ```sh
+cargo fetch --locked --manifest-path server/Cargo.toml
 cargo build --release --locked --offline --manifest-path server/Cargo.toml
 cargo test --locked --offline --manifest-path server/Cargo.toml
 ```
 
-This builds the Rust CLI without downloading dependencies. Separately, use the native **DSD-neo v2.14.1** build at the repository's `third_party/dsd-neo` pin (`da2d7fdfbd1d994d9ad3a364a18a981f1afe95b6`). Keep the native Windows release's DLLs alongside `dsd-neo.exe`; on Linux point `decoder` to the native executable or the extracted release's `AppRun` with its library tree. The native release or build supplies the decoder and its platform dependencies; the Rust CLI does not install them or verify their provenance. Source builds for `receive` need RTL-SDR support. The Linux release may also require host `libusb-1.0.so.0`.
+Run `cargo fetch` once to populate the local Cargo cache; the build and tests then work offline. Separately, use the native **DSD-neo v2.14.1** build at the repository's `third_party/dsd-neo` pin (`da2d7fdfbd1d994d9ad3a364a18a981f1afe95b6`). Keep the native Windows release's DLLs alongside `dsd-neo.exe`; on Linux point `decoder` to the native executable or the extracted release's `AppRun` with its library tree. The native release or build supplies the decoder and its platform dependencies; the Rust CLI does not install them or verify their provenance. Source builds for `receive` need RTL-SDR support. The Linux release may also require host `libusb-1.0.so.0`.
 
 ## Receive with a named RTL-SDR
 
@@ -56,6 +57,27 @@ server/target/release/dsdweb-headless replay --config replay.conf --pcm voice.pc
 ```
 
 `--pcm <new-file>` works with `replay` and `receive` and writes the decoder's raw audio to a new file. The path is relative to the shell's working directory; an existing file is never overwritten. Receive retries append to the same open file, with no silence or timestamps added for gaps. Audio is discarded when the flag is omitted. P25 Phase 1 produces 8 kHz signed 16-bit little-endian mono PCM; DMR produces 8 kHz signed 16-bit little-endian interleaved stereo. For `auto`, the file carries the decoder preset's native output without conversion or a format header. Files can be empty or partial if there was no decoded audio, startup failed, or the session ended early. A successful exit alone does not imply voice was decoded.
+
+## Local telemetry for a host process
+
+```sh
+server/target/release/dsdweb-headless replay --config replay.conf --telemetry
+```
+
+`--telemetry` also works with `receive`. Launch the CLI as a local child process and continuously drain stdout for newline-delimited `health` and `live` (`status` and `call`) messages using [`packages/remote/src/protocol.ts`](../packages/remote/src/protocol.ts). A `health.up` value indicates fresh authenticated decoder status; it does not mean there is RF or voice. The feed clears on teardown and labels receiver retries. The native API can miss short, unpaced WAV runs; use real-time I/Q replay to test live messages.
+
+In this mode the Rust CLI opens only the native decoder's authenticated loopback telemetry subscription. It allocates a fresh local port and OS-random credential for each child, requires authenticated native protocol 1, and does not forward commands, raw decoder output, or the credential. The stdout stream is for a local parent process, not a network endpoint. Treat its call activity summaries as local only: the pinned native API's `enc:false` covers both unknown and clear calls, so call identities are removed and unresolved verdicts remain `null`. The existing Remote role filter denies unresolved and unauthorized call metadata. `--telemetry` and `--pcm` cannot be combined; this mode neither reads PCM nor grants audio rights.
+
+From a checkout with the normal pnpm dependencies installed, run the schema and role-filter smoke against the pinned clear P25 fixture (use the `.exe` path on Windows):
+
+```sh
+corepack pnpm --package=esbuild@0.27.7 dlx esbuild server/smoke-telemetry.ts \
+  --bundle --platform=node --outfile=build/headless-smoke-telemetry.cjs
+node build/headless-smoke-telemetry.cjs server/target/release/dsdweb-headless \
+  /opt/dsd-neo/dsd-neo third_party/dsd-neo/tests/fixtures/iq
+```
+
+The telemetry feed is a boundary for a future host. It does not accept unified invites, answer the LAN bridge, or open WebRTC channels. A host still needs to reuse the existing invite admission and signed device session, persist and revoke membership, and connect and test against the released clients. Audio requires a native per-frame boundary that identifies a call and distinguishes explicitly clear audio from unknown audio before applying the role policy and sending Opus. The mixed local PCM file is not that boundary.
 
 ## Stop and verify
 

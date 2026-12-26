@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::fs::{File, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::{
     config::{Config, Input},
-    shutdown,
+    shutdown, telemetry,
 };
 
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,7 +29,13 @@ pub enum Action {
     Receive,
 }
 
-pub fn run(config: &Config, action: Action, pcm: Option<&Path>) -> Result<ExitCode, String> {
+pub enum Output {
+    Quiet,
+    Pcm(PathBuf),
+    Telemetry,
+}
+
+pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, String> {
     let (timeout, success) = match action {
         Action::Check => (Some(PREFLIGHT_TIMEOUT), "Decoder CLI preflight passed."),
         Action::Replay => (config.timeout, "Decoder replay exited successfully."),
@@ -39,29 +45,62 @@ pub fn run(config: &Config, action: Action, pcm: Option<&Path>) -> Result<ExitCo
         return Ok(ExitCode::from(130));
     }
     let started = Instant::now();
-    let output = pcm.map(open_pcm).transpose()?;
+    let telemetry_input = matches!(output, Output::Telemetry).then_some(match config.input {
+        Input::Iq(_) => "iq",
+        Input::Rtl(_) => "rtl-sdr",
+        Input::Wav(_) => "wav",
+    });
+    let pcm = match output {
+        Output::Pcm(path) => Some(open_pcm(&path)?),
+        _ => None,
+    };
     let backoff = if matches!(action, Action::Receive) {
         &RECEIVE_BACKOFF[..]
     } else {
         &[]
     };
-    let result = supervise(started, timeout, backoff, || {
-        let mut command = decoder_command(config, output.is_some());
+    if let Some(input) = telemetry_input {
+        telemetry::health(input, false, None)?;
+    }
+    let result = supervise_decoder(started, timeout, backoff, telemetry_input, || {
+        let mut command = decoder_command(config, pcm.is_some());
+        let mut endpoint = None;
         if matches!(action, Action::Check) {
-            command.arg("--print-config").stdout(Stdio::null());
-        } else if let Some(file) = &output {
-            command.stdout(
+            command
+                .args(["--api", "0", "--print-config"])
+                .stdout(Stdio::null());
+        } else if let Some(file) = &pcm {
+            command.args(["--api", "0"]).stdout(
                 file.try_clone()
                     .map_err(|err| format!("cannot share PCM output: {err}"))?,
             );
+        } else if telemetry_input.is_some() {
+            command.stdout(Stdio::null());
+            // Unlike normal CLI runs, do not forward any native text to the local host adapter.
+            command.stderr(Stdio::null());
+            endpoint = Some(telemetry::Endpoint::new(&mut command)?);
+        } else {
+            command.args(["--api", "0"]);
         }
-        command
+        let child = command
             .spawn()
-            .map_err(|err| format!("cannot start decoder {}: {err}", config.decoder.display()))
-    })?;
+            .map_err(|err| format!("cannot start decoder {}: {err}", config.decoder.display()))?;
+        Ok((child, endpoint))
+    });
+    if let Some(input) = telemetry_input {
+        let failed = (matches!(action, Action::Receive) && result.is_err()).then_some("failed");
+        let output_result = telemetry::clear(input, failed);
+        // A disconnected parent can't read the last line. Keep the original failure if it caused shutdown.
+        if result.is_ok() {
+            output_result?;
+        }
+    }
+    let result = result?;
     match result {
         SessionEnd::Completed => {
-            println!("{success}");
+            if telemetry_input.is_none() {
+                println!("{success}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         SessionEnd::Interrupted => {
@@ -87,11 +126,24 @@ enum SessionEnd {
     Interrupted,
 }
 
+#[cfg(test)]
 fn supervise(
     started: Instant,
     timeout: Option<Duration>,
     backoff: &[Duration],
     mut spawn: impl FnMut() -> Result<Child, String>,
+) -> Result<SessionEnd, String> {
+    supervise_decoder(started, timeout, backoff, None, || {
+        spawn().map(|child| (child, None))
+    })
+}
+
+fn supervise_decoder(
+    started: Instant,
+    timeout: Option<Duration>,
+    backoff: &[Duration],
+    telemetry_input: Option<&'static str>,
+    mut spawn: impl FnMut() -> Result<(Child, Option<telemetry::Endpoint>), String>,
 ) -> Result<SessionEnd, String> {
     let mut retries = backoff.iter().copied().enumerate();
     loop {
@@ -101,9 +153,23 @@ fn supervise(
         if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
             return Err(timeout_error(limit));
         }
-        let mut decoder = Decoder(Some(spawn()?));
-        match decoder.wait(started, timeout) {
-            Ok(Outcome::Exited(status)) if status.success() => return Ok(SessionEnd::Completed),
+        let (child, endpoint) = spawn()?;
+        let mut decoder = Decoder(Some(child));
+        let mut feed = endpoint
+            .zip(telemetry_input)
+            .map(|(endpoint, input)| telemetry::Feed::new(endpoint, input));
+        let wait = decoder.wait(started, timeout, feed.as_mut());
+        match wait {
+            Ok(Outcome::Exited(status)) if status.success() => {
+                if let Some(feed) = &mut feed {
+                    // Drain any last frames already delivered to the socket before the native exit.
+                    feed.poll()?;
+                    if !feed.ready() {
+                        return Err("decoder exited before private telemetry became ready".into());
+                    }
+                }
+                return Ok(SessionEnd::Completed);
+            }
             Ok(Outcome::Exited(status)) => {
                 // The pinned decoder uses exit 1 for terminal USB failures. Startup failures
                 // can share that exit code, so retry them under the same finite budget.
@@ -116,6 +182,10 @@ fn supervise(
                         backoff.len()
                     ));
                 };
+                drop(feed);
+                if let Some(input) = telemetry_input {
+                    telemetry::clear(input, Some("retrying"))?;
+                }
                 eprintln!(
                     "dsdweb-headless: decoder failed ({status}); retry {}/{} in {} ms with the same RTL-SDR serial and settings",
                     retry + 1,
@@ -169,7 +239,7 @@ fn decoder_command(config: &Config, pcm: bool) -> Command {
         }
     }
     command.env("DSD_NEO_NO_BOOTSTRAP", "1");
-    command.args(["--api", "0", "--frontend", "none", "--rdio-mode", "off"]);
+    command.args(["--frontend", "none", "--rdio-mode", "off"]);
     let output = if pcm { "-" } else { "null" };
     command.args([config.mode.argument(), "-o", output]);
     match &config.input {
@@ -205,7 +275,12 @@ fn stop_after_error(decoder: &mut Decoder, error: String) -> String {
 }
 
 impl Decoder {
-    fn wait(&mut self, started: Instant, timeout: Option<Duration>) -> Result<Outcome, String> {
+    fn wait(
+        &mut self,
+        started: Instant,
+        timeout: Option<Duration>,
+        mut feed: Option<&mut telemetry::Feed>,
+    ) -> Result<Outcome, String> {
         loop {
             if shutdown::requested() {
                 return Ok(Outcome::Interrupted);
@@ -220,6 +295,30 @@ impl Decoder {
                     return Ok(Outcome::TimedOut(limit));
                 }
                 delay = delay.min(remaining);
+            }
+            if let Some(feed) = &mut feed {
+                let feed_result = feed.poll();
+                if feed_result.is_err() || feed.ended() {
+                    // A terminal receiver failure can close its telemetry socket just before
+                    // exiting. Give the decoder a bounded chance to report that exit for retry.
+                    if shutdown::requested() {
+                        return Ok(Outcome::Interrupted);
+                    }
+                    let grace = timeout.map_or(Duration::from_millis(250), |limit| {
+                        Duration::from_millis(250).min(limit.saturating_sub(started.elapsed()))
+                    });
+                    if let Some(status) = self.wait_for_exit(grace)? {
+                        return Ok(Outcome::Exited(status));
+                    }
+                    if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
+                        return Ok(Outcome::TimedOut(limit));
+                    }
+                    feed_result?;
+                    return Err(
+                        "private decoder telemetry closed while the decoder was still running"
+                            .into(),
+                    );
+                }
             }
             thread::sleep(delay);
         }
@@ -236,15 +335,15 @@ impl Decoder {
         Ok(status)
     }
 
-    fn wait_for_stop(&mut self, limit: Duration) -> Result<bool, String> {
+    fn wait_for_exit(&mut self, limit: Duration) -> Result<Option<ExitStatus>, String> {
         let started = Instant::now();
         loop {
-            if self.poll()?.is_some() {
-                return Ok(true);
+            if let Some(status) = self.poll()? {
+                return Ok(Some(status));
             }
             let remaining = limit.saturating_sub(started.elapsed());
             if remaining.is_zero() {
-                return Ok(false);
+                return Ok(None);
             }
             thread::sleep(POLL_INTERVAL.min(remaining));
         }
@@ -256,13 +355,13 @@ impl Decoder {
             shutdown::request_decoder_stop(self.0.as_ref().expect("decoder is still owned"));
             // On Windows a Ctrl+C in the same console can already have reached the decoder.
             // Poll briefly before force-terminating; on a programmatic parent-only event it may not exit first.
-            if matches!(self.wait_for_stop(STOP_GRACE), Ok(true)) {
+            if matches!(self.wait_for_exit(STOP_GRACE), Ok(Some(_))) {
                 return Ok(());
             }
         }
         let child = self.0.as_mut().expect("decoder is still owned");
         let kill = child.kill();
-        if self.wait_for_stop(REAP_TIMEOUT)? {
+        if self.wait_for_exit(REAP_TIMEOUT)?.is_some() {
             return Ok(());
         }
         match kill {
@@ -396,7 +495,7 @@ mod tests {
         let started = Instant::now();
         let mut decoder = Decoder(Some(child));
         let limit = Duration::from_millis(100);
-        let result = decoder.wait(started, Some(limit));
+        let result = decoder.wait(started, Some(limit), None);
         if decoder.0.is_some() {
             decoder.stop(false).unwrap();
         }

@@ -3,6 +3,7 @@
 mod config;
 mod decoder;
 mod shutdown;
+mod telemetry;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -11,11 +12,13 @@ use config::{Config, Input};
 
 const USAGE: &str = "Usage: dsdweb-headless check --config <file>
        dsdweb-headless <replay|receive> --config <file> [--pcm <new-file>]
+       dsdweb-headless <replay|receive> --config <file> --telemetry
 
   check    Validate the source and ask the decoder to parse its options, without starting reception.
   replay   Run one local WAV or I/Q capture and exit at EOF.
   receive  Run one foreground RTL-SDR session; retry native receiver failures on the same serial.
   --pcm    Write raw decoded audio to a new file; audio is discarded by default.
+  --telemetry  Pipe receiver health, status and call state as Remote v3 JSON lines (no audio).
 
 Configuration: UTF-8 text, one key=value per line; # starts a comment line.
   decoder          Path to a trusted native dsd-neo executable from the pinned submodule.
@@ -31,7 +34,7 @@ Relative configuration paths resolve from that file's directory; --pcm is relati
 
 fn run() -> Result<ExitCode, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (verb, path, pcm) = match args.as_slice() {
+    let (verb, path, output) = match args.as_slice() {
         [arg] if arg == "--help" || arg == "-h" => {
             println!("{USAGE}");
             return Ok(ExitCode::SUCCESS);
@@ -43,14 +46,21 @@ fn run() -> Result<ExitCode, String> {
         [verb, flag, path]
             if flag == "--config" && (verb == "check" || verb == "replay" || verb == "receive") =>
         {
-            (verb, path, None)
+            (verb, path, decoder::Output::Quiet)
         }
         [verb, flag, path, output_flag, output]
             if flag == "--config"
                 && output_flag == "--pcm"
                 && (verb == "replay" || verb == "receive") =>
         {
-            (verb, path, Some(PathBuf::from(output)))
+            (verb, path, decoder::Output::Pcm(PathBuf::from(output)))
+        }
+        [verb, flag, path, output_flag]
+            if flag == "--config"
+                && output_flag == "--telemetry"
+                && (verb == "replay" || verb == "receive") =>
+        {
+            (verb, path, decoder::Output::Telemetry)
         }
         _ => {
             eprintln!("{USAGE}");
@@ -67,7 +77,7 @@ fn run() -> Result<ExitCode, String> {
         _ => return Err("replay requires source=wav or source=iq".into()),
     };
     shutdown::install()?;
-    decoder::run(&config, action, pcm.as_deref())
+    decoder::run(&config, action, output)
 }
 
 fn main() -> ExitCode {
