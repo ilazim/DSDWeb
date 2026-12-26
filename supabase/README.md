@@ -69,7 +69,8 @@ The unit suite applies the migration to embedded PostgreSQL (PGlite) with a stub
 ## Remote access (internet mode)
 
 The unified mailbox migration (`20261222000100_receiver_mailbox.sql`) and legacy invite claim-proof
-change are separate rollouts. The mailbox migration does not change legacy claim RPCs. If the
+change are separate rollouts. The mailbox migration preserves legacy claim RPCs but replaces
+`remote_mint_relay` on the shared backend; the preview issuance switch controls only the web build. If the
 claim-proof migration is approved later, publish a compatible web host and Android release before
 enforcing the new-claim requirement. In particular, Android 0.3.0 can still use saved legacy grants
 after the proposed migration, but its old four-argument RPC cannot claim a new legacy grant. Tell

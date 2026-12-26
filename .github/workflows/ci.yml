@@ -150,8 +150,28 @@ jobs:
         env:
           VITE_DSDWEB_INTERNET: ${{ (github.ref == 'refs/heads/remote-access' || github.ref == 'refs/heads/fix/radio-qa') && 'on' || 'off' }}
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
+          # Set to 'on' only in a reviewed preview activation after verifying the shared mailbox migration.
+          DSDWEB_PREVIEW_UNIFIED_INVITES: 'off'
         run: |
           project=$(sed -n 's#^VITE_SUPABASE_URL=https://\([a-z0-9]*\)\..*#\1#p' apps/web/.env.production)
+          export VITE_DSDWEB_UNIFIED_INVITES=off
+          if [ "$GITHUB_REF" = refs/heads/remote-access ] && [ "$DSDWEB_PREVIEW_UNIFIED_INVITES" = on ]; then
+            url=$(sed -n 's/^VITE_SUPABASE_URL=//p' apps/web/.env.production)
+            key=$(sed -n 's/^VITE_SUPABASE_ANON_KEY=//p' apps/web/.env.production)
+            if ! [[ "$url" =~ ^https://[a-z0-9]{20}\.supabase\.co$ && "$key" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]]; then
+              echo 'Configure the preview Supabase origin and browser publishable key.' >&2
+              exit 1
+            fi
+            # The RPC returns before any writes for this invalid input.
+            if ! probe=$(curl --fail --silent --max-time 10 --write-out '\n%{http_code}' -H "apikey: $key" \
+              -H 'Content-Type: application/json' --data '{"receiver":"00000000-0000-0000-0000-000000000000","host_key":"","invite_token":"","credential":"","use_relay":false}' \
+              "$url/rest/v1/rpc/remote_receiver_open_attempt") || [ "$probe" != $'null\n200' ]; then
+              echo 'The configured shared database did not return HTTP 200 and JSON null from the receiver mailbox probe.' >&2
+              exit 1
+            fi
+            export VITE_DSDWEB_UNIFIED_INVITES=on
+            export VITE_DSDWEB_PUBLIC_APP_URL=https://dsdweb-preview.lazim99.workers.dev/
+          fi
           if [ "$VITE_DSDWEB_INTERNET" = off ] && [ "$VITE_DSDWEB_ACCOUNTS" = off ]; then rm apps/web/.env.production; fi
           pnpm build
           if [ "$VITE_DSDWEB_INTERNET" = off ] && [ "$VITE_DSDWEB_ACCOUNTS" = off ] && [ -n "$project" ] && grep -rq "$project" apps/web/dist; then

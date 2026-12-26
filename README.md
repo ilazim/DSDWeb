@@ -44,7 +44,7 @@ maintained on `main`; this branch does not contain `docs/guide`.
 invited devices try the local network first, then the hosted route — instead of separate LAN and
 internet invites. The internet route needs the receiver mailbox migration and a configured public
 app URL for hosted invite links. Preview issuance defaults to off and can be enabled after the
-mailbox migration using the [preview rollout procedure](apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback).
+authorized shared mailbox migration using the [preview rollout procedure](apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback).
 Existing hosted receiver invites still work with issuance off.
 
 Both modes pin the host public key ([#68](https://github.com/ilazim/DSDWeb/pull/68)) and carry radio
