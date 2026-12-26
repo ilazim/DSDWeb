@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { rootCertificates } from 'node:tls';
+import { promisify } from 'node:util';
 
 const launcher = new URL('./receiver-host.mjs', import.meta.url);
 const mockWorker = `
@@ -19,7 +20,9 @@ const mockWorker = `
 
   const children = [];
   for (let i = 0; i < 2; i++) {
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      detached: i === 0 && process.env.TEST_DETACHED_BROWSER === '1', stdio: 'ignore',
+    });
     await once(child, 'spawn');
     children.push(child);
   }
@@ -79,14 +82,16 @@ async function assertStopped(pid) {
   assert.fail(`Mock process ${pid} is still running`);
 }
 
-async function fixture(t, { stuck = false, duringStartup = false } = {}) {
-  const root = await mkdtemp(join(process.env.DSDWEB_TEST_TMP ?? tmpdir(), 'dsdweb-stop-'));
+async function fixture(t, { stuck = false, duringStartup = false, rootDir } = {}) {
+  const root = rootDir ?? await mkdtemp(join(process.env.DSDWEB_TEST_TMP ?? tmpdir(), 'dsdweb-stop-'));
   const state = join(root, 'state');
   const entry = join(root, 'receiver-host.mjs');
   const config = join(root, 'host.json');
   const children = [];
+  const cleanup = [];
   let pids = [];
   t.after(async () => {
+    await Promise.all(cleanup.map((stop) => stop()));
     // The Linux worker starts a separate process group from the supervisor.
     if (pids.length && children.some((child) => child.exitCode === null && child.signalCode === null)) killTree(pids[0]);
     for (const child of children) {
@@ -119,7 +124,7 @@ async function fixture(t, { stuck = false, duringStartup = false } = {}) {
     pids = (await readEventually(join(state, 'pids'))).split(' ').map(Number);
     return { ...service, pids };
   };
-  return { state, run, serve, config };
+  return { state, run, serve, config, entry, cleanup };
 }
 
 // Each case has its own directory and mock process tree; no network, browser or receiver is used.
@@ -142,10 +147,10 @@ for (const external of [false, true]) {
       const stop = external ? undefined : run('stop', state);
       if (external) await writeFile(join(state, 'stop.request'), '');
       await readEventually(join(state, 'stop-consumed'));
-      if (stop) assert.equal(await stop.exited, 0);
+      if (stop) assert.equal(await stop.exited, 1);
       assert.equal(await service.exited, 1);
       for (const pid of service.pids) await assertStopped(pid);
-      await assert.rejects(access(join(state, 'host.lock')), { code: 'ENOENT' });
+      await access(join(state, 'host.lock'));
     });
 }
 
@@ -158,3 +163,75 @@ test('a stale worker stop request cannot start a host', { timeout: 6000 }, async
   await assert.rejects(access(join(state, 'pids')), { code: 'ENOENT' });
   await assert.rejects(access(join(state, 'host.lock')), { code: 'ENOENT' });
 });
+
+test('a standalone crash leaves its profile and exclusive lock intact', { timeout: 6000 }, async (t) => {
+  const { state, run, serve, config } = await fixture(t);
+  const profile = join(state, 'chromium-profile');
+  const binding = join(state, 'host-profile.json');
+  await mkdir(profile);
+  await writeFile(binding, 'durable identity');
+  await writeFile(join(profile, 'grants'), 'active and revoked grants');
+  const service = await serve();
+  try {
+    assert.equal(await run('serve', config).exited, 1);
+    service.child.kill('SIGKILL');
+    await service.exited;
+    assert.equal(await run('serve', config).exited, 1);
+    assert.equal(await readFile(binding, 'utf8'), 'durable identity');
+    assert.equal(await readFile(join(profile, 'grants'), 'utf8'), 'active and revoked grants');
+    await access(join(state, 'host.lock'));
+  } finally {
+    killTree(service.pids[0]);
+    for (const pid of service.pids) await assertStopped(pid);
+  }
+});
+
+// Opt in on a disposable systemd 255 / cgroup v2 host with root and an existing nobody user.
+// The transient unit uses dummy processes and writable local temporary state; it installs nothing.
+test('systemd restarts only after containing a crashed supervisor and its descendants',
+  { skip: process.platform !== 'linux' || process.env.DSDWEB_TEST_SYSTEMD_CRASH !== '1', timeout: 15_000 }, async (t) => {
+    const exec = promisify(execFile);
+    const systemctl = (...args) => exec('/usr/bin/systemctl', args, { timeout: 4000 });
+    const root = await mkdtemp(join(process.env.DSDWEB_TEST_TMP ?? tmpdir(), 'dsdweb-crash-'));
+    const unit = `${root.split('/').at(-1)}.service`;
+    const { state, config, entry, run, cleanup } = await fixture(t, { rootDir: root });
+    const binding = join(state, 'host-profile.json');
+    const profile = join(state, 'chromium-profile');
+    await mkdir(profile);
+    await writeFile(binding, 'durable identity');
+    await writeFile(join(profile, 'grants'), 'active and revoked grants');
+    await exec('/usr/bin/chown', ['-R', 'nobody:nogroup', root]);
+    await exec('/usr/bin/systemd-run', ['--collect', '--quiet', `--unit=${unit}`, '--uid=nobody',
+      '--property=Type=exec', '--property=NoNewPrivileges=yes', '--property=KillMode=mixed',
+      '--property=Restart=on-failure', '--property=RestartSec=1s', '--property=TimeoutStopSec=3s',
+      '--setenv=TEST_DETACHED_BROWSER=1',
+      process.execPath, entry, 'serve', config]);
+    cleanup.push(() => systemctl('stop', unit).catch((error) => { if (error.code !== 5) throw error; }));
+    const pids = join(state, 'pids');
+    const previous = (await readEventually(pids)).split(' ').map(Number);
+    const lock = join(state, 'host.lock');
+    const owner = await readFile(lock, 'utf8');
+    assert.match(owner, /\/system\.slice\/dsdweb-crash-/);
+    await assert.rejects(exec('/usr/sbin/runuser', ['-u', 'nobody', '--', process.execPath, entry, 'serve', config]),
+      { code: 1, stderr: /Host lock is held/ });
+    assert.equal(await readFile(lock, 'utf8'), owner);
+    await writeFile(join(state, 'invite.key'), 'temporary export');
+    await rm(pids);
+    const staleStop = await open(lock, 'r+');
+    try {
+      await systemctl('kill', '--kill-whom=main', '--signal=SIGKILL', unit);
+      const next = (await readEventually(pids)).split(' ').map(Number);
+      assert.notEqual(next[0], previous[0]);
+      await staleStop.write('11', 0);
+      await sleep(200);
+      assert.equal(await readFile(lock, 'utf8'), owner);
+      process.kill(next[0], 0);
+    } finally {
+      await staleStop.close();
+    }
+    for (const pid of previous) await assertStopped(pid);
+    await assert.rejects(access(join(state, 'invite.key')), { code: 'ENOENT' });
+    assert.equal(await readFile(binding, 'utf8'), 'durable identity');
+    assert.equal(await readFile(join(profile, 'grants'), 'utf8'), 'active and revoked grants');
+    assert.equal(await run('stop', state).exited, 0);
+  });

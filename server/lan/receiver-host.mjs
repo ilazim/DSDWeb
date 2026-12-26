@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { spawn } from 'node:child_process';
-import { watch } from 'node:fs';
-import { access, open, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { constants, watch } from 'node:fs';
+import { access, link, lstat, open, readFile, readdir, realpath, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const bin = (name) => join(root, 'bin', name + (process.platform === 'win32' ? '.exe' : ''));
@@ -23,6 +24,11 @@ const runPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const shutdownGrace = 12_000;
 const forceStopTimeout = 4000;
 const shutdownTimeout = shutdownGrace + forceStopTimeout + 2000;
+// Byte zero also stops supervisors from before the ownership record was added.
+const stopOffset = 1;
+const failureOffset = 2;
+const ownerOffset = 3;
+const exec = promisify(execFile);
 const usage = `Usage:
   node receiver-host.mjs serve <host.json>
   node receiver-host.mjs <${verbs.join('|')}> <state-directory>
@@ -90,9 +96,13 @@ async function requestStop(state) {
   if (!lock) return;
   try {
     // Mark this service's lock; the worker can consume stop.request before its parent sees it.
-    await lock.write('1');
+    await lock.write('11', 0);
     const owner = await lock.stat({ bigint: true });
+    const byte = Buffer.alloc(1);
     await waitFor(async () => {
+      if ((await lock.read(byte, 0, 1, failureOffset)).bytesRead && byte[0] === 0x21) {
+        throw new Error('The host process tree could not be confirmed stopped.');
+      }
       const current = await stat(path, { bigint: true }).catch((error) => {
         if (error.code !== 'ENOENT') throw error;
       });
@@ -122,6 +132,95 @@ async function removeScratch(state, run) {
       || (run === undefined ? commandScratch.has(name) || sessionFile : sessionFile && run === session);
     if (!owned) continue;
     await unlink(join(state, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+  }
+}
+
+async function systemdOwner() {
+  if (process.platform !== 'linux' || process.getuid() === 0) return;
+  try {
+    const membership = (await readFile('/proc/self/cgroup', 'utf8')).trim();
+    const group = /^0::(\/system\.slice\/([a-zA-Z0-9_.@-]+\.service))$/.exec(membership);
+    if (!group || (await statfs('/sys/fs/cgroup')).type !== 0x63677270) return; // cgroup v2
+    const [, controlGroup, unit] = group;
+    const directory = join('/sys/fs/cgroup', controlGroup);
+    const { stdout } = await exec('/usr/bin/systemctl', ['show',
+      '--property=MainPID,ControlGroup,Delegate,KillMode,SendSIGKILL,NoNewPrivileges', unit],
+      { timeout: 2000 });
+    const properties = new Map(stdout.trim().split('\n').map((line) => line.split('=')));
+    if (properties.get('MainPID') !== String(process.pid) || properties.get('ControlGroup') !== controlGroup
+      || properties.get('Delegate') !== 'no' || properties.get('SendSIGKILL') !== 'yes' || properties.get('NoNewPrivileges') !== 'yes'
+      || !['mixed', 'control-group'].includes(properties.get('KillMode'))) return;
+    const machine = (await readFile('/etc/machine-id', 'utf8')).trim();
+    if (!/^[a-f0-9]{32}$/.test(machine)) return;
+    return { directory, record: { version: 1, machine, controlGroup } };
+  } catch {
+    // Ordinary foreground operation is still available without recovery support.
+  }
+}
+
+async function acquireGuard(state) {
+  // The stable inode is never unlinked. flock locks the parent's inherited open file description.
+  const guard = await open(join(state, 'host.guard'), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    const info = await guard.stat();
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid() || (info.mode & 0o077)) {
+      throw new Error('Use a private supervisor guard file.');
+    }
+    await new Promise((done, fail) => {
+      const flock = spawn('/usr/bin/flock', ['--nonblock', '--exclusive', '3'], { stdio: ['ignore', 'ignore', 'ignore', guard.fd] });
+      const timeout = setTimeout(() => flock.kill(), 2000);
+      flock.once('error', (error) => { clearTimeout(timeout); fail(error); });
+      flock.once('exit', (code) => {
+        clearTimeout(timeout);
+        if (code === 0) done();
+        else fail(new Error('The supervisor guard is held or unavailable.'));
+      });
+    });
+    return guard;
+  } catch (error) {
+    await guard.close();
+    throw error;
+  }
+}
+
+async function recoverLock(path, { directory, record }) {
+  const info = await lstat(path);
+  if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) || info.size > 1024) return false;
+  const contents = await readFile(path, 'utf8');
+  // Stop requests and shutdown failure occupy separate bytes from the owner record.
+  if (!/^[\x001]{2}[\x00!]/.test(contents) || contents.slice(ownerOffset) !== JSON.stringify(record)) return false;
+  if (!await aloneInCgroup(directory)) return false;
+  await unlink(path);
+  return true;
+}
+
+async function aloneInCgroup(directory) {
+  const [cgroup, members] = await Promise.all([
+    readFile(join(directory, 'cgroup.stat'), 'utf8'), readFile(join(directory, 'cgroup.procs'), 'utf8'),
+  ]);
+  return /^nr_descendants 0$/m.test(cgroup) && members.trim().split('\n').every((pid) => pid === String(process.pid));
+}
+
+async function openHostLock(path, owner, run) {
+  if (!owner) return open(path, 'wx+', 0o600);
+  const pending = join(dirname(path), `run-${run}.stop.pending`);
+  const lock = await open(pending, 'wx+', 0o600);
+  let published = false;
+  try {
+    await lock.writeFile(`\0\0\0${JSON.stringify(owner.record)}`);
+    await lock.sync();
+    // Publish the complete record atomically without replacing an active supervisor's inode.
+    try {
+      await link(pending, path);
+    } catch (error) {
+      if (error.code !== 'EEXIST' || !await recoverLock(path, owner)) throw error;
+      await link(pending, path);
+    }
+    published = true;
+    return lock;
+  } finally {
+    await unlink(pending).catch(() => undefined);
+    if (!published) await lock.close();
   }
 }
 
@@ -169,6 +268,12 @@ async function serve(file) {
 async function supervise(args, env, state, run) {
   const lockPath = join(state, 'host.lock');
   const stopRequest = join(state, 'stop.request');
+  const stopByte = Buffer.alloc(1);
+  const stopMarked = async () => {
+    const { bytesRead } = await lock.read(stopByte, 0, 1, stopOffset);
+    return (bytesRead === 1 && stopByte[0] === 0x31) || (!bytesRead && (await lock.stat()).size === 1);
+  };
+  let guard;
   let lock;
   let mailbox;
   let child;
@@ -176,8 +281,10 @@ async function supervise(args, env, state, run) {
   let watchdog;
   let forceStop;
   let relayStop;
+  let cleanExit = false;
   const killGroup = () => {
     // Bridge and native receiver inherit this Linux process group. Chromium exits when its pipe closes.
+    // Signal only while our own child is still running; after exit its PID could be reused.
     try { process.kill(-child.pid, 'SIGKILL'); }
     catch (error) {
       if (error.code !== 'ESRCH') console.error('Could not terminate the scoped host process group.');
@@ -188,9 +295,10 @@ async function supervise(args, env, state, run) {
     stopRequested = true;
     if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return false;
     watchdog = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
       if (process.platform === 'linux') {
         killGroup();
-      } else if (child.exitCode === null && child.signalCode === null) {
+      } else {
         const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'],
           { windowsHide: true, stdio: 'ignore' });
         forceStop = new Promise((done) => {
@@ -214,17 +322,23 @@ async function supervise(args, env, state, run) {
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   try {
-    lock = await open(lockPath, 'wx+', 0o600).catch((error) => {
-      if (error.code === 'EEXIST') console.error('Host lock is held. For a stale lock, verify the prior service and children are stopped before removing host.lock.');
+    const owner = await systemdOwner();
+    if (owner) guard = await acquireGuard(state);
+    try {
+      lock = await openHostLock(lockPath, owner, run);
+    } catch (error) {
+      if (error.code === 'EEXIST') {
+        console.error('Host lock is held. Verify the prior service and all children have stopped before removing a stale host.lock.');
+      }
       throw error;
-    });
+    }
     // Keep the original refusal for an unmanaged stop marker on an unbound
     // directory. A configured profile can retire prior-instance scratch.
     if (await exists(stopRequest) && !(await exists(join(state, 'host-profile.json')))) {
       throw new Error('Unexpected stop marker in an unbound state directory.');
     }
     await removeScratch(state);
-    if ((await lock.stat()).size || await exists(stopRequest) || stopRequested) {
+    if (await stopMarked() || await exists(stopRequest) || stopRequested) {
       await unlink(stopRequest).catch(() => undefined);
       return;
     }
@@ -237,12 +351,16 @@ async function supervise(args, env, state, run) {
     child = spawn(process.execPath, args, { cwd: state, env, windowsHide: true,
       detached: process.platform === 'linux', stdio: ['ignore', 'ignore', 'inherit'] });
     const ended = new Promise((done) => {
-      child.once('exit', (code) => done(code ?? 1));
+      child.once('exit', (code) => {
+        // A forced or abnormal exit cannot confirm that descendants finished cleanup.
+        cleanExit = code === 0 && !forceStop;
+        done(code ?? 1);
+      });
       child.once('error', () => done(1));
     });
     const lifetime = new AbortController();
     const localStop = waitFor(async () => {
-      if ((await lock.stat()).size) stop();
+      if (await stopMarked()) stop();
       else if (await exists(stopRequest)) armStop();
       return stopRequested ? true : undefined;
     }, Infinity, lifetime.signal).catch(() => { if (!lifetime.signal.aborted) stop(); });
@@ -260,22 +378,27 @@ async function supervise(args, env, state, run) {
       await Promise.all([ended, localStop, relayStop]);
       clearTimeout(watchdog);
       await forceStop;
-      if (process.platform === 'linux' && child.pid) {
-        // An exited worker can still have descendants in its private group.
-        killGroup();
+      if (cleanExit && owner) cleanExit = await aloneInCgroup(owner.directory).catch(() => false);
+      if (child.pid && !cleanExit) {
+        // Keep the ownership record and signal failure to a waiting stop client.
+        await lock.write('!', failureOffset);
+        console.error('Host worker did not shut down cleanly; retaining its lock until the previous process tree is stopped.');
+        process.exitCode = 1;
+      } else {
+        await removeScratch(state, run);
       }
-      await removeScratch(state, run);
     }
   } finally {
     mailbox?.close();
     try {
       if (lock) {
         await lock.close();
-        await unlink(lockPath);
+        if (!child?.pid || cleanExit) await unlink(lockPath);
       }
     } finally {
       process.off('SIGINT', stop);
       process.off('SIGTERM', stop);
+      await guard?.close();
     }
   }
 }
