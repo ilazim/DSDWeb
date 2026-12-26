@@ -93,6 +93,8 @@ For the authorized live session, replace `-Fixtures ... -DmrAcceptance` with `-D
 
 Acceptance keeps the session and admin endpoints on loopback, uses ephemeral browser contexts, and drops call telemetry from the browser host. The receipt at `build/headless-lan-smoke-*/smoke.log` contains only aggregate results. The test does not record RF, screenshots, or traces. It removes the scratch private key and invite on exit.
 
+The live receipt's elapsed time and exit status do not distinguish the programmed receiver deadline from a decoder failure near the end of the window. Playback, revocation, and teardown are separate assertions.
+
 ### Second-device prerequisites
 
 The loopback certificate pin is for the isolated Chrome processes. Testing an unchanged Android release needs a separately authorized LAN-reachable HTTPS origin and a matching certificate chain the installed APK already trusts (including the origin hostname or IP in the certificate SAN), plus the matching private key held by the local HTTPS host. The signed invite must name that same signaling origin. The local admin endpoint can remain loopback. This launcher does not expose a second-device endpoint or change device trust.
