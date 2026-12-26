@@ -7,10 +7,12 @@ import { createServer, request } from 'node:https';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { chromium, type BrowserContext } from '@playwright/test';
+import { chromium, type Browser, type BrowserContext } from '@playwright/test';
 import type {} from './host-page';
+import { ReceiverAcceptance, type DmrAcceptance } from './receiver-acceptance';
 
-const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode, receiverAction, distro] = process.argv.slice(2);
+const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode, receiverAction, receiverDistro, acceptanceMode] = process.argv.slice(2);
+const distro = receiverDistro === '-' ? undefined : receiverDistro;
 if (![bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile].every(Boolean)) {
   throw new Error('See server/lan/README.md for the launcher arguments.');
 }
@@ -32,7 +34,13 @@ const state = resolve(stateDir!);
 const clearPcm = audioMode === '--clear-pcm';
 if (receiverAction !== 'replay' && receiverAction !== 'receive') throw new Error('Select replay or receive.');
 const action = receiverAction;
-const commands = ['issue', 'issue-audio', 'revoke', 'counts', action, 'stop'] as const;
+const acceptance: DmrAcceptance | undefined = acceptanceMode === 'live'
+  ? { source: 'rtl-sdr', cc: 1, tg: 1, limitMs: 60_000 }
+  : acceptanceMode === 'fixture' ? { source: 'iq', cc: 2, tg: 100, limitMs: 15_000 } : undefined;
+if ((acceptanceMode && !acceptance) || (acceptance && (!clearPcm || distro || (action === 'receive') !== (acceptanceMode === 'live')))) {
+  throw new Error('Acceptance requires the matching Windows receiver and clear audio.');
+}
+const commands = ['issue', 'issue-audio', 'revoke', 'counts', 'receiver-counts', action, 'stop'] as const;
 const commandPath = (command: typeof commands[number], suffix: string) => join(state, `${command}.${suffix}`);
 const inviteFile = join(state, 'invite.key');
 await access(state, constants.R_OK | constants.W_OK);
@@ -54,11 +62,14 @@ const adminServer = createServer({ cert, key }, (req, res) => {
 });
 
 let hostBrowser: BrowserContext | undefined;
+let browser: Browser | undefined;
 let bridgeProcess: ChildProcess | undefined;
 let decoder: ChildProcess | undefined;
 let inviteId: string | undefined;
 let stopping = false;
 let decoderDone: Promise<void> | undefined;
+let receiver: ReceiverAcceptance | undefined;
+let terminateReceiver: (() => Promise<void>) | undefined;
 
 function whenExit(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
@@ -117,11 +128,17 @@ try {
     attempt();
   });
 
-  hostBrowser = await chromium.launchPersistentContext(resolve(profile!), {
+  const browserOptions = {
     // The dedicated unattended sender may need the Web Audio fallback sink.
     channel: 'chrome', headless: true, args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
       ...(clearPcm ? ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling'] : [])],
-  });
+  };
+  if (acceptance) {
+    browser = await chromium.launch(browserOptions);
+    hostBrowser = await browser.newContext({ acceptDownloads: false });
+  } else {
+    hostBrowser = await chromium.launchPersistentContext(resolve(profile!), browserOptions);
+  }
   await hostBrowser.route('**/*', (route) => {
     const origin = new URL(route.request().url()).origin;
     return origin === adminUrl.origin || origin === bridgeUrl.origin ? route.continue() : route.abort();
@@ -130,9 +147,9 @@ try {
   await page.goto(adminUrl.origin);
   await page.waitForFunction(() => Boolean(window.startHeadlessLan));
   const hostToken = token;
-  await page.evaluate(async ({ endpoint, token, clearPcm }) => {
-    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm);
-  }, { endpoint: endpoint!, token: hostToken, clearPcm });
+  await page.evaluate(async ({ endpoint, token, clearPcm, acceptance }) => {
+    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm, acceptance);
+  }, { endpoint: endpoint!, token: hostToken, clearPcm, acceptance });
   await page.waitForFunction(() => window.headlessLan?.ready());
 
   async function take(command: typeof commands[number]) {
@@ -147,34 +164,47 @@ try {
   }
 
   function startReceiver() {
-    if (decoder) throw new Error('Receiver is already running.');
+    if (decoder || receiver) throw new Error('This receiver is already running or has completed its one attempt.');
     const args = [action, '--config', config!, clearPcm ? '--clear-pcm' : '--telemetry'];
     const child = spawn(distro ? 'wsl.exe' : runner!, distro ? ['-d', distro, '--exec', runner!, ...args] : args,
       { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     decoder = child;
+    const observed = acceptance && (receiver = new ReceiverAcceptance(acceptance));
+    let stopRequested = false;
+    let stopTask: Promise<void> | undefined;
+    const stop = () => {
+      stopRequested = true;
+      return stopTask ??= stopProcess(child, true);
+    };
+    terminateReceiver = stop;
+    const deadline = acceptance && setTimeout(() => { void stop(); }, acceptance.limitMs + 3000);
     const out = createInterface({ input: child.stdout! });
     const outputClosed = new Promise<void>((done) => out.once('close', done));
     // Drain stdout even if Playwright is busy. Only keep a bounded, serialized set of pending deliveries.
     const pending: { line: string; slot?: number }[] = [];
     let delivery: Promise<void> | undefined;
     let rejected = false;
+    out.once('error', () => {
+      rejected = true;
+      out.close();
+      void stop();
+    });
     out.on('line', (line) => {
-      if (rejected || stopping) return;
+      if (rejected || stopping || stopRequested) return;
       if (line.length > 128 * 1024 || pending.length >= 128) {
         rejected = true;
-        void stopProcess(child, true);
+        void stop();
         return;
       }
       let frame;
-      try { frame = JSON.parse(line); }
+      try {
+        frame = JSON.parse(line);
+        if (!frame || typeof frame !== 'object') throw new Error('Invalid receiver frame.');
+        observed?.observe(frame);
+      }
       catch {
         rejected = true;
-        void stopProcess(child, true);
-        return;
-      }
-      if (!frame || typeof frame !== 'object') {
-        rejected = true;
-        void stopProcess(child, true);
+        void stop();
         return;
       }
       if (frame.type === 'clear-pcm-reset' || (frame.type === 'health' && (!frame.up || frame.recovery))) {
@@ -186,29 +216,32 @@ try {
       pending.push({ line, slot: frame.type === 'clear-pcm' ? frame.slot : undefined });
       if (delivery) return;
       delivery = (async () => {
-        while (!rejected && !stopping && pending.length) {
+        while (!rejected && !stopping && !stopRequested && pending.length) {
           const batch = pending.splice(0, 8).map(({ line }) => line);
           await page.evaluate((lines) => { for (const line of lines) window.headlessLan.ingest(line); }, batch);
         }
       })().catch(() => {
         rejected = true;
-        void stopProcess(child, true);
+        void stop();
       }).finally(() => { delivery = undefined; });
     });
     decoderDone = (async () => {
       await whenExit(child);
+      if (deadline) clearTimeout(deadline);
       await outputClosed;
       await delivery;
       await page.evaluate(() => window.headlessLan.receiverEnded()).catch(() => undefined);
+      observed?.finish(child.exitCode, stopRequested);
+      if (!stopping) await acknowledge(action, observed ? { ok: !rejected, receiver: observed.snapshot() }
+        : { ok: child.exitCode === 0 && !rejected });
       decoder = undefined;
-      if (!stopping) await acknowledge(action, { ok: child.exitCode === 0 && !rejected });
     })();
   }
 
   await writeFile(join(state, 'ready'), '', { flag: 'wx', mode: 0o600 });
   while (!stopping) {
     if (await take('stop')) break;
-    for (const command of ['issue', 'issue-audio'] as const) {
+    for (const command of acceptance ? ['issue-audio'] as const : ['issue', 'issue-audio'] as const) {
       if (!await take(command)) continue;
       if (inviteId) throw new Error('Revoke the previous invite before issuing another.');
       const invite = await page.evaluate((listen) => window.headlessLan.issue(listen), command === 'issue-audio');
@@ -225,11 +258,18 @@ try {
       await acknowledge('revoke');
     }
     if (await take('counts')) await acknowledge('counts', await page.evaluate(() => window.headlessLan.counts()));
-    if (await take(action)) startReceiver();
+    if (acceptance && await take('receiver-counts')) await acknowledge('receiver-counts', receiver?.snapshot() ?? null);
+    if (await take(action)) {
+      if (acceptance && (!inviteId || (await page.evaluate(() => window.headlessLan.counts())).connected !== 1)) {
+        throw new Error('Pair the clear audio listener before starting reception.');
+      }
+      startReceiver();
+    }
     if (bridgeProcess.exitCode !== null || page.isClosed()) throw new Error('LAN bridge or host transport stopped.');
     await sleep(100);
   }
   stopping = true;
+  if (decoder) await terminateReceiver?.();
   if (inviteId) {
     await page.evaluate((id) => window.headlessLan.revoke(id), inviteId);
     await unlink(inviteFile);
@@ -241,9 +281,10 @@ try {
   exitCode = 1;
 } finally {
   stopping = true;
-  await stopProcess(decoder, true);
+  if (decoder) await terminateReceiver?.();
   await decoderDone?.catch(() => undefined);
   await hostBrowser?.close();
+  await browser?.close();
   await stopProcess(bridgeProcess);
   adminServer.close();
   await unlink(inviteFile).catch(() => undefined);

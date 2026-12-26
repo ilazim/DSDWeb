@@ -8,12 +8,13 @@ import { serveLanMailbox } from '../../packages/remote/src/lan-signaling';
 import { defaultReceiverId } from '../../packages/remote/src/permissions';
 import { decodeHostMessage, type InputKind, type Topic } from '../../packages/remote/src/protocol';
 import { HostAudio } from '../../packages/remote/src/audio/host-audio';
+import type { DmrAcceptance } from './receiver-acceptance';
 
 const role = 'headless-view';
 const audioRole = 'headless-clear-audio';
 const profile = 'dsdweb-headless-lan';
 
-async function start(endpoint: string, token: string, name: string, clearPcm: boolean) {
+async function start(endpoint: string, token: string, name: string, clearPcm: boolean, acceptance?: DmrAcceptance) {
   const [identity, db] = await Promise.all([openIdentity('host', profile + '-identity'), openHostDb(profile + '-host')]);
   const snapshot = new Map<Topic, unknown>();
   const audio = clearPcm ? new HostAudio() : undefined;
@@ -104,7 +105,7 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
         const pcm = new DataView(new ArrayBuffer(320));
         for (let i = 0; i < pcm.byteLength; i++) pcm.setUint8(i, Number.parseInt(local.pcm.slice(i * 2, i * 2 + 2), 16));
         const samples = Int16Array.from({ length: 160 }, (_, i) => pcm.getInt16(i * 2, true));
-        audio.setTaggedSource({ ...tag, tg: local.tg, src: local.src, enc: false, kind: 'group', streamAllowed: true,
+        audio.setTaggedSource({ ...tag, tg: local.tg, src: acceptance ? null : local.src, enc: false, kind: 'group', streamAllowed: true,
           ...(dmr && { protocolLabel: 'DMR' }) });
         audio.pushTaggedPcm({ ...tag, samples, samplePos: local.samplePos });
         return;
@@ -121,6 +122,7 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
           service.receiverState(defaultReceiverId, { input, up, recovery, resetDecode: !up });
         }
       } else if (frame.type === 'live' && ['status', 'system', 'call'].includes(frame.topic)) {
+        if (acceptance && frame.topic === 'call') return;
         snapshot.set(frame.topic, frame.data);
         service.publish(frame.topic, frame.data);
       } else {
@@ -135,7 +137,7 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
       }
       snapshot.clear();
       up = false;
-      service.receiverState(defaultReceiverId, { up, resetDecode: true });
+      service.receiverState(defaultReceiverId, { up, recovery, resetDecode: true });
     },
     close() { stopMailbox(); service.setEnabled(false); audio?.close(); db.close(); },
   };

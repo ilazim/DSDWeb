@@ -73,3 +73,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File server\lan\verify-windows.ps
 ```
 
 The launcher only starts the receiver on the `receive` command. Both slots are eligible, but only checked voice for the configured color code and group reaches an `issue-audio` listener. A bounded window without a qualifying call does not establish audio readiness. Revoke the grant and `stop` when finished.
+
+## One-shot DMR Remote acceptance
+
+Use the pinned RTL-capable Windows native decoder, the Windows Rust receiver, and the unchanged Chrome client build above. Under a Windows heavy-job lease, run this hardware-free acceptance test first:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File server\lan\verify-windows.ps1 `
+  -Bridge build\headless-lan-bridge.exe -Runner server\target\release\dsdweb-headless.exe `
+  -Decoder build\native-clear-windows\prefix\bin\dsd-neo.exe `
+  -App build\headless-lan-client -Fixtures build\dsd-neo-native-dev\tests\fixtures\iq -DmrAcceptance
+```
+
+Acceptance pairs a fresh client with a one-use audio grant and waits for its audio track before starting a receiver process. The hardware-free mode uses `dmr_voice_synth.iq`, interrupted by a recorded USB-recovery gap, then starts a fresh synthetic group call. It checks non-silent Opus before and after the gap, receiver Down and playback drain, revocation, and refusal of the saved device. The usual `-ClearAudio -ReplayMode dmr` smoke remains available for the intact fixture.
+
+For the authorized live session, replace `-Fixtures ... -DmrAcceptance` with `-DmrAcceptance -OwnerReleased` **only after a fresh owner release**. This reserves serial `00000001` and makes one receive-only attempt on **460.500 MHz, CC1/TG1, +44 ppm, requested manual gain 20 dB**, with both slots eligible. Rust limits receive to 60 seconds; the host has a separate 63-second watchdog and stops the receiver if the browser test fails. The launcher checks Down, playback drain, revocation, and saved reconnect without reopening RF. It reports telemetry readiness, checked/non-silent frame totals by slot, PCM resets, and browser RTP/playback aggregates. A reset alone does not identify a physical USB recovery; the live run does not induce one. The interface does not report independent sample counts or tuner-applied gain/PPM. No non-silent target frames yields exit `3` (inconclusive); other acceptance failures yield exit `1`.
+
+Acceptance keeps the session and admin endpoints on loopback, uses ephemeral browser contexts, and drops call telemetry from the browser host. The receipt at `build/headless-lan-smoke-*/smoke.log` contains only aggregate results. The test does not record RF, screenshots, or traces. It removes the scratch private key and invite on exit.
+
+### Second-device prerequisites
+
+The loopback certificate pin is for the isolated Chrome processes. Testing an unchanged Android release needs a separately authorized LAN-reachable HTTPS origin and a matching certificate chain the installed APK already trusts (including the origin hostname or IP in the certificate SAN), plus the matching private key held by the local HTTPS host. The signed invite must name that same signaling origin. The local admin endpoint can remain loopback. This launcher does not expose a second-device endpoint or change device trust.

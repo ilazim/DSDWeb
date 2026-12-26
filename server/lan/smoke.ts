@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Page } from '@playwright/test';
 import type {} from './probe';
+import type { ReceiverCounts } from './receiver-acceptance';
 
 const [endpoint, directory, fingerprint, probeFile, audioMode, replayMode] = process.argv.slice(2);
 if (![endpoint, directory, fingerprint, probeFile].every(Boolean)) throw new Error('Missing smoke arguments.');
@@ -28,7 +29,7 @@ async function issueCommand(name: string, wait = true) {
   return commandResult(name);
 }
 
-async function commandResult(name: string) {
+async function commandResult(name: string, timeout?: number) {
   const path = join(stateDir, `${name}.done`);
   const result = await waitFor(async () => {
     try { return JSON.parse(await readFile(path, 'utf8')); }
@@ -36,7 +37,7 @@ async function commandResult(name: string) {
       if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw error;
     }
-  });
+  }, timeout);
   await unlink(path);
   return result;
 }
@@ -57,6 +58,7 @@ function observeAudio() {
   let opus = false;
   let rms = 0;
   let monitor = false;
+  let nonSilent = 0;
   const analysers: AnalyserNode[] = [];
   window.AudioContext = class extends AudioContext {
     createAnalyser() {
@@ -72,7 +74,9 @@ function observeAudio() {
       if (analyser.context.state !== 'running') continue;
       const samples = new Float32Array(analyser.fftSize);
       analyser.getFloatTimeDomainData(samples);
-      rms = Math.max(rms, Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length));
+      const level = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+      rms = Math.max(rms, level);
+      if (level > 0.002) nonSilent++;
     }
   }, 20);
   Object.assign(window, { headlessStartAudioMonitor() { monitor = true; }, async headlessAudioStats() {
@@ -87,14 +91,14 @@ function observeAudio() {
         opus ||= report.get(stat.codecId)?.mimeType?.toLowerCase() === 'audio/opus';
       }
     }
-    return { packets, energy, opus, rms, tracks: peers.flatMap((peer) => peer.getReceivers()).filter((rx) => rx.track.kind === 'audio').length,
+    return { packets, energy, opus, rms, nonSilent, tracks: peers.flatMap((peer) => peer.getReceivers()).filter((rx) => rx.track.kind === 'audio').length,
       open: peers.some((peer) => peer.connectionState === 'connected') };
   } });
 }
 
 declare global { interface Window {
   headlessStartAudioMonitor(): void;
-  headlessAudioStats(): Promise<{ packets: number; energy: number; opus: boolean; rms: number; tracks: number; open: boolean }>;
+  headlessAudioStats(): Promise<{ packets: number; energy: number; opus: boolean; rms: number; nonSilent: number; tracks: number; open: boolean }>;
 } }
 
 const audioStats = (page: Page) => page.evaluate(() => window.headlessAudioStats());
@@ -130,11 +134,98 @@ async function showReplay(page: Page) {
   await page.getByLabel('Receiver health').getByText('Headless receiver · Down', { exact: true }).waitFor();
 }
 
+async function acceptDmr(listener: Page, mode: 'live' | 'fixture') {
+  const live = mode === 'live';
+  const action = live ? 'receive' : 'replay';
+  const health = listener.getByLabel('Receiver health');
+  const down = health.getByText('Headless receiver · Down', { exact: true });
+  stage = 'one-use audio grant before receiver start';
+  assert.equal(await issueCommand('receiver-counts'), null);
+  await issueCommand('issue-audio');
+  const invite = await readFile(join(stateDir, 'invite.key'), 'utf8');
+  assert(invite.startsWith('dsdweb-invite2.'));
+  await listener.goto(`${endpoint}/#join=${invite}`);
+  await joined(listener, 'Headless clear audio');
+  assert.equal(new URL(listener.url()).hash, '');
+  assert.equal(await listener.getByRole('button', { name: 'Record audio' }).count(), 0);
+  assert.equal(await listener.getByRole('region', { name: 'Controls' }).count(), 0);
+  assert.deepEqual(await issueCommand('counts'), { connected: 1, members: 1, invites: 1 });
+  await savedMembership(listener);
+  await down.waitFor();
+  assert.equal(await issueCommand('receiver-counts'), null);
+  await listener.getByRole('button', { name: 'Enable audio', exact: true }).click({ timeout: 1500 }).catch(() => undefined);
+  await waitFor(async () => (await audioStats(listener)).tracks === 1 ? true : undefined, 10_000);
+  const idle = await audioStats(listener);
+  await listener.evaluate(() => window.headlessStartAudioMonitor());
+  console.log('Signed one-use audio grant and playback track ready before receiver start.');
+  stage = 'bounded receiver session';
+  await issueCommand(action, false);
+  // The child has its own deadline; sample recovery counters while the peer is actually connected.
+  const end = Date.now() + (live ? 66_000 : 19_000);
+  let counts: ReceiverCounts | null = null;
+  let heard = false;
+  let afterGap = false;
+  let gapSamples: number | undefined;
+  let showedUp = false;
+  while (Date.now() < end) {
+    counts = await issueCommand('receiver-counts');
+    const stats = await audioStats(listener);
+    showedUp ||= await health.getByText('Headless receiver · Up', { exact: true }).isVisible();
+    if (counts?.globalResets && !counts.afterResetNonSilent && counts.running) gapSamples = stats.nonSilent;
+    const positive = stats.opus && stats.packets > idle.packets && stats.nonSilent > idle.nonSilent;
+    heard ||= positive && Boolean(counts?.nonSilent.some((count) => count > 0));
+    afterGap ||= gapSamples !== undefined && Boolean(counts?.afterResetNonSilent) && stats.opus && stats.nonSilent > gapSamples;
+    if (counts && !counts.running) break;
+    assert(stats.open);
+    await sleep(150);
+  }
+  assert(counts && !counts.running);
+  const result = await commandResult(action, 6000);
+  assert(result.ok);
+  assert.deepEqual(result.receiver, counts);
+  console.log(`Receiver elapsed ${(counts.elapsedMs / 1000).toFixed(1)} s; telemetry ready=${counts.ready}; exit=${counts.exitCode}; watchdog stop=${counts.forcedStop}.`);
+  console.log(`DMR checked frames: slot 1=${counts.checked[0]}, slot 2=${counts.checked[1]}; non-silent: slot 1=${counts.nonSilent[0]}, slot 2=${counts.nonSilent[1]}.`);
+  console.log(`PCM resets=${counts.resets} (both slots=${counts.globalResets}); post-reset non-silent frames=${counts.afterResetNonSilent}; retrying health events=${counts.retries}; post-gap playback observed=${afterGap}.`);
+  stage = 'receiver stop and queue drain';
+  await down.waitFor({ timeout: 6000 });
+  const stopped = await audioStats(listener);
+  // The negotiated track may continue sending silence until revoked. Check playback activity, not packet count.
+  await sleep(700);
+  const drained = await audioStats(listener);
+  await sleep(500);
+  assert.equal((await audioStats(listener)).nonSilent, drained.nonSilent);
+  stage = 'audio revocation and saved reconnect refusal';
+  await issueCommand('revoke');
+  await listener.getByRole('alert').getByText('This device no longer has access.').waitFor({ timeout: 6000 });
+  await waitFor(async () => !(await audioStats(listener)).open ? true : undefined, 5000);
+  const revoked = await audioStats(listener);
+  await listener.getByRole('button', { name: 'Reconnect to Headless receiver' }).click();
+  await listener.getByRole('alert').getByText('The receiver refused this invite or device.').waitFor({ timeout: 15_000 });
+  const later = await audioStats(listener);
+  assert.equal(later.open, false);
+  assert.equal(later.packets, revoked.packets);
+  assert.equal(later.nonSilent, revoked.nonSilent);
+  assert.equal((await issueCommand('counts')).connected, 0);
+  console.log('Receiver stopped and playback drained; revocation closed the audio peer and refused saved reconnect.');
+  stage = 'acceptance criteria';
+  assert(counts.ready && counts.down && showedUp && !counts.forcedStop);
+  assert.equal(counts.exitCode, live ? 1 : 0);
+  if (live) assert(counts.elapsedMs >= 59_000);
+  if (!live) assert(gapSamples !== undefined && gapSamples > 0 && counts.afterResetNonSilent > 0 && afterGap);
+  if (live && !counts.nonSilent.some(Boolean)) {
+    console.log('Inconclusive: no non-silent checked CC1/TG1 frames during the receive window.');
+    process.exitCode = 3;
+  } else {
+    assert(heard);
+    console.log(`Verified non-silent DMR Opus: ${stopped.packets - idle.packets} additional RTP packets, peak playback RMS ${stopped.rms.toFixed(4)}.`);
+  }
+}
+
 const bundle = await readFile(probeFile!);
 const browser = await chromium.launch({ channel: 'chrome', headless: true,
   args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
     '--disable-background-timer-throttling'] });
-try {
+async function smokeReplay() {
   // One context stands in for an unchanged persistent browser profile. Reload does not re-use the invite.
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   if (audioMode === '--clear-pcm') await context.addInitScript(observeAudio);
@@ -247,10 +338,26 @@ try {
     console.log('The metadata-only client negotiated no media. Revocation closed the audio peer; a subsequent replay delivered no packets or energy to it.');
   }
   await context.close();
+}
+
+const acceptanceMode = audioMode === '--accept-live' ? 'live' : audioMode === '--accept-fixture' ? 'fixture' : undefined;
+try {
+  if (acceptanceMode) {
+    const isolated = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: false });
+    await isolated.addInitScript(observeAudio);
+    await isolated.route('**/*', (route) => new URL(route.request().url()).origin === endpoint ? route.continue() : route.abort());
+    const page = await isolated.newPage();
+    page.setDefaultTimeout(5000);
+    await acceptDmr(page, acceptanceMode);
+    await isolated.close();
+  } else {
+    await smokeReplay();
+  }
 } catch {
   // Test diagnostics must never stringify the invite or reveal it through a navigation error.
   console.error(`LAN smoke failed at: ${stage}.`);
   process.exitCode = 1;
 } finally {
+  if (acceptanceMode) await issueCommand('stop', false).catch(() => undefined);
   await browser.close();
 }
