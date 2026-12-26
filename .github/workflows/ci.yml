@@ -150,8 +150,8 @@ jobs:
         env:
           VITE_DSDWEB_INTERNET: ${{ (github.ref == 'refs/heads/remote-access' || github.ref == 'refs/heads/fix/radio-qa') && 'on' || 'off' }}
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
-          # Set to 'on' only in a reviewed preview activation after verifying the shared mailbox migration.
-          DSDWEB_PREVIEW_UNIFIED_INVITES: 'off'
+          # Preview issuance; the deployment build requires the shared mailbox RPC below.
+          DSDWEB_PREVIEW_UNIFIED_INVITES: 'on'
         run: |
           project=$(sed -n 's#^VITE_SUPABASE_URL=https://\([a-z0-9]*\)\..*#\1#p' apps/web/.env.production)
           export VITE_DSDWEB_UNIFIED_INVITES=off

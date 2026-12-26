@@ -78,10 +78,12 @@ test('one unified invite spans LAN, hosted direct and offline bridge access', as
   const isolated = mode === 'isolated';
   const site = isolated ? origin(process.env.DSDWEB_PREVIEW_LOCAL_URL, 'DSDWEB_PREVIEW_LOCAL_URL') : deployed;
   const api = isolated ? fixtureRpc : origin(process.env.DSDWEB_PREVIEW_RPC_ORIGIN, 'DSDWEB_PREVIEW_RPC_ORIGIN');
-  if (!isolated) {
-    const configured = parseEnv(readFileSync(new URL('../../apps/web/.env.production', import.meta.url), 'utf8')).VITE_SUPABASE_URL;
-    if (api !== origin(configured, 'configured Supabase URL')) throw new Error('Preview acceptance must use the configured shared project.');
+  const config = parseEnv(readFileSync(new URL('../../apps/web/.env.production', import.meta.url), 'utf8'));
+  if (!isolated && api !== origin(config.VITE_SUPABASE_URL, 'configured Supabase URL')) {
+    throw new Error('Preview acceptance must use the configured shared project.');
   }
+  const publishableKey = isolated ? 'sb_publishable_local_e2e' : config.VITE_SUPABASE_ANON_KEY;
+  if (!publishableKey?.startsWith('sb_publishable_')) throw new Error('The fixture requires the configured publishable key.');
   const bridge = origin(process.env.DSDWEB_PREVIEW_BRIDGE_URL, 'DSDWEB_PREVIEW_BRIDGE_URL');
   const token = process.env.DSDWEB_PREVIEW_BRIDGE_TOKEN;
   if (!token || site === bridge || bridge === api || site === api || (isolated &&
@@ -91,7 +93,7 @@ test('one unified invite spans LAN, hosted direct and offline bridge access', as
   const contexts: BrowserContext[] = [];
   const receiverName = `e2e-unified-${randomUUID()}`;
   const allowed = [site, bridge, api];
-  let registered = false;
+  let registration: { owner_credential: string; public_key: string } | undefined;
   let host: Page | undefined;
   let stage = 'load preview';
   let failed = false;
@@ -107,13 +109,19 @@ test('one unified invite spans LAN, hosted direct and offline bridge access', as
   try {
     ({ page: host } = await openApp(browser, site, false, undefined, { serviceWorkers: 'block' }, async (context) => {
       await online(context);
-      context.on('request', (request) => {
-        const url = new URL(request.url());
-        if (url.origin === api && url.pathname === rpc('host_register') && request.method() === 'POST'
-          && request.postDataJSON().receiver_name === receiverName) registered = true;
-      });
     }));
     const panel = host;
+    await panel.route(`${api}${rpc('host_register')}`, (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.fallback();
+      const { receiver_name, owner_credential, public_key } = request.postDataJSON();
+      if (registration || receiver_name !== receiverName || typeof owner_credential !== 'string' || typeof public_key !== 'string') {
+        return route.abort();
+      }
+      // Keep the disposable registration's own capability in memory so cleanup also works after a lost response.
+      registration = { owner_credential, public_key };
+      return route.fallback();
+    });
     expect(new URL(panel.url()).origin).toBe(site);
     await panel.getByRole('tab', { name: 'Share' }).click();
     await expect(panel.getByRole('heading', { name: 'New receiver invite' })).toBeVisible();
@@ -129,7 +137,7 @@ test('one unified invite spans LAN, hosted direct and offline bridge access', as
     await panel.getByLabel('Hosted receiver name').fill(receiverName);
     await panel.getByRole('button', { name: 'Register for internet sharing' }).click();
     await expect(panel.getByText('Internet route ready.', { exact: true })).toBeVisible();
-    expect(registered, 'registration went to the expected project').toBe(true);
+    expect(Boolean(registration), 'registration went to the expected project').toBe(true);
 
     step('issue Owner grant on the receiver and open on phone');
     await panel.getByLabel('Invite role').selectOption('owner');
@@ -254,10 +262,30 @@ test('one unified invite spans LAN, hosted direct and offline bridge access', as
         }
       }
     } catch { cleanupFailed = true; }
+    try {
+      if (host && registration) {
+        const removed = await host.evaluate(async ({ api, expectedName, owner, publishableKey }) => {
+          async function call(name: string, body: object) {
+            const response = await fetch(`${api}/rest/v1/rpc/remote_host_${name}`, {
+              method: 'POST', headers: { apikey: publishableKey, 'Content-Type': 'application/json' },
+              body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+            });
+            if (!response.ok) throw new Error('Fixture cleanup RPC failed.');
+            return response.json();
+          }
+          const receiver = await call('receiver', owner);
+          if (receiver === null) return true;
+          if (receiver.name !== expectedName || receiver.host_key !== owner.public_key || typeof receiver.id !== 'string') return false;
+          if (await call('remove', { receiver: receiver.id, owner_credential: owner.owner_credential }) !== true) return false;
+          return await call('receiver', owner) === null;
+        }, { api, expectedName: receiverName, owner: registration, publishableKey });
+        cleanupFailed ||= !removed;
+      }
+    } catch { cleanupFailed = true; }
     await Promise.allSettled(contexts.map((context) => context.close()));
     await backend?.close();
   }
-  if (cleanupFailed) throw new Error(`Test invite revocation failed for ${receiverName}${failed ? ` after failure at: ${stage}` : ''}.`);
+  if (cleanupFailed) throw new Error(`Fixture cleanup failed for ${receiverName}${failed ? ` after failure at: ${stage}` : ''}.`);
   if (failed) throw new Error(`Unified invite acceptance failed at: ${stage} (run ${receiverName}).`);
-  console.log(`Retained fixture registration: ${receiverName}`);
+  console.log('Disposable fixture registration removed.');
 });
