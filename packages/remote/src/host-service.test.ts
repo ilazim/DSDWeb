@@ -13,6 +13,7 @@ import {
 import type { BuiltinRoleId } from './permissions';
 import { inviteTokenHash } from './device-claim';
 import { encodePairOffer, hostedPairingId } from './pairing';
+import { internetRtcConfig } from './peer';
 import { inviteOptionsCommand, issueInviteCommand } from './invite-issuance';
 import type { SignalDescription, SignalingAdapter } from './signaling';
 
@@ -335,7 +336,9 @@ test('a hosted receiver offer uses the same admission and loses access on local 
   const inviteId = 'fixture-receiver-invite';
   const digest = await inviteTokenHash(inviteId);
   const makePeer = vi.fn(() => fakePeer() as unknown as RTCPeerConnection);
-  const service = new HostService({ db, identity: host, command: vi.fn(async () => ({})), peer: { createPeer: makePeer, timeoutMs: 5 } });
+  const lanConfig = { iceServers: [] };
+  const service = new HostService({ db, identity: host, command: vi.fn(async () => ({})),
+    peer: { rtcConfig: lanConfig, createPeer: makePeer, timeoutMs: 5 } });
   const relay = vi.fn(async () => undefined);
   const active = vi.fn(async () => true);
   const publish = vi.fn(async () => true);
@@ -357,7 +360,11 @@ test('a hosted receiver offer uses the same admission and loses access on local 
     expect(makePeer).not.toHaveBeenCalled();
     expect(relay).not.toHaveBeenCalled();
     await expect(service.answerLanInvite(code)).resolves.toMatch(/^dsdweb1\./);
+    expect(makePeer).toHaveBeenLastCalledWith(lanConfig);
     await expect(service.answerHostedInvite(direct, mailbox, pairing)).resolves.toMatch(/^dsdweb1\./);
+    expect(makePeer).toHaveBeenLastCalledWith(internetRtcConfig);
+    await expect(service.answerHostedInvite(relayed, mailbox, { ...pairing, useRelay: true })).rejects.toThrow(/relay is not enabled/);
+    expect(makePeer).toHaveBeenCalledTimes(2);
     await expect(service.answerHostedInvite(relayed, mailbox, relayPairing)).resolves.toMatch(/^dsdweb1\./);
     expect(relay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientKey: phone.publicKey }));
     expect((await service.invites.get(inviteId))?.useCount).toBe(1);
@@ -381,6 +388,36 @@ test('a hosted receiver offer uses the same admission and loses access on local 
     await expect(service.answerHostedInvite(direct, mailbox, pairing)).rejects.toThrow();
     await expect(service.answerLanInvite(code)).rejects.toThrow();
     expect(relay).toHaveBeenCalledOnce();
+  } finally { service.close(); db.close(); }
+});
+
+test.each([{ urls: ['stun:configured.example:3478', 'stuns:secure.example:5349'] }, { urls: [] }])('hosted STUN settings are independent of LAN ICE ($urls)', async ({ urls }) => {
+  const [host, phone] = await Promise.all([generateIdentity(), generateIdentity()]);
+  const db = await openHostDb(`svc-${counter++}`);
+  const mailbox = '2c1743bb-0db8-45cf-9b01-ec863b85b8dc';
+  const attempt = '9c898756-720f-43c6-a4ad-24136e7e6e1c';
+  const inviteId = 'fixture-receiver-invite';
+  const makePeer = vi.fn(() => fakePeer() as unknown as RTCPeerConnection);
+  const lanConfig = { iceServers: [] };
+  const service = new HostService({ db, identity: host, command: async () => ({}), hostedStunUrls: urls,
+    peer: { rtcConfig: lanConfig, createPeer: makePeer, timeoutMs: 5 } });
+  service.setEnabled(true);
+  try {
+    await service.invites.add({ id: inviteId, label: 'Receiver', role: 'listener', expires: null,
+      boundAccess: true, routes: { lan: true, mailbox } });
+    const encode = (binding: string) => encodePairOffer(phone, { hostKey: host.publicKey, name: 'Phone', inviteId: binding,
+      offer: { type: 'offer', sdp: sdpWith(1) } });
+    await service.answerLanInvite(await encode(inviteId));
+    expect(makePeer).toHaveBeenLastCalledWith(lanConfig);
+
+    const bypassRelay = vi.fn(async () => undefined);
+    const code = await encode(await hostedPairingId(inviteId, mailbox, attempt, false));
+    await service.answerHostedInvite(code, mailbox, { attempt, inviteId, useRelay: false, signal: new AbortController().signal,
+      active: async () => true, publish: async () => true, answered: async () => true, relay: bypassRelay });
+    expect(makePeer).toHaveBeenLastCalledWith({ iceServers: urls.map((url) => ({ urls: url })) });
+    expect(bypassRelay).not.toHaveBeenCalled();
+    expect(() => new HostService({ db, identity: host, command: async () => ({}), hostedStunUrls: ['turn:relay.example:3478'] }))
+      .toThrow('Hosted ICE URLs must use STUN.');
   } finally { service.close(); db.close(); }
 });
 

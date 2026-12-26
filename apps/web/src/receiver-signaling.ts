@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { decodeSignal, encodePairOffer, hostedPairingId, inviteTokenHash, randomToken, RemoteError,
+import { decodeSignal, encodePairOffer, hostedPairingId, randomToken, RemoteError, serveHostedReceiverMailbox,
   type HostService, type Identity, type SignalDescription, type SignalingAdapter } from '@dsdweb/remote';
 import { InviteMailboxError, type ReceiverGuestMailbox, type ReceiverHostMailbox } from '@dsdweb/sync';
 import { optionalRelay, relayEnabled } from './remote-relay';
@@ -81,53 +81,11 @@ export function hostedGuest(mailbox: ReceiverGuestMailbox, receiver: string, inv
   };
 }
 
-const memberScope = (digest: string, key: string) => inviteTokenHash(`${digest}:${key}`);
-
 export function serveReceiverMailbox(service: HostService, receiver: string, mailbox: ReceiverHostMailbox,
   onStatus: (available: boolean) => void, issuing: boolean) {
-  const stop = new AbortController();
-  const { signal } = stop;
-  let pending = 0;
-  let timer: ReturnType<typeof setTimeout>;
-  const poll = async () => {
-    let listening = service.enabled;
-    try {
-      const revoked = await service.invites.pendingMailboxRevokes(receiver);
-      for (const [, digest] of revoked.slice(0, 8)) {
-        await mailbox.revoke(digest, requestSignal(signal));
-        await service.invites.clearMailboxRevoke(receiver, digest);
-      }
-      listening = service.enabled && (issuing || await service.invites.hasHostedInvite(receiver));
-      signal.throwIfAborted();
-      if (!listening) return;
-      const offers = await mailbox.takeOffers(requestSignal(signal), Math.max(0, 8 - pending));
-      signal.throwIfAborted();
-      onStatus(true);
-      for (const { id, invite_digest: digest, offer, relay } of offers) {
-        const finish = (answer: string | null, scope: string | null, expires?: number) =>
-          mailbox.finish(id, digest, answer, scope, expires, requestSignal(signal));
-        pending++;
-        void (async () => {
-          if (relay && !relayEnabled) { await finish(null, null); return; }
-          const inviteId = await service.invites.hostedId(receiver, digest);
-          if (!inviteId) { await finish(null, null); return; }
-          await service.answerHostedInvite(offer, receiver, {
-            attempt: id, inviteId, useRelay: relay, signal,
-            active: () => mailbox.active(id, digest, requestSignal(signal)),
-            publish: async (answer, member) => finish(answer, await memberScope(digest, member.clientKey), member.expiresAt),
-            answered: () => mailbox.answered(id, digest, requestSignal(signal)),
-            relay: relay ? async (member) => {
-              const scope = await memberScope(digest, member.clientKey);
-              return optionalRelay((bounded) => mailbox.relay(id, digest, scope, member.expiresAt, bounded), signal);
-            } : undefined,
-          });
-        })().catch(async () => {
-          if (!signal.aborted) await finish(null, null).catch(() => undefined);
-        }).finally(() => { pending--; });
-      }
-    } catch { if (!signal.aborted) onStatus(false); }
-    finally { if (!signal.aborted) timer = setTimeout(poll, listening ? 500 : 5000); }
-  };
-  void poll();
-  return () => { stop.abort(); clearTimeout(timer); };
+  return serveHostedReceiverMailbox(service, receiver, mailbox, {
+    onStatus, issuing,
+    relay: relayEnabled ? (id, digest, scope, expires, signal) =>
+      optionalRelay((bounded) => mailbox.relay(id, digest, scope, expires, bounded), signal) : undefined,
+  });
 }
