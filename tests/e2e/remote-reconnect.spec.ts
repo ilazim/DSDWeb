@@ -169,7 +169,7 @@ test('an Owner phone can type a unified token and share an invite for the alread
     await entry.pressSequentially(token.slice(-12));
     await expectConnected(phone.page, host.page);
     expect(attempts).toBe(1);
-    await phone.page.getByRole('tab', { name: 'Listen', exact: true }).click();
+    await remoteTab(phone.page, 'Listen').click();
     await phone.page.getByText('Share an invite', { exact: true }).click();
     await phone.page.getByLabel('Invite receiver name').fill('Guest from phone');
     await expect(phone.page.getByLabel('Guest invite role').locator('option[value=owner]')).toHaveCount(0);
@@ -179,6 +179,7 @@ test('an Owner phone can type a unified token and share an invite for the alread
     await enterInvite(guest.page, issued);
     await expectConnected(guest.page, host.page);
     await expect(guest.page.getByLabel('Connection')).toContainText('Listener');
+    await remoteTab(guest.page, 'Listen').click();
     await expect(guest.page.getByText('Share an invite', { exact: true })).toHaveCount(0);
     const row = host.page.getByRole('row', { name: /Guest from phone/ });
     await expect(row).toContainText('1/1');
