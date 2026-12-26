@@ -39,13 +39,13 @@ maintained on `main`; this branch does not contain `docs/guide`.
    neither device needs an account and the app pairs automatically, with no manual exchange of
    connection details or separate host approval ([#89](https://github.com/ilazim/DSDWeb/pull/89)).
 
-**Unified invites (preview code, not yet hosted-enabled):** a build with
+**Unified invites (preview opt-in):** a build with
 `VITE_DSDWEB_UNIFIED_INVITES=on` can issue one invite covering the routes available to the host —
 invited devices try the local network first, then the hosted route — instead of separate LAN and
 internet invites. The internet route needs the receiver mailbox migration and a configured public
-app URL for hosted invite links (see [deployment notes](apps/web/DEPLOY.md)). The hosted preview
-deploy build does not set that flag, existing hosted invites still work with it off, and rollout
-stays gated on routed/off-site browser acceptance ([#116](https://github.com/ilazim/DSDWeb/issues/116)).
+app URL for hosted invite links. Preview issuance defaults to off and can be enabled after the
+authorized shared mailbox migration using the [preview rollout procedure](apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback).
+Existing hosted receiver invites still work with issuance off.
 
 Both modes pin the host public key ([#68](https://github.com/ilazim/DSDWeb/pull/68)) and carry radio
 data and audio over encrypted WebRTC. The host enforces roles, revocation and control locks. Hosted
@@ -83,7 +83,7 @@ A client can switch receivers only when its role allows it.
 | Single-receiver WebRTC Share/Remote, host-pinned identity | ✓ | ✓ | Promoted to production in [#122](https://github.com/ilazim/DSDWeb/pull/122). Hosted preview Chrome fixture flow and live fixed-span DMR QA ([#34](https://github.com/ilazim/DSDWeb/issues/34), [#53](https://github.com/ilazim/DSDWeb/issues/53)) verified (see Verification status); routed/WAN limits remain ([#116](https://github.com/ilazim/DSDWeb/issues/116)). |
 | One-step LAN invites ([#89](https://github.com/ilazim/DSDWeb/pull/89)) | ✓ | ✓ | HTTPS bridge; neither device needs an account. A same-machine smoke test used the real bridge; preview also passed an offline same-subnet LAN check with the real bridge, direct audio, saved reconnect and revocation ([#116](https://github.com/ilazim/DSDWeb/issues/116)). |
 | Internet sharing with one-step invites | ✓ | ✓ | Neither device needs an account ([#101](https://github.com/ilazim/DSDWeb/pull/101)). Production uses direct WebRTC with STUN and no TURN; preview can also offer optional TURN to approved receivers alongside direct candidates. |
-| Unified receiver invite across LAN and hosted routes | — | ◐ | Preview code only: one invite covering the routes available to the host (LAN first) when built with `VITE_DSDWEB_UNIFIED_INVITES=on` plus the receiver mailbox migration; the hosted preview deploy build does not set the flag, and rollout is gated on [#116](https://github.com/ilazim/DSDWeb/issues/116) browser acceptance. With the flag off, separate LAN/internet invites remain. Not on production `main`. |
+| Unified receiver invite across LAN and hosted routes | — | ◐ | One invite for the available routes, LAN first. Preview issuance requires the mailbox migration and an explicit [rollout switch](apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback); separate LAN/internet issuance remains available with the switch off. |
 | Invites, roles, revocation, audit, control lock and persistent bans | ✓ | ✓ | Host-enforced; tested with paired browsers and live access-control checks. Bans persist on the host profile for LAN devices and internet accounts ([#78](https://github.com/ilazim/DSDWeb/pull/78)) |
 | Client live data/audio, event history, local recording, alerts and bandwidth modes | ✓ | ✓ | Tested with browser replays. Alerts cover talkgroups, emergencies, radio IDs and text keywords ([#71](https://github.com/ilazim/DSDWeb/pull/71)); bandwidth modes are Full, Low, Audio only and Text only, with per-mode bitrate caps ([#72](https://github.com/ilazim/DSDWeb/pull/72)) |
 | Remote receiver controls ([#77](https://github.com/ilazim/DSDWeb/pull/77)) | ✓ | ✓ | Permission-gated tuning, gain and PPM, trunking actions, CSV list edits and session controls. Starting or changing decode mode requires host opt-in |
@@ -118,12 +118,11 @@ A client can switch receivers only when its role allows it.
   (the latest release remains the 0.3.0 prerelease); physical-device testing, including the longer
   locked-screen acceptance run in [apps/android/README.md](apps/android/README.md), and external
   Internet pairing are still pending.
-- **Unified invites (merged, opt-in, not hosted-enabled):** this branch merges the unified Share form
-  behind `VITE_DSDWEB_UNIFIED_INVITES=on`; the hosted preview deploy build does not set the flag, so
-  the separate LAN/internet invites above remain the hosted flow and rollout stays gated on
-  [#116](https://github.com/ilazim/DSDWeb/issues/116). CI fixture tests cover the unified LAN-first
-  path (including hosted-signaling reconnect, denial and revoke) and a hosted-only unified invite
-  trying direct before optional TURN; routed/off-site browser acceptance is still pending.
+- **Unified invites (preview opt-in):** local browser fixtures cover the unified LAN-first path,
+  saved reconnect via hosted signaling, Owner-only phone issuance, denial and revocation, and a
+  hosted-only unified invite trying direct before optional TURN. The
+  [deployed-preview fixture](apps/web/DEPLOY.md#no-rf-preview-acceptance) runs after activation.
+  Routed/off-site TURN playback remains a separate [#116](https://github.com/ilazim/DSDWeb/issues/116) check.
 - **Offline LAN (preview):** on preview `337de8e`, with the real HTTPS pairing bridge, no internet
   uplink and no ICE servers, a signed-out Listener selected a direct host/host pair and played the
   clear fixture over Opus. After a reload, saved access reconnected automatically and played the same

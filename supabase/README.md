@@ -69,12 +69,14 @@ The unit suite applies the migration to embedded PostgreSQL (PGlite) with a stub
 ## Remote access (internet mode)
 
 The unified mailbox migration (`20261222000100_receiver_mailbox.sql`) and legacy invite claim-proof
-change are separate rollouts. The mailbox migration does not change legacy claim RPCs. If the
-claim-proof migration is approved later, publish a compatible web host and Android release before
-enforcing the new-claim requirement. In particular, Android 0.3.0 can still use saved legacy grants
-after the proposed migration, but its old four-argument RPC cannot claim a new legacy grant. Tell
-users to upgrade before opening a new legacy invite. Do not treat an issuer-flag rollback as a
-rollback of that database policy. See the [preview rollout](../apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback).
+change are separate rollouts. The mailbox migration preserves legacy claim RPCs but replaces
+`remote_mint_relay` on the shared backend; the preview issuance switch controls only the web build.
+Prepare the compatible web host and Android APK before applying the claim-proof migration, and
+coordinate the host deployment with the API change. Verify the exact APK with fresh invites on the
+updated backend before publishing it. Android 0.3.0 can still use valid saved legacy grants after
+the migration, but its old four-argument RPC cannot claim a new legacy grant. Tell users to upgrade
+before opening a new legacy invite. Turning off unified issuance does not roll back that database
+policy. See the [preview rollout](../apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback).
 
 Migration `20261217000100_remote_access.sql` adds `remote_servers`, `remote_roles`, `remote_members` and `remote_invites` (all with row-level security, nothing granted to `anon`), the `remote_redeem_invite(invite_token, device_key)` and `remote_register_device(server, device_key)` functions, and two policies on `realtime.messages` for signaling. It uses plain SQL, RLS and RPC, with no Edge Functions.
 
