@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -11,6 +11,36 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const program = process.env.DSDWEB_RECEIVER_JOB_EXE;
 const enabled = process.platform === 'win32' && !!program;
+
+test('Win32 SCM mode refuses a direct launch without touching receiver state', { skip: !enabled, timeout: 7000 }, async (t) => {
+  const root = await mkdtemp(join(process.env.DSDWEB_TEST_TMP ?? tmpdir(), 'dsdweb scm '));
+  const launcher = join(root, 'mock launcher.mjs');
+  const config = join(root, 'mock config.json');
+  const staleReady = '{"action":"replay","run":"00000000-0000-0000-0000-000000000000"}';
+  await writeFile(launcher, `import { writeFileSync } from 'node:fs';
+    import { dirname, join } from 'node:path';
+    writeFileSync(join(dirname(process.argv[3]), 'launched'), 'unexpected child');`);
+  await writeFile(config, JSON.stringify({ state: root }));
+  await writeFile(join(root, 'ready'), staleReady);
+  await writeFile(join(root, 'host.lock'), 'previous lock');
+  const owner = spawn(resolve(program), ['--service', process.execPath, launcher, config, root], {
+    cwd: root, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let diagnostics = '';
+  owner.stderr.setEncoding('utf8').on('data', (data) => { diagnostics += data; });
+  const closed = once(owner, 'close');
+  t.after(async () => {
+    if (owner.exitCode === null && owner.signalCode === null) owner.kill('SIGKILL');
+    await closed;
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  assert.deepEqual(await closed, [125, null]);
+  assert.match(diagnostics, /service mode requires SCM.*Win32 1063/);
+  assert.deepEqual((await readdir(root)).sort(), ['host.lock', 'mock config.json', 'mock launcher.mjs', 'ready']);
+  assert.equal(await readFile(join(root, 'ready'), 'utf8'), staleReady);
+  assert.equal(await readFile(join(root, 'host.lock'), 'utf8'), 'previous lock');
+});
+
 const mockLauncher = String.raw`
   import { spawn } from 'node:child_process';
   import { once } from 'node:events';
