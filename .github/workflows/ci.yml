@@ -4,7 +4,7 @@ name: Build and test
 on:
   pull_request:
   push:
-    branches: [main, remote-access, fix/radio-qa]
+    branches: [main, remote-access, fix/radio-qa, preview/unified-invites-pilot]
 
 permissions:
   contents: read
@@ -148,12 +148,41 @@ jobs:
       - name: Build the site for deploy
         if: github.event_name == 'push'
         env:
-          VITE_DSDWEB_INTERNET: ${{ (github.ref == 'refs/heads/remote-access' || github.ref == 'refs/heads/fix/radio-qa') && 'on' || 'off' }}
+          VITE_DSDWEB_INTERNET: ${{ (github.ref == 'refs/heads/remote-access' || github.ref == 'refs/heads/fix/radio-qa' || github.ref == 'refs/heads/preview/unified-invites-pilot') && 'on' || 'off' }}
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
+          VITE_DSDWEB_UNIFIED_INVITES: ${{ (github.ref == 'refs/heads/preview/unified-invites-pilot' && vars.DSDWEB_PREVIEW_UNIFIED_INVITES == 'on') && 'on' || 'off' }}
+          DSDWEB_PREVIEW_SUPABASE_URL: ${{ github.ref == 'refs/heads/preview/unified-invites-pilot' && vars.DSDWEB_PREVIEW_SUPABASE_URL || '' }}
+          DSDWEB_PREVIEW_SUPABASE_PUBLISHABLE_KEY: ${{ github.ref == 'refs/heads/preview/unified-invites-pilot' && vars.DSDWEB_PREVIEW_SUPABASE_PUBLISHABLE_KEY || '' }}
         run: |
           project=$(sed -n 's#^VITE_SUPABASE_URL=https://\([a-z0-9]*\)\..*#\1#p' apps/web/.env.production)
+          if [ "$GITHUB_REF" = refs/heads/preview/unified-invites-pilot ]; then
+            if ! [[ "$DSDWEB_PREVIEW_SUPABASE_URL" =~ ^https://([a-z0-9]{20})\.supabase\.co$ ]] || [ -z "$project" ] || [ "${BASH_REMATCH[1]}" = "$project" ]; then
+              echo 'The pilot requires a distinct, canonical Supabase project URL.' >&2
+              exit 1
+            fi
+            if ! [[ "$DSDWEB_PREVIEW_SUPABASE_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]{1,200}$ ]]; then
+              echo 'The pilot requires a browser publishable key.' >&2
+              exit 1
+            fi
+            # Invalid input returns JSON null without creating a receiver, invite or attempt.
+            if ! probe=$(curl --fail --silent --max-time 10 -H "apikey: $DSDWEB_PREVIEW_SUPABASE_PUBLISHABLE_KEY" \
+              -H 'Content-Type: application/json' --data '{"receiver":"00000000-0000-0000-0000-000000000000","host_key":"","invite_token":"","credential":"","use_relay":false}' \
+              "$DSDWEB_PREVIEW_SUPABASE_URL/rest/v1/rpc/remote_receiver_open_attempt") || [ "$probe" != null ]; then
+              echo 'The isolated pilot mailbox is not verified with the configured publishable key.' >&2
+              exit 1
+            fi
+            export VITE_SUPABASE_URL="$DSDWEB_PREVIEW_SUPABASE_URL"
+            export VITE_SUPABASE_ANON_KEY="$DSDWEB_PREVIEW_SUPABASE_PUBLISHABLE_KEY"
+            export VITE_DSDWEB_PUBLIC_APP_URL=https://dsdweb-unified-preview.lazim99.workers.dev/
+            export VITE_DSDWEB_ACCOUNTS=off
+          fi
           if [ "$VITE_DSDWEB_INTERNET" = off ] && [ "$VITE_DSDWEB_ACCOUNTS" = off ]; then rm apps/web/.env.production; fi
           pnpm build
+          if [ "$GITHUB_REF" = refs/heads/preview/unified-invites-pilot ] &&
+            { ! grep -rFq -- "$VITE_SUPABASE_URL" apps/web/dist || ! grep -rFq -- "$VITE_SUPABASE_ANON_KEY" apps/web/dist || grep -rFq -- "$project" apps/web/dist; }; then
+            echo 'The pilot bundle does not exclusively use the configured isolated project.' >&2
+            exit 1
+          fi
           if [ "$VITE_DSDWEB_INTERNET" = off ] && [ "$VITE_DSDWEB_ACCOUNTS" = off ] && [ -n "$project" ] && grep -rq "$project" apps/web/dist; then
             echo "Hosted settings are in a local-only build." >&2
             exit 1
@@ -177,13 +206,13 @@ jobs:
             test-results/
           if-no-files-found: ignore
 
-  # Deploy verified push artifacts to their own Worker: production, shared preview, or radio QA.
+  # Deploy verified push artifacts to their own Worker.
   deploy:
     needs: verify
     if: >-
       ${{ github.event_name == 'push' &&
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/remote-access' ||
-            github.ref == 'refs/heads/fix/radio-qa') }}
+            github.ref == 'refs/heads/fix/radio-qa' || github.ref == 'refs/heads/preview/unified-invites-pilot') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -207,7 +236,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          WORKER: ${{ github.ref == 'refs/heads/main' && 'dsdweb' || (github.ref == 'refs/heads/fix/radio-qa' && 'dsdweb-radio-qa' || 'dsdweb-preview') }}
+          WORKER: ${{ github.ref == 'refs/heads/main' && 'dsdweb' || (github.ref == 'refs/heads/fix/radio-qa' && 'dsdweb-radio-qa') || (github.ref == 'refs/heads/preview/unified-invites-pilot' && 'dsdweb-unified-preview') || 'dsdweb-preview' }}
         # Secrets pasted into the GitHub form can carry a trailing newline or spaces; wrangler rejects them.
         run: |
           CLOUDFLARE_API_TOKEN=$(printf '%s' "$TOKEN" | tr -d '[:space:]')
