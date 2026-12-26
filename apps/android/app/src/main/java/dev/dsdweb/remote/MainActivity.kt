@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var controls by mutableStateOf<ListeningService.ControlsBinder?>(null)
+    private var incoming by mutableStateOf<String?>(null)
     private var bound = false
     private val service = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) { controls = binder as ListeningService.ControlsBinder }
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveInvite(intent)
         val settings = getSharedPreferences("appearance", MODE_PRIVATE)
         setContent {
             val state by ListeningService.state.collectAsStateWithLifecycle()
@@ -78,6 +80,24 @@ class MainActivity : ComponentActivity() {
             var origin by remember { mutableStateOf("") }
             var inputError by remember { mutableStateOf("") }
             var scanning by remember { mutableStateOf(false) }
+            val connectInput: (String, String) -> Unit = { input, browserOrigin ->
+                scanning = false
+                inputError = ""
+                when {
+                    ListeningService.state.value.active -> inputError = "Disconnect from the current receiver before opening another invite."
+                    input.isBlank() -> inputError = "There is no invite text to paste."
+                    input.length > MAX_INVITE_INPUT -> inputError = "This invite is too long."
+                    startListening(input, browserOrigin) -> invite = ""
+                    else -> inputError = START_ERROR
+                }
+            }
+            LaunchedEffect(lifecycle, incoming) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    val input = incoming ?: return@repeatOnLifecycle
+                    incoming = null
+                    connectInput(input, "")
+                }
+            }
             val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
                 if (allowed) scanning = true else inputError = "Camera permission is unavailable. You can still paste the invite."
             }
@@ -91,31 +111,19 @@ class MainActivity : ComponentActivity() {
                 }
                 if (scanning && !state.active) InviteCamera(
                     onClose = { scanning = false },
-                    onResult = { result ->
-                        if (scanning) {
-                            scanning = false
-                            try {
-                                if (result.length > 4096) throw RemoteFailure(Failure.INVITE, "That QR code is not a DSDWeb invite.")
-                                when (inviteMode(result)) {
-                                    ConnectionMode.INTERNET -> parseInternetInvite(result)
-                                    ConnectionMode.LAN -> parseInvite(result, "")
-                                }
-                                invite = result
-                                inputError = ""
-                            } catch (error: RemoteFailure) { inputError = error.message.orEmpty() }
-                        }
-                    }, onUnavailable = {
+                    onResult = { if (scanning) connectInput(it, "") }, onUnavailable = {
                         scanning = false
                         inputError = "No usable camera was found. You can still paste the invite."
                     },
                 )
                 if (!state.settled) ConnectionPage(state, saved, invite, origin, theme, changeTheme, inputError, mode,
-                    onInvite = { invite = it.take(4096); inputError = "" },
-                    onOrigin = { origin = it.take(251); inputError = "" },
-                    onStart = {
-                        if (startListening(invite, origin)) invite = ""
-                        else inputError = START_ERROR
+                    onInvite = {
+                        if (completeReceiverInvite(it)) connectInput(it, "")
+                        else { invite = it.take(MAX_INVITE_INPUT); inputError = "" }
                     },
+                    onPaste = { connectInput(it, origin) },
+                    onOrigin = { origin = it.take(251); inputError = "" },
+                    onStart = { connectInput(invite, origin) },
                     onScan = {
                         inputError = ""
                         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
@@ -123,7 +131,7 @@ class MainActivity : ComponentActivity() {
                         } else if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                             scanning = true
                         } else cameraPermission.launch(Manifest.permission.CAMERA)
-                    }, onSaved = { if (!startListening("", "", it)) inputError = START_ERROR },
+                    }, onSaved = { if (!startListening("", "", it.mode, it.scope)) inputError = START_ERROR },
                     onCancel = { startService(command(ListeningService.DISCONNECT)) },
                 ) else ReceiverPage(state, controls, theme, changeTheme,
                     onDisconnect = { startService(command(ListeningService.DISCONNECT)) },
@@ -132,10 +140,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startListening(invite: String, origin: String, mode: ConnectionMode? = null): Boolean = try {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveInvite(intent)
+    }
+
+    private fun receiveInvite(intent: Intent) {
+        val input = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.takeIf { it.scheme == "dsdweb" && it.host == "join" }?.toString()
+            Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            else -> null
+        } ?: return
+        // Consume the link once. Never retain it in the activity's restored intent.
+        setIntent(Intent(this, MainActivity::class.java))
+        incoming = input.take(MAX_INVITE_INPUT + 1)
+    }
+
+    private fun startListening(invite: String, origin: String, mode: ConnectionMode? = null, scope: String? = null): Boolean = try {
         startForegroundService(command(ListeningService.CONNECT)
             .putExtra(ListeningService.INVITE, invite).putExtra(ListeningService.ORIGIN, origin)
-            .putExtra(ListeningService.INTERNET, mode == ConnectionMode.INTERNET))
+            .putExtra(ListeningService.INTERNET, mode == ConnectionMode.INTERNET)
+            .putExtra(ListeningService.RECEIVER_SCOPE, scope))
         true
     } catch (_: IllegalStateException) { false }
     catch (_: SecurityException) { false }

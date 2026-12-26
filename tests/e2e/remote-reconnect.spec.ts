@@ -131,9 +131,62 @@ test('the receiver invite opens offline, remembers the same device after reload 
     await client.page.getByRole('button', { name: 'Reconnect to Roof receiver' }).click();
     await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
     await client.page.getByLabel('Invite key or link').fill(invite);
-    await client.page.getByRole('button', { name: 'Connect with invite' }).click();
     await expect(client.page.getByRole('alert')).toContainText('The receiver refused this invite or device.');
   } finally { await Promise.all([host.context.close(), client.context.close()]); }
+});
+
+test('an Owner phone can type a unified token and share an invite for the already-running receiver', async ({ browser }, info) => {
+  test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses isolated local mailboxes.');
+  const url = String(info.config.metadata.previewURL);
+  const backend = await hostedTestBackend();
+  const phoneOptions = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+  const [host, phone, guest] = await Promise.all([
+    openApp(browser, url, false, undefined, undefined, backend.intercept),
+    openApp(browser, `${url}/?remote=1`, false, undefined, phoneOptions, backend.intercept),
+    openApp(browser, `${url}/?remote=1`, false, undefined, phoneOptions, backend.intercept),
+  ]);
+  try {
+    await openShare(host.page);
+    await host.page.getByLabel('Share this receiver').check();
+    await host.page.getByRole('button', { name: 'Register for internet sharing' }).click();
+    await expect(host.page.getByText('Internet route ready.')).toBeVisible();
+    await host.page.getByLabel('Invite role').selectOption('owner');
+    await host.page.getByLabel('Receiver name', { exact: true }).fill('Receiver owner phone');
+    await host.page.getByRole('button', { name: 'Create invite', exact: true }).click();
+    const token = await host.page.getByLabel('Invite text').inputValue();
+    const entry = phone.page.getByLabel('Invite key or link');
+    let attempts = 0;
+    phone.context.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/remote_receiver_open_attempt')) attempts++;
+    });
+    await entry.fill(token.slice(0, -12));
+    await expect(phone.page.getByRole('button', { name: 'Connect with invite' })).toBeHidden();
+    // Leave a pause long enough for partial validation, then finish typing without a submit gesture.
+    await phone.page.clock.install();
+    await phone.page.clock.runFor(500);
+    expect(attempts).toBe(0);
+    await entry.press('End');
+    await entry.pressSequentially(token.slice(-12));
+    await expectConnected(phone.page, host.page);
+    expect(attempts).toBe(1);
+    await phone.page.getByText('Share an invite', { exact: true }).click();
+    await phone.page.getByLabel('Invite receiver name').fill('Guest from phone');
+    await expect(phone.page.getByLabel('Guest invite role').locator('option[value=owner]')).toHaveCount(0);
+    await phone.page.getByRole('button', { name: 'Create receiver invite' }).click();
+    const issued = await phone.page.getByLabel('Issued invite key').inputValue();
+    await expect(phone.page.getByRole('img', { name: 'Issued invite QR code' })).toBeVisible();
+    await enterInvite(guest.page, issued);
+    await expectConnected(guest.page, host.page);
+    await expect(guest.page.getByLabel('Connection')).toContainText('Listener');
+    await expect(guest.page.getByText('Share an invite', { exact: true })).toHaveCount(0);
+    const row = host.page.getByRole('row', { name: /Guest from phone/ });
+    await expect(row).toContainText('1/1');
+    await row.getByRole('button', { name: /Revoke/ }).click();
+    await expect(guest.page.getByRole('alert')).toContainText('This device no longer has access.');
+  } finally {
+    await Promise.all([host.context.close(), phone.context.close(), guest.context.close()]);
+    await backend.close();
+  }
 });
 
 test('a unified invite uses LAN first, reconnects via hosted signaling and stops on denial and revoke', async ({ browser }, info) => {
@@ -281,6 +334,7 @@ test('a hosted-only unified invite tries direct before optional TURN on the same
 
 test('issued hosted receiver access survives an issuer rollback and can still be revoked', async ({ browser }, info) => {
   test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses isolated local mailboxes and the local rollback build.');
+  test.setTimeout(90_000);
   const url = String(info.config.metadata.previewURL);
   const rollback = '/issuer-rollback/';
   // Build with the actual flag off. Serve below the same origin so the rollback retains IndexedDB and saved identity.
@@ -341,6 +395,7 @@ test('issued hosted receiver access survives an issuer rollback and can still be
     await expect(legacyIssuer).toBeEnabled();
     await client.page.goto(`${url}${rollback}?remote=1`);
     const reconnect = client.page.getByRole('button', { name: 'Reconnect to Saved receiver' });
+    await expect(reconnect).toBeEnabled({ timeout: 15_000 });
     await reconnect.click();
     await expectConnected(client.page, host.page);
     await expect(member.locator('[title]')).toHaveAttribute('title', memberKey!);

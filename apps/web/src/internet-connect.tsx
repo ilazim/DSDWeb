@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { decodeInvite, decodeReceiverInvite, InviteSignaling, inviteTokenHash, lanClientSignaling, openIdentity, RealtimeSignaling, RemoteError, signDeviceClaim, signInviteClaim, type Identity } from '@dsdweb/remote';
+import { decodeInvite, decodeReceiverInvite, InviteSignaling, inviteTokenHash, lanClientSignaling, openIdentity, RealtimeSignaling, receiverInvitePrefix, RemoteError, signDeviceClaim, signInviteClaim, type Identity } from '@dsdweb/remote';
 import { InviteMailboxError, openInviteAccessStore, type RemoteServerRow, type SavedInviteAccess, type SavedReceiverInvite } from '@dsdweb/sync';
 import { useEffect, useRef, useState } from 'react';
 import { connectThrough, disconnect, forgetSavedReceiver, loadReconnectTarget, loadSavedReceiver, stopRememberedConnection, useRemote, type ReceiverRoute, type SavedReceiver } from './remote-client';
@@ -97,11 +97,20 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
   const [name, setName] = useState(defaultName);
   const action = useRunner();
   const automatic = useRef<InternetInvite | undefined>(undefined);
+  const typedInvite = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const userId = session?.userId;
   const retry = useRemote((state) => state.retry);
   const checkingPeer = useRemote((state) => state.checkingPeer);
   const connecting = phase === 'connecting';
   const busy = action.busy || connecting || phase === 'reconnecting';
+  const entered = link.trim();
+  const unifiedEntry = entered.startsWith(receiverInvitePrefix) || entered.includes(`#join=${receiverInvitePrefix}`) || entered.includes(`&join=${receiverInvitePrefix}`);
+
+  function clearTypedInvite() {
+    clearTimeout(typedInvite.current);
+    typedInvite.current = undefined;
+  }
+  useEffect(() => clearTypedInvite, []);
 
   useEffect(() => {
     let current = true;
@@ -184,6 +193,7 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
   }
 
   function join(value: InternetInvite) {
+    clearTypedInvite();
     return action.run(async () => {
       // A paste or submit also sets the pending link. Don't auto-open it again after a terminal refusal.
       automatic.current = value;
@@ -244,6 +254,25 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
     }, '');
   }
 
+  function editInvite(text: string, composing = false) {
+    setLink(text);
+    clearTypedInvite();
+    if (action.error) action.setError('');
+    const pending = pendingJoin();
+    if (pending && pending === automatic.current) clearPendingJoin();
+    if (composing) return;
+    const value = parseJoinLink(text);
+    const key = value?.receiver;
+    if (!key) return;
+    typedInvite.current = setTimeout(() => {
+      // A partial base64url string can parse as link text. Wait for a valid signed invite before starting.
+      const attempt = typedInvite.current;
+      void decodeReceiverInvite(key, 0).then(() => {
+        if (typedInvite.current === attempt && !pendingJoin() && useRemote.getState().phase !== 'connected') void join(value);
+      }, () => undefined);
+    }, 250);
+  }
+
   useEffect(() => {
     if (!opened || opened !== pendingJoin() || automatic.current === opened || busy) return;
     automatic.current = opened;
@@ -265,9 +294,9 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
     <Head title="Connect with an invite" id="internet-title" />
     {(retry || connecting) && <div className="btns">
       <p className="note" role="status">{retryDetail}{connectionStatus}</p>
-      <button type="button" className="btn" onClick={() => { setLink(''); disconnect(); }}>Disconnect</button>
+      <button type="button" className="btn" onClick={() => { clearTypedInvite(); setLink(''); disconnect(); }}>Disconnect</button>
     </div>}
-    <p className="note">Open the owner’s link or paste their invite key below. The same form works on a local network or over the internet. No account is needed.</p>
+    <p className="note">Open the owner’s link or enter their invite key below. Receiver invites connect automatically on the local network or over the internet. No account is needed.</p>
     <form onSubmit={(event) => {
       event.preventDefault();
       const value = parseJoinLink(link);
@@ -277,8 +306,9 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
       }, '');
     }}>
       <label><span className="sr-only">Invite key or link</span>
-        <textarea className="code" rows={2} value={link} spellCheck={false} placeholder="Paste the invite key or link"
-          onChange={(event) => setLink(event.target.value)} onPaste={(event) => {
+        <textarea className="code" rows={2} value={link} spellCheck={false} placeholder="Enter the invite key or link"
+          onChange={(event) => editInvite(event.target.value, (event.nativeEvent as InputEvent).isComposing)}
+          onCompositionEnd={(event) => editInvite(event.currentTarget.value)} onPaste={(event) => {
             const text = event.clipboardData.getData('text');
             const value = parseJoinLink(text);
             if (!value) return;
@@ -288,8 +318,8 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
           }} disabled={busy} />
       </label>
       <Row label="Device name (optional)"><input type="text" aria-label="Device name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} disabled={busy} /></Row>
-      <div className="btns single"><button className="btn go" type="submit" disabled={busy || !link.trim()}>
-        {busy && !retry ? 'Connecting…' : 'Connect with invite'}</button></div>
+      {!unifiedEntry && <div className="btns single"><button className="btn go" type="submit" disabled={busy || !link.trim()}>
+        {busy && !retry ? 'Connecting…' : 'Connect with invite'}</button></div>}
     </form>
     <Outcome message="" error={action.error} />
     {lanReceiver && <div className="btns">

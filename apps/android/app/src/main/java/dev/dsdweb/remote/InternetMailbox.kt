@@ -122,6 +122,12 @@ internal class InternetMailbox(
         } catch (_: IOException) { null }
     }
 
+    suspend fun receiverRpc(name: String, body: JsonObject): JsonElement = try { rpc(name, body) }
+    catch (error: RpcError) {
+        if (error.status == 408) throw RemoteFailure(Failure.NETWORK, "The receiver mailbox timed out.")
+        throw publicError(error)
+    }
+
     private suspend fun rpc(name: String, body: JsonObject): JsonElement = suspendCancellableCoroutine { continuation ->
         val url = base.newBuilder().addPathSegments("rest/v1/rpc").addPathSegment(name).build()
         val request = Request.Builder().url(url).header("apikey", key).header("Accept", "application/json")

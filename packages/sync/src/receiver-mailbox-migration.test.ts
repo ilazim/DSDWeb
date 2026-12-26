@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { generateIdentity } from '../../remote/src/identity';
 import { openRemoteTestDatabase } from '../test/remote-database';
@@ -159,5 +160,32 @@ test('relay requires a scoped approved receipt, caps expiry, and stops on cancel
     expect(await guestRelay(direct)).toBeNull();
     await rpc('receiver_revoke', id, owner, digest);
     expect(await hostRelay(relay, until)).toBeNull();
+  } finally { await db.close(); }
+}, 20_000);
+
+// Optional pre-merge verification of the reviewed follow-up SQL without copying it into this branch's migrations.
+const claimProofMigration = process.env.DSDWEB_TEST_CLAIM_PROOF_SQL;
+test.skipIf(!claimProofMigration)('the claim-proof migration preserves issued unified access and existing legacy grants', async () => {
+  const { db, rpc, id, publicKey, publish, open, submit, take, finish, read } = await setup();
+  const legacyToken = 'legacy-fixture-token-01';
+  const legacyDevice = (await generateIdentity()).publicKey;
+  const anotherDevice = (await generateIdentity()).publicKey;
+  try {
+    await rpc('host_create_invite_with_policy', id, owner, 'listener', createHash('sha256').update(legacyToken).digest(),
+      24, 2, null, null, null);
+    await expect(rpc('claim_invite', legacyToken, publicKey, legacyDevice, guest)).resolves.toMatchObject({ server_id: id });
+    await publish();
+    const attempt = (await open())!.id;
+    await submit(attempt);
+    await db.exec('reset role');
+    await db.exec(readFileSync(claimProofMigration!, 'utf8'));
+    await db.exec('set role anon');
+    await expect(rpc('claim_invite', legacyToken, publicKey, legacyDevice, guest)).resolves.toMatchObject({ server_id: id });
+    await expect(rpc('claim_invite', legacyToken, publicKey, anotherDevice, other)).rejects.toThrow(/Invalid or unavailable invite/);
+    await expect(take()).resolves.toEqual([{ id: attempt, invite_digest: digest, relay: false, offer }]);
+    await expect(finish(attempt)).resolves.toBe(true);
+    await expect(read(attempt)).resolves.toEqual({ state: 'answered', answer });
+    const next = (await open(other))!.id;
+    await expect(submit(next, other)).resolves.toBe(true);
   } finally { await db.close(); }
 }, 20_000);
