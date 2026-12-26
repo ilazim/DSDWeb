@@ -16,6 +16,13 @@ pub struct Config {
     pub input: Input,
     pub mode: Mode,
     pub timeout: Option<Duration>,
+    pub dmr_scope: Option<DmrScope>,
+}
+
+#[derive(Clone, Copy)]
+pub struct DmrScope {
+    pub cc: u8,
+    pub tg: u32,
 }
 
 pub enum Input {
@@ -150,6 +157,24 @@ impl Config {
             "dmr" => Mode::Dmr,
             _ => return Err("mode must be auto, p25-phase1 or dmr".into()),
         };
+        let dmr_scope = if settings.contains_key("dmr_cc") || settings.contains_key("dmr_tg") {
+            if !matches!(input, Input::Rtl(_)) || !matches!(mode, Mode::Dmr) {
+                return Err("dmr_cc and dmr_tg require source=rtl and mode=dmr".into());
+            }
+            let cc = required(&settings, "dmr_cc")?
+                .parse()
+                .ok()
+                .filter(|cc| *cc <= 15)
+                .ok_or("dmr_cc must be an integer from 0 through 15")?;
+            let tg = required(&settings, "dmr_tg")?
+                .parse()
+                .ok()
+                .filter(|tg| (1..=0xff_ffff).contains(tg))
+                .ok_or("dmr_tg must be an integer from 1 through 16777215")?;
+            Some(DmrScope { cc, tg })
+        } else {
+            None
+        };
         let default_timeout = if matches!(input, Input::Rtl(_)) {
             None
         } else {
@@ -166,6 +191,7 @@ impl Config {
             input,
             mode,
             timeout,
+            dmr_scope,
         })
     }
 }
@@ -197,6 +223,8 @@ fn parse(source: &str) -> Result<Settings<'_>, String> {
                 | "input"
                 | "mode"
                 | "timeout_seconds"
+                | "dmr_cc"
+                | "dmr_tg"
                 | "rtl_serial"
                 | "frequency_hz"
                 | "gain_db"

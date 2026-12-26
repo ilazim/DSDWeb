@@ -44,13 +44,18 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
   let input: InputKind = 'none';
   let up = false;
   let recovery: 'retrying' | 'failed' | null = null;
-  let source: string | undefined;
+  const sources = new Map<number, string>();
   let generation = 0;
   let listenGranted = false;
   const resetAudio = () => {
-    source = undefined;
+    sources.clear();
     audio?.resetInput(defaultReceiverId);
     generation++;
+  };
+  const resetSlot = (slot: number) => {
+    const source = sources.get(slot);
+    if (source) audio?.revokeTaggedSource(source, defaultReceiverId);
+    sources.delete(slot);
   };
   return {
     ready: () => mailboxReady,
@@ -76,23 +81,31 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
     ingest(line: string) {
       const local = JSON.parse(line);
       if (audio && local.type === 'clear-pcm-reset') {
-        resetAudio();
+        if (local.slot === 0 || local.slot === 1) resetSlot(local.slot);
+        else resetAudio();
         return;
       }
       if (audio && local.type === 'clear-pcm') {
         // Rust already checked this private child pipe. Decode the exact little-endian 8 kHz block.
         if (!up || recovery || !listenGranted) return;
-        if (local.verdict !== 'clear' || local.slot !== 0 || typeof local.pcm !== 'string' || !/^[0-9a-f]{640}$/.test(local.pcm)) {
+        const dmr = local.protocol === 'dmr';
+        if (local.verdict !== 'clear' || (local.slot !== 0 && !(dmr && local.slot === 1))
+          || typeof local.pcm !== 'string' || !/^[0-9a-f]{640}$/.test(local.pcm)) {
           throw new Error('Invalid clear PCM block.');
         }
-        const callId = `p25p1:${local.epoch}`;
-        if (source !== callId) resetAudio();
-        source = callId;
-        const tag = { callId, generation, lane: 'p25-phase1', slot: null };
+        const lane = dmr ? 'dmr' : 'p25-phase1';
+        const callId = `${lane}:${local.slot}:${local.epoch}`;
+        if (sources.get(local.slot) !== callId) {
+          if (dmr) resetSlot(local.slot);
+          else resetAudio();
+          sources.set(local.slot, callId);
+        }
+        const tag = { callId, generation, lane, slot: dmr ? local.slot : null };
         const pcm = new DataView(new ArrayBuffer(320));
         for (let i = 0; i < pcm.byteLength; i++) pcm.setUint8(i, Number.parseInt(local.pcm.slice(i * 2, i * 2 + 2), 16));
         const samples = Int16Array.from({ length: 160 }, (_, i) => pcm.getInt16(i * 2, true));
-        audio.setTaggedSource({ ...tag, tg: local.tg, src: local.src, enc: false, kind: 'group', streamAllowed: true });
+        audio.setTaggedSource({ ...tag, tg: local.tg, src: local.src, enc: false, kind: 'group', streamAllowed: true,
+          ...(dmr && { protocolLabel: 'DMR' }) });
         audio.pushTaggedPcm({ ...tag, samples, samplePos: local.samplePos });
         return;
       }

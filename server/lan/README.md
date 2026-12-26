@@ -2,7 +2,7 @@
 
 This test launcher connects the Rust receiver to DSDWeb's existing `HostService` and LAN mailbox adapter. A dedicated headless Chrome profile provides WebRTC and uses the existing browser identity and membership stores. The Go bridge serves the unchanged web application and exchanges signed offers and answers over HTTPS. The client then uses the normal signed Remote v3 session on ordered `live` and unordered `spectrum` data channels. The Rust CLI still starts, supervises, and reaps the decoder.
 
-The test launcher only binds loopback, launches clear I/Q replay, and by default issues an expiring one-device unified invite with `live.view` only. It forwards receiver health and the decoder's system readout through the existing role filter. Unknown call identities remain withheld.
+The test launcher only binds loopback and by default issues an expiring one-device unified invite with `live.view` only. It forwards receiver health and the decoder's system readout through the existing role filter. Unknown call identities remain withheld.
 
 ## Run the Windows compatibility smoke
 
@@ -34,7 +34,7 @@ To try the same flow manually on the workstation, append `-Interactive`. Run `is
 
 ## Run the clear audio variant
 
-Build the [patched native decoder](../README.md#opt-in-clear-audio-for-p25-phase-1-iq-replay) and append `-ClearAudio` to the smoke command. To run the Rust receiver and decoder in WSL with the bridge and Chrome on Windows, also pass `-ReceiverDistro RadioFoundry-Build` and point `-Runner` and `-Decoder` at the Linux executables in the mounted workspace. Make the decoder's native runtime libraries available inside that distro. In `-Interactive -ClearAudio`, use `issue-audio` to grant `live.view` and `audio.listen` for one device. The ordinary `issue` still grants only `live.view`.
+Build the [patched native decoder](../README.md#opt-in-clear-audio) and append `-ClearAudio` to the smoke command. Add `-ReplayMode dmr` for the pinned synthetic DMR fixture; the default is P25 Phase 1. To run the Rust receiver and decoder in WSL with the bridge and Chrome on Windows, also pass `-ReceiverDistro RadioFoundry-Build` and point `-Runner` and `-Decoder` at the Linux executables in the mounted workspace. Make the decoder's native runtime libraries available inside that distro. In `-Interactive -ClearAudio`, use `issue-audio` to grant `live.view` and `audio.listen` for one device. The ordinary `issue` still grants only `live.view`.
 
 For the workstation build paths used by the WSL/Chrome smoke, the joint test command is below. If the native libraries are in a private dependency directory, export its Linux `LD_LIBRARY_PATH` through `WSLENV` in this PowerShell session before running it.
 
@@ -47,4 +47,29 @@ powershell -NoProfile -ExecutionPolicy Bypass -File server\lan\verify-windows.ps
   -App build\headless-lan-client -ReceiverDistro RadioFoundry-Build -ClearAudio -Interactive
 ```
 
-In Chrome, open the invite, click **Enable audio** if shown, then run `replay`. The clear P25 Phase 1 fixture plays through the app's normal Opus track. Run `revoke` while audio is playing to close the session and discard pending audio; the client must get a new grant to listen again. For a short fixture, automate both actions with the smoke command. It checks the negotiated Opus codec, non-silent samples in the client's playback graph, absence of media on the metadata-only grant, and unchanged audio counters after revocation and another replay. This is a production-shaped build of the unchanged web client on the same workstation.
+In Chrome, open the invite, click **Enable audio** if shown, then run `replay`. Run `revoke` while audio is playing to close the session and discard pending audio; the client must get a new grant to listen again. The automated smoke checks the negotiated Opus codec, non-silent samples in the client's playback graph, absence of media on the metadata-only grant, and unchanged audio counters after revocation and another replay.
+
+## Named RTL-SDR DMR receive
+
+With the device owner's release and under the shared-radio and Windows heavy-job leases, prepare a private `build\dmr-receive.conf` for the authorized channel. `decoder` is the path to the patched Windows `dsd-neo.exe` with RTL-SDR enabled and its DLLs alongside it:
+
+```ini
+decoder=F:\Workspace\DSDWeb-headless-core\build\native-clear-windows\prefix\bin\dsd-neo.exe
+source=rtl
+rtl_serial=00000001
+frequency_hz=460500000
+gain_db=0
+ppm=0
+mode=dmr
+dmr_cc=1
+dmr_tg=1
+timeout_seconds=60
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File server\lan\verify-windows.ps1 `
+  -Bridge build\headless-lan-bridge.exe -Runner server\target\release\dsdweb-headless.exe `
+  -App build\headless-lan-client -ReceiveConfig build\dmr-receive.conf -ClearAudio -Interactive
+```
+
+The launcher only starts the receiver on the `receive` command. Both slots are eligible, but only checked voice for the configured color code and group reaches an `issue-audio` listener. A bounded window without a qualifying call does not establish audio readiness. Revoke the grant and `stop` when finished.

@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type BrowserContext } from '@playwright/test';
 import type {} from './host-page';
 
-const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode, distro] = process.argv.slice(2);
+const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode, receiverAction, distro] = process.argv.slice(2);
 if (![bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile].every(Boolean)) {
   throw new Error('See server/lan/README.md for the launcher arguments.');
 }
@@ -30,7 +30,9 @@ if (bridgeUrl.port === adminUrl.port || !/^[A-Za-z0-9+/]{43}=$/.test(fingerprint
 
 const state = resolve(stateDir!);
 const clearPcm = audioMode === '--clear-pcm';
-const commands = ['issue', 'issue-audio', 'revoke', 'counts', 'replay', 'stop'] as const;
+if (receiverAction !== 'replay' && receiverAction !== 'receive') throw new Error('Select replay or receive.');
+const action = receiverAction;
+const commands = ['issue', 'issue-audio', 'revoke', 'counts', action, 'stop'] as const;
 const commandPath = (command: typeof commands[number], suffix: string) => join(state, `${command}.${suffix}`);
 const inviteFile = join(state, 'invite.key');
 await access(state, constants.R_OK | constants.W_OK);
@@ -144,40 +146,62 @@ try {
     await rename(temporary, commandPath(command, 'done'));
   }
 
-  async function replay() {
+  function startReceiver() {
     if (decoder) throw new Error('Receiver is already running.');
-    const args = ['replay', '--config', config!, clearPcm ? '--clear-pcm' : '--telemetry'];
+    const args = [action, '--config', config!, clearPcm ? '--clear-pcm' : '--telemetry'];
     const child = spawn(distro ? 'wsl.exe' : runner!, distro ? ['-d', distro, '--exec', runner!, ...args] : args,
       { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     decoder = child;
     const out = createInterface({ input: child.stdout! });
     const outputClosed = new Promise<void>((done) => out.once('close', done));
     // Drain stdout even if Playwright is busy. Only keep a bounded, serialized set of pending deliveries.
-    let pending = 0;
-    let tail = Promise.resolve();
+    const pending: { line: string; slot?: number }[] = [];
+    let delivery: Promise<void> | undefined;
     let rejected = false;
     out.on('line', (line) => {
       if (rejected || stopping) return;
-      if (line.length > 128 * 1024 || pending >= 64) {
+      if (line.length > 128 * 1024 || pending.length >= 128) {
         rejected = true;
         void stopProcess(child, true);
         return;
       }
-      pending++;
-      tail = tail.then(() => {
-        if (!rejected && !stopping) return page.evaluate((line) => window.headlessLan.ingest(line), line);
-      }).catch(() => {
+      let frame;
+      try { frame = JSON.parse(line); }
+      catch {
         rejected = true;
         void stopProcess(child, true);
-      }).finally(() => { pending--; });
+        return;
+      }
+      if (!frame || typeof frame !== 'object') {
+        rejected = true;
+        void stopProcess(child, true);
+        return;
+      }
+      if (frame.type === 'clear-pcm-reset' || (frame.type === 'health' && (!frame.up || frame.recovery))) {
+        for (let i = pending.length - 1; i >= 0; i--) {
+          const slot = pending[i]!.slot;
+          if (slot !== undefined && (frame.slot === undefined || slot === frame.slot)) pending.splice(i, 1);
+        }
+      }
+      pending.push({ line, slot: frame.type === 'clear-pcm' ? frame.slot : undefined });
+      if (delivery) return;
+      delivery = (async () => {
+        while (!rejected && !stopping && pending.length) {
+          const batch = pending.splice(0, 8).map(({ line }) => line);
+          await page.evaluate((lines) => { for (const line of lines) window.headlessLan.ingest(line); }, batch);
+        }
+      })().catch(() => {
+        rejected = true;
+        void stopProcess(child, true);
+      }).finally(() => { delivery = undefined; });
     });
     decoderDone = (async () => {
       await whenExit(child);
       await outputClosed;
-      await tail;
+      await delivery;
       await page.evaluate(() => window.headlessLan.receiverEnded()).catch(() => undefined);
       decoder = undefined;
-      if (!stopping) await acknowledge('replay', { ok: child.exitCode === 0 && !rejected });
+      if (!stopping) await acknowledge(action, { ok: child.exitCode === 0 && !rejected });
     })();
   }
 
@@ -201,7 +225,7 @@ try {
       await acknowledge('revoke');
     }
     if (await take('counts')) await acknowledge('counts', await page.evaluate(() => window.headlessLan.counts()));
-    if (await take('replay')) await replay();
+    if (await take(action)) startReceiver();
     if (bridgeProcess.exitCode !== null || page.isClosed()) throw new Error('LAN bridge or host transport stopped.');
     await sleep(100);
   }

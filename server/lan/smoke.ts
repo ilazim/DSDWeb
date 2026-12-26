@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Page } from '@playwright/test';
 import type {} from './probe';
 
-const [endpoint, directory, fingerprint, probeFile, audioMode] = process.argv.slice(2);
+const [endpoint, directory, fingerprint, probeFile, audioMode, replayMode] = process.argv.slice(2);
 if (![endpoint, directory, fingerprint, probeFile].every(Boolean)) throw new Error('Missing smoke arguments.');
 const stateDir = directory!;
 let stage = 'starting smoke';
@@ -226,7 +226,7 @@ try {
       console.error('Audio RTP observations:', await audioStats(listener).catch(() => 'stats unavailable'));
       throw error;
     });
-    console.log(`Authorized Chrome received non-silent Opus (${heard.packets} packets, playback RMS ${heard.rms.toFixed(4)}).`);
+    console.log(`Authorized Chrome received non-silent ${replayMode === 'dmr' ? 'DMR' : 'P25 Phase 1'} Opus (${heard.packets} packets, playback RMS ${heard.rms.toFixed(4)}).`);
 
     stage = 'no post-revoke media';
     await issueCommand('revoke');

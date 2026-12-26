@@ -79,23 +79,28 @@ node build/headless-smoke-telemetry.cjs server/target/release/dsdweb-headless \
 
 The [local LAN compatibility host](lan/README.md) consumes this feed using the existing invite admission, LAN bridge, and signed WebRTC session. The Rust CLI itself opens no Remote listener.
 
-## Opt-in clear audio for P25 Phase 1 I/Q replay
+## Opt-in clear audio
 
-The desktop build uses [a separate native patch](patches/dsd-neo/0001-native-add-checked-p25-phase-1-clear-pcm-pipe.patch) based directly on the same dsd-neo commit. Apply it to a development clone, leaving the source submodule and browser patch series alone:
+The desktop build uses the [native patch series](patches/dsd-neo/) based on the same dsd-neo commit. Apply it to a development clone:
 
 ```sh
 git clone --no-hardlinks third_party/dsd-neo build/dsd-neo-native-dev
 git -C build/dsd-neo-native-dev switch -c dsdweb/native-clear-pcm da2d7fdfbd1d994d9ad3a364a18a981f1afe95b6
-git -C build/dsd-neo-native-dev am "$(pwd)/server/patches/dsd-neo/0001-native-add-checked-p25-phase-1-clear-pcm-pipe.patch"
+git -C build/dsd-neo-native-dev am "$(pwd)"/server/patches/dsd-neo/*.patch
 cmake -S build/dsd-neo-native-dev -B build/dsd-neo-native -DCMAKE_BUILD_TYPE=Release \
-  -DDSD_ENABLE_NATIVE_CLEAR_PCM=ON -DDSD_ENABLE_API=ON -DBUILD_TESTING=OFF \
+  -DDSD_ENABLE_NATIVE_CLEAR_PCM=ON -DDSD_ENABLE_API=ON -DBUILD_TESTING=ON \
   -DDSD_FORCE_RADIO_PIPELINE=ON -DDSD_AUDIO_BACKEND=none -DDSD_ENABLE_TERMINAL_UI=OFF \
   -DDSD_ENABLE_RTLSDR=OFF -DDSD_ENABLE_AIRSPY=OFF -DDSD_ENABLE_SOAPYSDR=OFF
-cmake --build build/dsd-neo-native --target dsd-neo
-python3 server/smoke-clear-pcm.py build/dsd-neo-native/apps/dsd-cli/dsd-neo third_party/dsd-neo/tests/fixtures/iq
+cmake --build build/dsd-neo-native --target dsd-neo dsd-neo_test_dmr_synth_gen
+python3 server/smoke-clear-pcm.py build/dsd-neo-native/apps/dsd-cli/dsd-neo third_party/dsd-neo/tests/fixtures/iq \
+  --dmr-generator build/dsd-neo-native/tests/dsd-neo_test_dmr_synth_gen
 ```
 
-Use the native pin's build prerequisites and dependency pins (`tools/ci-dependency-pins.env` in the native clone). Set `decoder` in the replay config to this executable, then use `replay --config replay.conf --clear-pcm`. Run it only with a trusted reader on stdout: this adds private `clear-pcm` and `clear-pcm-reset` records alongside the usual Remote v3 telemetry. Each audio record carries a call epoch, the native slot (`0`, FDMA), group, source, 8 kHz sample position, explicit `clear` verdict and exactly 160 little-endian signed PCM samples encoded as hex. These records never enter the Remote data channels. The decoder buffers at most one 180 ms voice unit until its signaling checks complete. It waits for a verified group voice user and a preceding checked clear LDU2, so the beginning of a call can be silent. Rust validates and relays the bounded private pipe. A recovery, identity change, unsupported frame or missing clear evidence cannot fall back to the mixed output or call telemetry.
+Use the native pin's build prerequisites and dependency pins (`tools/ci-dependency-pins.env` in the native clone). With its patched `decoder`, use `replay --config replay.conf --clear-pcm` with `source=iq` and either `mode=p25-phase1` or `mode=dmr`. Use a trusted reader on stdout: the opt-in adds private `clear-pcm` and `clear-pcm-reset` records alongside Remote v3 telemetry. Each audio record carries an epoch, slot, group, source, 8 kHz position, explicit `clear` verdict, and exactly 160 signed little-endian samples. These records do not travel on Remote data channels.
+
+P25 Phase 1 remains replay-only and checks one 180 ms voice unit at a time. DMR supports standard repeater group voice with separate slots. It requires a checked clear opening voice header and agreement from the same superframe's checked embedded LC before sending PCM. It holds up to one 360 ms superframe per slot. Missing opening headers, private calls, invalid or conflicting signaling, direct mode, and vendor-specific calls without the standard checked evidence do not qualify. A slot boundary invalidates that slot's queued audio; an input interruption or native stream gap clears both slots. The normal decoder's receive rules, audio mutes, and privacy checks still apply.
+
+For fixed-channel DMR reception, build with `-DDSD_ENABLE_RTLSDR=ON -DDSD_REQUIRE_RTLSDR=ON`. Use `receive --config receiver.conf --clear-pcm` with `source=rtl`, `mode=dmr`, the exact `rtl_serial`, and explicit `dmr_cc` and `dmr_tg`. Rust validates scope again before forwarding PCM. A native device failure ends this audio attempt; the receiver CLI's usual restart budget still applies to ordinary `receive` and `--telemetry`. See [the loopback launcher](lan/README.md#named-rtl-sdr-dmr-receive) for the one-device listening grant.
 
 ## Stop and verify
 

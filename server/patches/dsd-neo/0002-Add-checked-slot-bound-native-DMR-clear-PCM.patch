@@ -1,0 +1,701 @@
+From 8a7c11efd0305e215c60f236ca952d2e07e9e552 Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:50:47 +0600
+Subject: [PATCH] Add checked, slot-bound native DMR clear PCM
+
+---
+ apps/dsd-cli/main.c                     |   4 +-
+ include/dsd-neo/core/native_clear_pcm.h |  11 +-
+ src/core/audio/native_clear_pcm.c       | 328 +++++++++++++++++++++---
+ src/core/vocoder/dsd_mbe.c              |  11 +
+ src/engine/engine.c                     |   3 +
+ src/protocol/dmr/dmr_bs.c               |  41 +++
+ src/protocol/dmr/dmr_data.c             |  13 +
+ src/protocol/dmr/dmr_dburst.c           |  19 ++
+ src/runtime/cli/args.c                  |   4 +-
+ 9 files changed, 389 insertions(+), 45 deletions(-)
+
+diff --git a/apps/dsd-cli/main.c b/apps/dsd-cli/main.c
+index ceda3a6a..1faa154f 100644
+--- a/apps/dsd-cli/main.c
++++ b/apps/dsd-cli/main.c
+@@ -104,8 +104,8 @@ main(int argc, char** argv) {
+ #ifdef DSD_NATIVE_CLEAR_PCM
+         char flag[2];
+         const int clear_pcm = dsd_env_copy("DSD_NEO_CLEAR_PCM", flag, sizeof(flag)) == sizeof(flag) && flag[0] == '1';
+-        if (clear_pcm && (strcmp(opts->audio_out_dev, "null") != 0 || !dsd_native_clear_pcm_start())) {
+-            DSD_FPRINTF(stderr, "Clear PCM requires -o null and writable stdout.\n");
++        if (clear_pcm && !dsd_native_clear_pcm_start(opts)) {
++            DSD_FPRINTF(stderr, "Clear PCM requires a supported input and mode, -o null, and writable stdout.\n");
+             dsd_engine_release_outputs(opts, state);
+             rc = 1;
+         } else
+diff --git a/include/dsd-neo/core/native_clear_pcm.h b/include/dsd-neo/core/native_clear_pcm.h
+index 9677ed31..535ff762 100644
+--- a/include/dsd-neo/core/native_clear_pcm.h
++++ b/include/dsd-neo/core/native_clear_pcm.h
+@@ -8,7 +8,7 @@
+ #include <stdint.h>
+ 
+ /* Opt-in, single-decoder desktop CLI stream. Stdout is reserved for this stream. */
+-int dsd_native_clear_pcm_start(void);
++int dsd_native_clear_pcm_start(const dsd_opts* opts);
+ int dsd_native_clear_pcm_failed(void);
+ void dsd_native_clear_pcm_reset(void);
+ 
+@@ -17,6 +17,15 @@ void dsd_native_clear_pcm_begin(const dsd_state* state, int ldu2);
+ void dsd_native_clear_pcm_next(void);
+ void dsd_native_clear_pcm_capture(const dsd_opts* opts, const dsd_state* state, const float* samples);
+ void dsd_native_clear_pcm_finish(const dsd_state* state, int checked);
++
++/* DMR BS only: a checked voice header and this superframe's own checked embedded group LC must agree. */
++void dsd_native_clear_dmr_drop(unsigned int slot);
++void dsd_native_clear_dmr_lc(const dsd_state* state, unsigned int slot, unsigned int type, unsigned int cc,
++                             uint32_t group, uint32_t source);
++void dsd_native_clear_dmr_burst(const dsd_state* state, unsigned int slot, unsigned int vc, int checked, int cc);
++void dsd_native_clear_dmr_capture(const dsd_opts* opts, const dsd_state* state, unsigned int frame, const float* samples);
++void dsd_native_clear_dmr_finish(const dsd_state* state, unsigned int slot);
++void dsd_native_clear_pcm_input_interrupted(const dsd_state* state);
+ #endif
+ 
+ #endif
+diff --git a/src/core/audio/native_clear_pcm.c b/src/core/audio/native_clear_pcm.c
+index fe80760c..029a6e8d 100644
+--- a/src/core/audio/native_clear_pcm.c
++++ b/src/core/audio/native_clear_pcm.c
+@@ -3,14 +3,28 @@
+ 
+ #include <dsd-neo/core/audio.h>
+ #include <dsd-neo/core/call_state.h>
++#include <dsd-neo/core/opts.h>
+ #include <dsd-neo/core/state.h>
+ #include <dsd-neo/core/synctype_ids.h>
+ #include <dsd-neo/core/voice_chain.h>
++#include <dsd-neo/platform/env.h>
++#include <dsd-neo/protocol/dmr/dmr.h>
++#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
+ #include <inttypes.h>
+ #include <math.h>
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+ enum { ldu_frames = 9 };
++enum { dmr_burst_symbols = 144, dmr_slot_symbols = 288, dmr_burst_frames = 3, dmr_superframe_bursts = 6 };
++
++typedef struct {
++    uint64_t epoch;
++    uint32_t group, source;
++    int valid;
++    int16_t pcm[DSD_VOICE_FRAME_SAMPLES];
++} clear_block;
+ 
+ static struct {
+     int enabled, failed, active, frame, ldu2;
+@@ -19,14 +33,25 @@ static struct {
+     uint64_t checked_ldu1, clear_ldu2;
+     uint64_t position;
+     uint64_t last_epoch;
+-    struct {
+-        uint64_t epoch;
+-        uint32_t group, source;
+-        int valid;
+-        int16_t pcm[DSD_VOICE_FRAME_SAMPLES];
+-    } block[ldu_frames];
++    clear_block block[ldu_frames];
+ } stream;
+ 
++static struct {
++    int enabled, live, cc;
++    uint32_t group;
++    uint64_t origin;
++    uint64_t position;
++    uint64_t next_position;
++    int aligned;
++    struct dmr_lane {
++        uint64_t epoch, rx_gen, last_clock, first_pos;
++        uint32_t group, source, clock_epoch;
++        unsigned int cc, vc;
++        int collecting, checked_lc, emitted;
++        clear_block frames[dmr_superframe_bursts * dmr_burst_frames];
++    } lanes[2];
++} dmr;
++
+ static void
+ emit(const char* line) {
+     if (fputs(line, stdout) == EOF || fflush(stdout) != 0) {
+@@ -35,10 +60,46 @@ emit(const char* line) {
+     }
+ }
+ 
++static int
++read_scope(const char* name, unsigned int min, unsigned int max, unsigned int* result) {
++    char text[12];
++    const size_t size = dsd_env_copy(name, text, sizeof(text));
++    if (size < 2U || size > sizeof(text) || strspn(text, "0123456789") != size - 1U) {
++        return 0;
++    }
++    const unsigned long value = strtoul(text, NULL, 10);
++    if (value < min || value > max) {
++        return 0;
++    }
++    *result = (unsigned int)value;
++    return 1;
++}
++
+ int
+-dsd_native_clear_pcm_start(void) {
++dsd_native_clear_pcm_start(const dsd_opts* opts) {
++    const int replay = opts->iq_replay_requested;
++    const int live = !replay && dsd_opts_audio_in_dev_is_rtl_spec(opts->audio_in_dev)
++                     && strncmp(opts->audio_in_dev, "rtl:serial=", 11) == 0;
++    if (strcmp(opts->audio_out_dev, "null") != 0 || dsd_opts_digital_decoder_count(opts) != 1
++        || (!replay && !(live && opts->frame_dmr)) || (!opts->frame_dmr && !opts->frame_p25p1)
++        || (opts->frame_dmr && (!opts->dmr_stereo || opts->dmr_mono || opts->trunk_enable))) {
++        return 0;
++    }
++    dmr.enabled = opts->frame_dmr;
++    dmr.live = live;
++    dmr.cc = -1;
++    if (live) {
++        unsigned int cc, group;
++        if (!read_scope("DSD_NEO_CLEAR_DMR_CC", 0, 15, &cc)
++            || !read_scope("DSD_NEO_CLEAR_DMR_TG", 1, 0xffffff, &group)) {
++            return 0;
++        }
++        dmr.cc = (int)cc;
++        dmr.group = group;
++    }
+     stream.enabled = 1;
+-    emit("{\"type\":\"clear-pcm-start\",\"version\":1}\n");
++    emit(dmr.enabled ? "{\"type\":\"clear-pcm-start\",\"version\":2}\n"
++                     : "{\"type\":\"clear-pcm-start\",\"version\":1}\n");
+     return !stream.failed;
+ }
+ 
+@@ -63,6 +124,64 @@ dsd_native_clear_pcm_reset(void) {
+     if (stream.enabled) {
+         end_source();
+     }
++    if (dmr.enabled) {
++        if (stream.enabled && (dmr.lanes[0].emitted || dmr.lanes[1].emitted)) {
++            emit("{\"type\":\"clear-pcm-reset\"}\n");
++        }
++        dmr.lanes[0].emitted = 0;
++        dmr.lanes[1].emitted = 0;
++        dsd_native_clear_dmr_drop(0);
++        dsd_native_clear_dmr_drop(1);
++        dmr.position = dmr.next_position;
++        dmr.aligned = 0;
++    }
++}
++
++void
++dsd_native_clear_pcm_input_interrupted(const dsd_state* state) {
++    if (dmr.live && state->input_interrupted) {
++        dsd_native_clear_pcm_reset();
++    }
++}
++
++static void
++emit_block(const clear_block* block, uint64_t position, const char* lane) {
++    static const char hex[] = "0123456789abcdef";
++    char line[896];
++    const int header = snprintf(line, sizeof(line),
++                                "{\"type\":\"clear-pcm\",\"verdict\":\"clear\",%s\"epoch\":\"%" PRIu64
++                                "\",\"samplePos\":%" PRIu64 ",\"tg\":%" PRIu32 ",\"src\":%" PRIu32 ",\"pcm\":\"",
++                                lane, block->epoch, position, block->group, block->source);
++    if (header < 0 || (size_t)header + 4U * DSD_VOICE_FRAME_SAMPLES + 4U > sizeof(line)) {
++        stream.enabled = 0;
++        stream.failed = 1;
++        return;
++    }
++    char* out = line + header;
++    for (int n = 0; n < DSD_VOICE_FRAME_SAMPLES; n++) {
++        const uint16_t bits = (uint16_t)block->pcm[n];
++        *out++ = hex[(bits >> 4) & 15U];
++        *out++ = hex[bits & 15U];
++        *out++ = hex[bits >> 12];
++        *out++ = hex[(bits >> 8) & 15U];
++    }
++    *out++ = '"';
++    *out++ = '}';
++    *out++ = '\n';
++    *out = '\0';
++    emit(line);
++}
++
++static void
++copy_block(clear_block* block, const dsd_call_snapshot* call, const float* samples) {
++    for (int n = 0; n < DSD_VOICE_FRAME_SAMPLES; n++) {
++        /* The voice chain just saturated these samples to the signed 16-bit range. */
++        block->pcm[n] = (int16_t)lrintf(samples[n]);
++    }
++    block->epoch = call->epoch;
++    block->group = (uint32_t)call->ota_target_id;
++    block->source = (uint32_t)call->ota_source_id;
++    block->valid = 1;
+ }
+ 
+ static int
+@@ -123,14 +242,7 @@ dsd_native_clear_pcm_capture(const dsd_opts* opts, const dsd_state* state, const
+     if (dsd_audio_group_gate_mono(opts, state, (unsigned long)call.ota_target_id, 0, &muted) != 0 || muted) {
+         return;
+     }
+-    for (int n = 0; n < DSD_VOICE_FRAME_SAMPLES; n++) {
+-        /* The voice chain just saturated these samples to the signed 16-bit range. */
+-        stream.block[i].pcm[n] = (int16_t)lrintf(samples[n]);
+-    }
+-    stream.block[i].epoch = call.epoch;
+-    stream.block[i].group = (uint32_t)call.ota_target_id;
+-    stream.block[i].source = (uint32_t)call.ota_source_id;
+-    stream.block[i].valid = 1;
++    copy_block(&stream.block[i], &call, samples);
+ }
+ 
+ void
+@@ -158,36 +270,12 @@ dsd_native_clear_pcm_finish(const dsd_state* state, int checked) {
+         if (stream.last_epoch != call.epoch) {
+             end_source();
+         }
+-        static const char hex[] = "0123456789abcdef";
+         for (int i = 0; i < ldu_frames && stream.enabled; i++) {
+             if (!stream.block[i].valid || stream.block[i].epoch != call.epoch
+                 || stream.block[i].group != call.ota_target_id || stream.block[i].source != call.ota_source_id) {
+                 continue;
+             }
+-            char line[896];
+-            const int header = snprintf(line, sizeof(line),
+-                                        "{\"type\":\"clear-pcm\",\"verdict\":\"clear\",\"slot\":0,\"epoch\":\"%" PRIu64
+-                                        "\",\"samplePos\":%" PRIu64 ",\"tg\":%" PRIu64 ",\"src\":%" PRIu64 ",\"pcm\":\"",
+-                                        call.epoch, stream.position + (uint64_t)i * DSD_VOICE_FRAME_SAMPLES,
+-                                        call.ota_target_id, call.ota_source_id);
+-            if (header < 0 || (size_t)header + 4U * DSD_VOICE_FRAME_SAMPLES + 4U > sizeof(line)) {
+-                stream.enabled = 0;
+-                stream.failed = 1;
+-                break;
+-            }
+-            char* out = line + header;
+-            for (int n = 0; n < DSD_VOICE_FRAME_SAMPLES; n++) {
+-                const uint16_t bits = (uint16_t)stream.block[i].pcm[n];
+-                *out++ = hex[(bits >> 4) & 15U];
+-                *out++ = hex[bits & 15U];
+-                *out++ = hex[bits >> 12];
+-                *out++ = hex[(bits >> 8) & 15U];
+-            }
+-            *out++ = '"';
+-            *out++ = '}';
+-            *out++ = '\n';
+-            *out = '\0';
+-            emit(line);
++            emit_block(&stream.block[i], stream.position + (uint64_t)i * DSD_VOICE_FRAME_SAMPLES, "\"slot\":0,");
+             stream.last_epoch = call.epoch;
+             emitted = 1;
+         }
+@@ -197,3 +285,161 @@ dsd_native_clear_pcm_finish(const dsd_state* state, int checked) {
+     }
+     stream.position += ldu_frames * DSD_VOICE_FRAME_SAMPLES;
+ }
++
++void
++dsd_native_clear_dmr_drop(unsigned int slot) {
++    if (!dmr.enabled || slot > 1U) {
++        return;
++    }
++    struct dmr_lane* lane = &dmr.lanes[slot];
++    if (stream.enabled && lane->emitted) {
++        emit(slot == 0 ? "{\"type\":\"clear-pcm-reset\",\"slot\":0}\n"
++                       : "{\"type\":\"clear-pcm-reset\",\"slot\":1}\n");
++    }
++    lane->epoch = 0;
++    lane->collecting = 0;
++    lane->emitted = 0;
++}
++
++static int
++dmr_call(const dsd_state* state, unsigned int slot, dsd_call_snapshot* call) {
++    return dsd_call_state_get(state, slot, call) > 0 && DSD_SYNC_IS_DMR(call->protocol)
++           && call->phase == DSD_CALL_PHASE_ACTIVE && call->kind == DSD_CALL_KIND_GROUP_VOICE
++           && !call->identity_unread && !call->crypto_restored && !call->enc_received && !call->crypto_received
++           && call->crypto == DSD_CALL_CRYPTO_CLEAR && call->audio_permitted
++           && !dmr_ras_unverified_confirmed(state);
++}
++
++static int
++dmr_current(const dsd_state* state, unsigned int slot, dsd_call_snapshot* call) {
++    const struct dmr_lane* lane = &dmr.lanes[slot];
++    return lane->epoch && state->currentslot == (int)slot && !state->input_interrupted
++           && lane->clock_epoch == state->symbol_clock_epoch && lane->rx_gen == dsd_state_reception_generation(state)
++           && (!dmr.live || state->rtl_stream_gap_seq == dsd_rtl_stream_metrics_hook_discontinuity_seq())
++           && dmr_call(state, slot, call) && lane->epoch == call->epoch
++           && lane->group == call->ota_target_id && lane->source == call->ota_source_id;
++}
++
++void
++dsd_native_clear_dmr_lc(const dsd_state* state, unsigned int slot, unsigned int type, unsigned int cc,
++                        uint32_t group, uint32_t source) {
++    if (!stream.enabled || !dmr.enabled || slot > 1U || cc > 15U || !group || !source
++        || (dmr.live && (cc != (unsigned int)dmr.cc || group != dmr.group))) {
++        return;
++    }
++    struct dmr_lane* lane = &dmr.lanes[slot];
++    dsd_call_snapshot call;
++    if (type == 1U && dmr_call(state, slot, &call) && call.ota_target_id == group && call.ota_source_id == source) {
++        lane->epoch = call.epoch;
++        lane->group = group;
++        lane->source = source;
++        lane->rx_gen = dsd_state_reception_generation(state);
++        lane->clock_epoch = state->symbol_clock_epoch;
++        lane->cc = cc;
++    } else if (type == 3U && lane->collecting && lane->vc == 6U && lane->group == group && lane->source == source
++               && lane->cc == cc && dmr_current(state, slot, &call)) {
++        lane->checked_lc = 1;
++    }
++}
++
++void
++dsd_native_clear_dmr_burst(const dsd_state* state, unsigned int slot, unsigned int vc, int checked, int cc) {
++    if (!stream.enabled || !dmr.enabled || slot > 1U) {
++        return;
++    }
++    struct dmr_lane* lane = &dmr.lanes[slot];
++    dsd_call_snapshot call;
++    if (!checked || vc < 1U || vc > dmr_superframe_bursts || (cc >= 0 && (unsigned int)cc != lane->cc)
++        || !dmr_current(state, slot, &call)) {
++        dsd_native_clear_dmr_drop(slot);
++        return;
++    }
++    const uint64_t clock = state->symbol_clock;
++    if (vc == 1U) {
++        if (lane->collecting || clock < slot * dmr_burst_symbols) {
++            dsd_native_clear_dmr_drop(slot);
++            return;
++        }
++        // Slot 2 follows slot 1 by 30 ms on air; their three speech frames cover the same 60 ms.
++        const uint64_t pair_clock = clock - slot * dmr_burst_symbols;
++        if (!dmr.aligned) {
++            dmr.aligned = 1;
++            dmr.origin = pair_clock;
++        }
++        if (pair_clock + dmr_burst_symbols < dmr.origin) {
++            dsd_native_clear_dmr_drop(slot);
++            return;
++        }
++        const uint64_t pairs = (pair_clock + dmr_burst_symbols - dmr.origin) / dmr_slot_symbols;
++        lane->first_pos = dmr.position + pairs * dmr_burst_frames * DSD_VOICE_FRAME_SAMPLES;
++        lane->collecting = 1;
++        lane->checked_lc = 0;
++        memset(lane->frames, 0, sizeof(lane->frames));
++    } else if (!lane->collecting) {
++        return;
++    } else if (vc != lane->vc + 1U || clock - lane->last_clock < dmr_slot_symbols - 12U
++               || clock - lane->last_clock > dmr_slot_symbols + 12U) {
++        dsd_native_clear_dmr_drop(slot);
++        return;
++    }
++    lane->last_clock = clock;
++    lane->vc = vc;
++}
++
++void
++dsd_native_clear_dmr_capture(const dsd_opts* opts, const dsd_state* state, unsigned int frame, const float* samples) {
++    if (!stream.enabled || !dmr.enabled || state->currentslot < 0 || state->currentslot > 1
++        || frame >= dmr_superframe_bursts * dmr_burst_frames) {
++        return;
++    }
++    const unsigned int slot = (unsigned int)state->currentslot;
++    struct dmr_lane* lane = &dmr.lanes[slot];
++    dsd_call_snapshot call;
++    if (!lane->collecting || frame / dmr_burst_frames + 1U != lane->vc) {
++        return;
++    }
++    if (!dmr_current(state, slot, &call)) {
++        dsd_native_clear_dmr_drop(slot);
++        return;
++    }
++    int left = 1, right = 1;
++    if (dsd_audio_group_gate_dual(opts, state, slot == 0 ? lane->group : 0, slot == 1 ? lane->group : 0,
++                                 slot != 0, slot != 1, &left, &right) == 0 && !(slot == 0 ? left : right)) {
++        copy_block(&lane->frames[frame], &call, samples);
++    }
++}
++
++void
++dsd_native_clear_dmr_finish(const dsd_state* state, unsigned int slot) {
++    if (!stream.enabled || !dmr.enabled || slot > 1U) {
++        return;
++    }
++    struct dmr_lane* lane = &dmr.lanes[slot];
++    if (!lane->collecting || lane->vc != dmr_superframe_bursts) {
++        return;
++    }
++    dsd_call_snapshot call;
++    if (!lane->checked_lc || !dmr_current(state, slot, &call)) {
++        dsd_native_clear_dmr_drop(slot);
++        return;
++    }
++    lane->collecting = 0;
++    char tag[48];
++    snprintf(tag, sizeof(tag), "\"protocol\":\"dmr\",\"slot\":%u,\"cc\":%u,", slot, lane->cc);
++    for (unsigned int i = 0; i < dmr_superframe_bursts * dmr_burst_frames && stream.enabled; i++) {
++        if (dmr.live && state->rtl_stream_gap_seq != dsd_rtl_stream_metrics_hook_discontinuity_seq()) {
++            dsd_native_clear_pcm_reset();
++            return;
++        }
++        const clear_block* block = &lane->frames[i];
++        if (block->valid && block->epoch == call.epoch && block->group == call.ota_target_id
++            && block->source == call.ota_source_id) {
++            const uint64_t pos = lane->first_pos + i * DSD_VOICE_FRAME_SAMPLES;
++            emit_block(block, pos, tag);
++            if (dmr.next_position <= pos) {
++                dmr.next_position = pos + DSD_VOICE_FRAME_SAMPLES;
++            }
++            lane->emitted = 1;
++        }
++    }
++}
+diff --git a/src/core/vocoder/dsd_mbe.c b/src/core/vocoder/dsd_mbe.c
+index 24b16513..23507494 100644
+--- a/src/core/vocoder/dsd_mbe.c
++++ b/src/core/vocoder/dsd_mbe.c
+@@ -2569,6 +2569,17 @@ mbe_post_audio_and_recording(dsd_opts* opts, dsd_state* state, const mbe_frame_c
+         && frame_ctx->synth && frame_ctx->media == DSD_VOICE_MEDIA_SPEECH && opts->slot1_on) {
+         dsd_native_clear_pcm_capture(opts, state, frame_ctx->synth);
+     }
++    if (frame_ctx->protocol == DSD_VOICE_PROTOCOL_DMR) {
++        const int pos = mbe_dmr_frame_pos(state, frame_ctx, slot);
++        if (pos >= 0 && (judgement.cls != DSD_VOICE_CRYPTO_CLEAR || judgement.crypto_unknown
++                        || mbe_dmr_slot_key_forced(state, slot, frame_ctx) || frame_ctx->slot_keyed[slot]
++                        || frame_ctx->vertex_ks_applied_l == 1 || frame_ctx->vertex_ks_applied_r == 1)) {
++            dsd_native_clear_dmr_drop((unsigned int)slot);
++        } else if (pos >= 0 && frame_ctx->synth && frame_ctx->synth_slot == slot && state->mbe_slot_muted[slot] == 0U
++                   && frame_ctx->media == DSD_VOICE_MEDIA_SPEECH && (slot == 0 ? opts->slot1_on : opts->slot2_on)) {
++            dsd_native_clear_dmr_capture(opts, state, (unsigned int)pos, frame_ctx->synth);
++        }
++    }
+ #endif
+     // A frame that stages no samples must not leave a previous frame for the mono mixer (issue #654).
+     state->audio_out_idx = 0;
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index 32c2849d..9af7fa27 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -5133,6 +5133,9 @@ live_scanner_main_pass(dsd_opts* opts, dsd_state* state, dsd_engine_slicer_thres
+     const int interrupt_reason = state->input_interrupt_reason;
+     const int input_interrupted = state->input_interrupted;
+     const int interrupted = input_interrupted && interrupt_reason != DSD_INTERRUPT_SCAN_IDLE;
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dsd_native_clear_pcm_input_interrupted(state);
++#endif
+     dsd_state_consume_input_interrupt(state);
+     if (input_interrupted) {
+         /* What was being received was cut: the NAC its Phase 1 NIDs established says nothing of what follows. */
+diff --git a/src/protocol/dmr/dmr_bs.c b/src/protocol/dmr/dmr_bs.c
+index 120b943e..3a3f14f5 100644
+--- a/src/protocol/dmr/dmr_bs.c
++++ b/src/protocol/dmr/dmr_bs.c
+@@ -15,6 +15,7 @@
+ #include <dsd-neo/core/dibit.h>
+ #include <dsd-neo/core/events.h>
+ #include <dsd-neo/core/file_io.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/opts.h>
+ #include <dsd-neo/core/receive.h>
+ #include <dsd-neo/core/state.h>
+@@ -404,6 +405,12 @@ handle_dmr_bs_data_sync(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
+     }
+ 
+     dmr_data_sync(opts, state);
++#ifdef DSD_NATIVE_CLEAR_PCM
++    if (ctx->tact_bits[1] != ctx->internalslot) {
++        dsd_native_clear_dmr_drop(0);
++        dsd_native_clear_dmr_drop(1);
++    }
++#endif
+     ctx->skipcount++;
+     return DMR_BS_ACTION_SKIP;
+ }
+@@ -544,6 +551,9 @@ check_dmr_bs_emb_and_confidence(const dsd_opts* opts, dsd_state* state, dmr_bs_c
+         state->color_code = ctx->cc;
+     } else if (!burst_a) {
+         if (note_dmr_bs_emb_miss(state, ctx->internalslot) >= 2) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++            dsd_native_clear_dmr_drop(ctx->internalslot);
++#endif
+             return DMR_BS_ACTION_END;
+         }
+     } else {
+@@ -560,6 +570,9 @@ check_dmr_bs_emb_and_confidence(const dsd_opts* opts, dsd_state* state, dmr_bs_c
+                in a row ends the loop, as two undecodable EMBs do. Ending on the first dropped the rest of the
+                superframe, and the gate's re-qualification the next one's first bursts (issue #729). */
+             if (note_dmr_bs_emb_miss(state, ctx->internalslot) >= 2 || !voice_gate_open) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++                dsd_native_clear_dmr_drop(ctx->internalslot);
++#endif
+                 dmr_confidence_reset_slot(state, ctx->internalslot);
+                 return DMR_BS_ACTION_END;
+             }
+@@ -570,6 +583,20 @@ check_dmr_bs_emb_and_confidence(const dsd_opts* opts, dsd_state* state, dmr_bs_c
+         voice_gate_open = dmr_confidence_voice_slot_open(state, ctx->internalslot);
+     }
+ 
++#ifdef DSD_NATIVE_CLEAR_PCM
++    static const unsigned int lcss[] = {0, 0, 1, 3, 3, 2, 0};
++    const unsigned int vc = current_dmr_bs_vc(ctx);
++    const int sync = vc == 1U && burst_a;
++    const int slot_checked = ctx->tact_bits[1] == ctx->internalslot;
++    const int emb = vc >= 2U && vc <= 6U && ctx->emb_ok && ctx->power == 0
++                    && (unsigned)(ctx->emb_pdu[5] * 2 + ctx->emb_pdu[6]) == lcss[vc];
++    // Bursts held by the decoder's voice gate can contribute checked signaling, never audio.
++    if (!slot_checked) {
++        dsd_native_clear_pcm_reset();
++    } else {
++        dsd_native_clear_dmr_burst(state, ctx->internalslot, vc, sync || emb, sync ? -1 : ctx->cc);
++    }
++#endif
+     return voice_gate_open == 0 ? skip_dmr_bs_closed_gate_burst(opts, state, ctx) : DMR_BS_ACTION_CONTINUE;
+ }
+ 
+@@ -785,6 +812,9 @@ process_dmr_bs_voice_burst(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
+     run_dmr_bs_slot_vc6_post_voice(opts, state, ctx);
+     collect_dmr_bs_late_entry(opts, state, ctx);
+     if (vc == 6U) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++        dsd_native_clear_dmr_finish(state, ctx->internalslot);
++#endif
+         dmr_vcrypt_superframe_end(state, ctx->internalslot);
+     }
+     increment_dmr_bs_slot_vc(ctx);
+@@ -824,6 +854,11 @@ run_dmr_bs_post_skip(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
+ 
+ static void DSD_ATTR_USED
+ finalize_dmr_bs(dsd_opts* opts, dsd_state* state, const dmr_bs_ctx* ctx) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++    if (ctx->tact_okay != 1 || ctx->emb_ok != 1 || state->input_interrupted) {
++        dsd_native_clear_pcm_reset();
++    }
++#endif
+     state->dmr_stereo = 0;
+     state->errs = 0;
+     state->errs2 = 0;
+@@ -933,6 +968,9 @@ static void
+ process_dmr_bs_bootstrap_voice_if_open(dsd_opts* opts, dsd_state* state, dmr_bs_bootstrap_ctx* ctx) {
+     const dmr_cach_receiver before = dmr_cach_receiver_now(state);
+     dmr_alg_reset(opts, state);
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dsd_native_clear_dmr_burst(state, ctx->internalslot, 1U, 1, -1);
++#endif
+     if (!dmr_confidence_voice_slot_open(state, ctx->internalslot)) {
+         if (opts->payload == 1) {
+             log_dmr_bs_held_burst(opts, state, ctx->timestr, ctx->internalslot, 1U, 1, ctx->ambe_fr, ctx->ambe_fr2,
+@@ -1014,6 +1052,9 @@ process_dmr_bs_iteration(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
+     read_dmr_bs_ambe_segment_stream(opts, state, ctx->ambe_fr2, 65, 1, 17, NULL);
+     read_dmr_bs_sync_segment(opts, state, ctx);
+     if (dmr_bs_polarity_is_inverted(opts, state, ctx)) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++        dsd_native_clear_pcm_reset();
++#endif
+         /* Not a decode failure: the hunt starts again at the polarity the bursts proved. */
+         ctx->tact_okay = 1;
+         ctx->emb_ok = 1;
+diff --git a/src/protocol/dmr/dmr_data.c b/src/protocol/dmr/dmr_data.c
+index 0c973db4..0c964e01 100644
+--- a/src/protocol/dmr/dmr_data.c
++++ b/src/protocol/dmr/dmr_data.c
+@@ -21,6 +21,7 @@
+ #include <dsd-neo/core/call_state.h>
+ #include <dsd-neo/core/dibit.h>
+ #include <dsd-neo/core/opts.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/receive.h>
+ #include <dsd-neo/core/received_identity.h>
+ #include <dsd-neo/core/state.h>
+@@ -564,6 +565,10 @@ dmr_data_sync(dsd_opts* opts, dsd_state* state) {
+        soft history to re-read what noCarrier() cleared) holds the burst's CACH, then the first half of its payload and
+        slot type: nothing of the burst decodes. Its live half is read past, as a decoded burst's is. */
+     if (dsd_state_sync_readback_invalid(state) != 0U) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++        dsd_native_clear_dmr_drop(0);
++        dsd_native_clear_dmr_drop(1);
++#endif
+         if (state->dmr_stereo == 0) {
+             skipDibit(opts, state, 5 + 49);
+             skipDibit(opts, state, 12 + 49 + 5);
+@@ -589,6 +594,14 @@ dmr_data_sync(dsd_opts* opts, dsd_state* state) {
+     }
+ 
+     const int cach_read = dmr_data_collect_cach(&ctx);
++#ifdef DSD_NATIVE_CLEAR_PCM
++    if (cach_read && state->dmr_ms_mode == 0 && repeater_burst) {
++        dsd_native_clear_dmr_drop((unsigned int)state->currentslot);
++    } else {
++        dsd_native_clear_dmr_drop(0);
++        dsd_native_clear_dmr_drop(1);
++    }
++#endif
+     dmr_data_note_cach(opts, state, repeater_burst, cach_read);
+     if (cach_read) {
+         dmr_data_collect_first_half(&ctx);
+diff --git a/src/protocol/dmr/dmr_dburst.c b/src/protocol/dmr/dmr_dburst.c
+index 13d4079d..ab264eb9 100644
+--- a/src/protocol/dmr/dmr_dburst.c
++++ b/src/protocol/dmr/dmr_dburst.c
+@@ -23,6 +23,7 @@
+ #include <dsd-neo/core/events.h>
+ #include <dsd-neo/core/gps.h>
+ #include <dsd-neo/core/opts.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/state.h>
+ #include <dsd-neo/core/synctype_ids.h>
+ #include <dsd-neo/fec/bptc.h>
+@@ -120,6 +121,21 @@ dmr_dburst_ctx_init(dmr_data_burst_ctx* ctx, dsd_opts* opts, dsd_state* state, u
+     ctx->burst = -1;
+ }
+ 
++#ifdef DSD_NATIVE_CLEAR_PCM
++static void
++dmr_dburst_note_clear_lc(const dmr_data_burst_ctx* ctx) {
++    const int header = ctx->databurst == 0x01 && ctx->origin == DMR_BURST_ORIGIN_BS;
++    const int embedded = ctx->databurst == 0xEB;
++    /* A standard, unprotected group user LC; use the received bits, before any vendor interpretation or hysteresis. */
++    if ((header || embedded) && ctx->crc_correct && !ctx->crc_flags && !ctx->irrecoverable_errors
++        && ctx->dmr_pdu[0] == 0 && ctx->dmr_pdu[1] == 0 && !(ctx->dmr_pdu[2] & 0x40U)) {
++        dsd_native_clear_dmr_lc(ctx->state, ctx->slot, header ? 1U : 3U, ctx->state->color_code,
++                               (uint32_t)convert_bits_into_output(&ctx->dmr_pdu_bits[24], 24),
++                               (uint32_t)convert_bits_into_output(&ctx->dmr_pdu_bits[48], 24));
++    }
++}
++#endif
++
+ void
+ dmr_dburst_profile_resolve(uint8_t databurst, uint8_t confirmed_data, uint8_t header_format, dmr_dburst_profile* out) {
+     static const dmr_dburst_profile profiles[12] = {
+@@ -1215,6 +1231,9 @@ dmr_data_burst_handler_origin(dsd_opts* opts, dsd_state* state, uint8_t info[196
+         dsd_frame_sync_hook_content_evidence(opts, state, DSD_CONTENT_EVIDENCE_PROVEN, 0U);
+     }
+     dmr_dburst_dispatch_in_scope(&ctx);
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dmr_dburst_note_clear_lc(&ctx);
++#endif
+     dmr_dburst_finalize_status(&ctx);
+     dmr_dburst_announce_ras(&ctx);
+ }
+diff --git a/src/runtime/cli/args.c b/src/runtime/cli/args.c
+index 61b6379c..7ecf1edf 100644
+--- a/src/runtime/cli/args.c
++++ b/src/runtime/cli/args.c
+@@ -61,8 +61,10 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
+-#if !DSD_PLATFORM_WIN_NATIVE
++#if !DSD_COMPILER_MSVC
+ #include <unistd.h>
++#else
++#include <dsd-neo/platform/posix_compat.h>
+ #endif
+ 
+ // Local helpers --------------------------------------------------------------
+-- 
+2.56.1.windows.2
+

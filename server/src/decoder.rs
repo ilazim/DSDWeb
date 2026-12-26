@@ -57,7 +57,9 @@ pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, 
         Output::Pcm(path) => Some(open_pcm(&path)?),
         _ => None,
     };
-    let backoff = if matches!(action, Action::Receive) {
+    // A scoped listening attempt must stop if the serial cannot be opened or the child exits.
+    // The operator can authorize a new attempt; native in-process recovery stays on its open device.
+    let backoff = if matches!(action, Action::Receive) && !tagged {
         &RECEIVE_BACKOFF[..]
     } else {
         &[]
@@ -65,7 +67,14 @@ pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, 
     if let Some(input) = telemetry_input {
         telemetry::health(input, false, None)?;
     }
-    let result = supervise_decoder(started, timeout, backoff, telemetry_input, || {
+    let pcm_mode = tagged.then(|| {
+        if matches!(config.mode, crate::config::Mode::Dmr) {
+            clear_pcm::Mode::Dmr(config.dmr_scope)
+        } else {
+            clear_pcm::Mode::P25
+        }
+    });
+    let result = supervise_decoder(started, timeout, backoff, telemetry_input, pcm_mode, || {
         let mut command = decoder_command(config, pcm.is_some());
         let mut endpoint = None;
         if matches!(action, Action::Check) {
@@ -82,8 +91,8 @@ pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, 
             // Unlike normal CLI runs, do not forward any native text to the local host adapter.
             command.stderr(Stdio::null());
             endpoint = Some(telemetry::Endpoint::new(&mut command)?);
-            if tagged {
-                clear_pcm::enable(&mut command);
+            if let Some(mode) = pcm_mode {
+                clear_pcm::enable(&mut command, mode);
             }
         } else {
             command.args(["--api", "0"]);
@@ -139,7 +148,7 @@ fn supervise(
     backoff: &[Duration],
     mut spawn: impl FnMut() -> Result<Child, String>,
 ) -> Result<SessionEnd, String> {
-    supervise_decoder(started, timeout, backoff, None, || {
+    supervise_decoder(started, timeout, backoff, None, None, || {
         spawn().map(|child| (child, None))
     })
 }
@@ -149,6 +158,7 @@ fn supervise_decoder(
     timeout: Option<Duration>,
     backoff: &[Duration],
     telemetry_input: Option<&'static str>,
+    pcm_mode: Option<clear_pcm::Mode>,
     mut spawn: impl FnMut() -> Result<(Child, Option<telemetry::Endpoint>), String>,
 ) -> Result<SessionEnd, String> {
     let mut retries = backoff.iter().copied().enumerate();
@@ -160,7 +170,11 @@ fn supervise_decoder(
             return Err(timeout_error(limit));
         }
         let (mut child, endpoint) = spawn()?;
-        let mut audio = child.stdout.take().map(clear_pcm::Pipe::new);
+        let mut audio = child
+            .stdout
+            .take()
+            .zip(pcm_mode)
+            .map(|(out, mode)| clear_pcm::Pipe::new(out, mode));
         let mut decoder = Decoder(Some(child));
         let mut feed = endpoint
             .zip(telemetry_input)
@@ -336,6 +350,19 @@ impl Decoder {
                     feed.as_ref()
                         .is_some_and(|feed| feed.ready() && !feed.ended()),
                 )?;
+                if audio.ended() {
+                    let grace = Duration::from_millis(250);
+                    let grace = timeout.map_or(grace, |limit| {
+                        grace.min(limit.saturating_sub(started.elapsed()))
+                    });
+                    if let Some(status) = self.wait_for_exit(grace)? {
+                        return Ok(Outcome::Exited(status));
+                    }
+                    if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
+                        return Ok(Outcome::TimedOut(limit));
+                    }
+                    return Err("decoder clear PCM pipe closed while receiving".into());
+                }
             }
             thread::sleep(delay);
         }
