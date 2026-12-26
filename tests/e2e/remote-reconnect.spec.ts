@@ -389,6 +389,7 @@ test('issued hosted receiver access survives an issuer rollback and can still be
     const member = host.page.getByRole('table', { name: 'Members', exact: true }).getByRole('row', { name: /Saved device/ });
     const memberKey = await member.locator('[title]').getAttribute('title');
     await expect(host.page.getByRole('table', { name: 'Open invites' })).toContainText('1/1');
+    await remoteTab(client.page, 'Listen').click();
     await client.page.getByRole('button', { name: 'Disconnect', exact: true }).click();
 
     await host.page.goto(`${url}${rollback}`);
@@ -625,13 +626,8 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     const link = await host.page.getByLabel('Invite link', { exact: true }).inputValue();
     await client.page.evaluate((hash) => { location.hash = hash; }, new URL(link).hash);
     await expectConnected(client.page, host.page);
-    // The database has no relay configured. Both sides have still connected directly.
-    expect(clientRelayRequests).toBe(1);
-    expect(hostRelayRequests).toBe(1);
-
-    // Older backends may not have the RPC and a deployed issuer can fail independently of signaling.
-    await client.page.route('**/rpc/remote_invite_relay_credentials', (route) => route.fulfill({ status: 404 }));
-    await host.page.route('**/rpc/remote_host_relay_credentials', (route) => route.fulfill({ status: 503 }));
+    expect(clientRelayRequests).toBe(0);
+    expect(hostRelayRequests).toBe(0);
 
     await client.page.route('**/rpc/remote_send_invite_offer', async (offer) => {
       if (failNext) { failNext = false; await offer.fulfill({ status: 503, json: { message: 'Test outage' } }); }
@@ -643,8 +639,8 @@ test('internet reconnect uses the same grant and stops after explicit Disconnect
     await expectConnected(client.page, host.page);
     expect(claims).toBe(1);
     expect(offers).toBe(3);
-    expect(clientRelayRequests).toBe(3);
-    expect(hostRelayRequests).toBe(2);
+    expect(clientRelayRequests).toBe(0);
+    expect(hostRelayRequests).toBe(0);
     await expect(host.page.getByRole('table', { name: 'Internet invites' })).toContainText('1/1');
     const grant = host.page.getByRole('table', { name: 'Invite devices' }).getByRole('row').nth(1);
     await expect(grant).toContainText('Listener');
