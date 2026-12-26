@@ -26,6 +26,8 @@ With a compatible host, a phone admitted using an explicit unified **Owner** inv
 2. Use **Paste** or **Scan QR** to open the link or `token.hostKey` directly. If typing it into the field, tap **Start listening**. The camera permission is requested only when scanning.
 3. Select the named Internet receiver under **Saved access**, or choose **Resume pending Internet invite** after an interrupted claim. The app keeps a per-invite device identity and reuses the same mailbox credential. The host can revoke or expire access.
 
+A new older-format Internet claim in 0.5.0 requires the signed-claim mailbox migration and an online browser host that verifies the proof. Once the migration is applied, update older APKs to 0.5.0 to redeem new Internet invites. Install the same-signed update over the existing app to keep valid saved grants on the same service. Saved grants reconnect with their existing credentials, and LAN access is independent of this change.
+
 The default build uses the same public Supabase URL and publishable key as [`apps/web/.env.production`](../web/.env.production). The link's origin is never used to choose a hosted API. A local fixture build can override `dsdwebInternetUrl` and `dsdwebInternetPublishableKey` using Gradle `-P` properties. Use only publishable credentials. Internet peers use direct WebRTC with STUN first; when the configured mailbox issues temporary TURN credentials, ICE can also use the advertised UDP and TLS relays. Production may have no relay for a receiver. A web host that can answer the mailbox may still be unreachable over WebRTC.
 
 ## Use an older LAN invite
@@ -46,6 +48,6 @@ Scanning uses [AndroidX CameraX 1.4.2](https://developer.android.com/jetpack/and
 
 ## Verification scope
 
-JVM tests cover invite and connection-code encoding, browser Web Crypto signature vectors, protocol version and size bounds, stop messages, and local HTTPS certificate and Origin behavior. For a native smoke test, use a local browser receiver and the unchanged bridge with a clear replay fixture. Verify that playback receives Opus, disconnect and reopen with saved access, then revoke the invite on the receiver and verify that the connection stops and the old invite is refused.
+JVM tests cover invite and connection-code encoding, browser Web Crypto signature vectors, protocol version and size bounds, stop messages, and local HTTPS certificate and Origin behavior. The integrated 0.5.0 candidate was tested on an API 35 emulator with a browser receiver, the LAN bridge, and a local HTTPS hosted-mailbox fixture. Those checks covered an in-place 0.4.0 upgrade, screen-off playback, unified LAN and hosted reconnect, and playback after a signed legacy claim.
 
-The phone acceptance test still needs Android 8/9 and a current Android device, including at least 30 minutes of recurring audible replay with the screen locked, Wi-Fi loss and recovery, focus changes, and headset removal. An emulator can establish its own screen-off and playout state but cannot verify those physical-device results.
+Owner-reported handset upgrade, background playback, reconnect and public-IP Internet playback apply to earlier builds. Before publishing 0.5.0, verify the exact signed APK on the intended hosted mailbox and matching browser host: redeem a fresh older-format invite and a unified invite, play audio, and reconnect from saved access. Physical-device coverage on Android 8/9 and a current device remains separate from the emulator checks.

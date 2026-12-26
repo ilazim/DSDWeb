@@ -99,6 +99,7 @@ interface ActiveConnection {
   inviteId?: string;
   boundInvite?: string;
   source?: 'internet';
+  userId?: string;
 }
 
 const roleIdOf = (name: string): string | undefined =>
@@ -207,6 +208,11 @@ export class HostService {
       return { ...info, mode: connection.mode, receiver: connection.receiver, delaySeconds: connection.role?.delaySeconds ?? 0,
         ...(inviteName ? { inviteName } : {}), ...(report ? { report } : {}), ...(peer ? { peer } : {}) };
     });
+  }
+
+  /** Whether this directory account has a connection that completed the device handshake. */
+  accountOnline(userId: string): boolean {
+    return [...this.#connections].some((entry) => entry.connection.ready && entry.source === 'internet' && entry.userId === userId);
   }
 
   /** Reads the WebRTC statistics of every connection (candidate type, round trip, audio bitrate). */
@@ -337,7 +343,7 @@ export class HostService {
       const role = await this.roles.resolve(member.role);
       this.#log({ type: 'member_added', clientKey: member.clientKey, name: member.name, detail: role?.name ?? member.role });
       const invite = member.inviteId ? await this.invites.get(member.inviteId) : undefined;
-      if (role) for (const entry of this.#connections) if (entry.connection.ready && entry.info.clientKey === member.clientKey) {
+      if (role) for (const entry of this.#connections) if (entry.connection.ready && !entry.source && entry.info.clientKey === member.clientKey) {
         this.#applyMembership(entry, member, invite?.inviteName);
         this.#applyRole(entry, role);
       }
@@ -401,7 +407,8 @@ export class HostService {
       if (!before || before.role !== entry.role) {
         this.#log({ type: before ? 'role_changed' : 'member_added', clientKey: member.clientKey, name: member.name, detail: role.name });
       }
-      for (const live of this.#connections) if (live.connection.ready && live.info.clientKey === member.clientKey) {
+      for (const live of this.#connections) if (live.connection.ready && live.source === 'internet'
+        && live.userId === entry.userId && live.info.clientKey === member.clientKey) {
         this.#applyMembership(live, member, member.inviteName);
         this.#applyRole(live, role);
       }
@@ -409,7 +416,14 @@ export class HostService {
       const relayServer = relay ? await relay(entry, signal) : undefined;
       signal.throwIfAborted();
       if (!this.#enabled) return reject('Sharing is off.');
-      const { answer, link } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer });
+      const { answer, link, cancel } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer });
+      try {
+        // ICE gathering can take seconds; don't release the host's candidates if access ended meanwhile.
+        const latest = (await directory()).find((item) => item.clientKey === entry.clientKey && item.userId === entry.userId);
+        const banned = await this.members.isBanned(entry.clientKey, entry.userId);
+        signal.throwIfAborted();
+        if (!this.#enabled || !latest || banned || (latest.expiresAt !== undefined && latest.expiresAt <= this.#now())) return reject('Access ended.');
+      } catch (failure) { cancel(); throw failure; }
       void link.then((open) => {
         if (!signal.aborted) this.attach(open, from.clientKey, entry.userId);
         else open.close();
@@ -547,6 +561,7 @@ export class HostService {
     entry.inviteId = member.inviteId;
     entry.boundInvite = member.boundInvite ? member.inviteId : undefined;
     entry.source = member.source;
+    entry.userId = member.userId;
     entry.connection.setAccessDeadline(member.expiresAt);
   }
 
@@ -630,6 +645,11 @@ export class HostService {
       const { clientKey } = entry.info;
       const member = await this.members.get(clientKey);
       if (!this.#connections.has(entry)) continue;
+      if (member && entry.source === 'internet' && (member.source !== 'internet' || entry.userId !== member.userId)) {
+        this.#log({ type: 'revoked', clientKey, name: entry.info.name, reason: 'membership changed' });
+        entry.connection.close('revoked');
+        continue;
+      }
       if (member?.source === 'internet' && failed && !this.members.expired(member)) {
         if (this.#directoryFailures >= 3) { this.#log({ type: 'revoked', clientKey, name: member.name, reason: 'account directory unreachable' }); entry.connection.close('directory unreachable'); }
         continue;

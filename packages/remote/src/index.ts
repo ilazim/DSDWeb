@@ -17,7 +17,7 @@ export {
 } from './signaling';
 export * from './audio';
 export {
-  RealtimeSignaling, signalingTopic, type RealtimeChannelLike, type RealtimeClientLike, type RealtimeSignalingOptions, type PresenceEntry,
+  RealtimeSignaling, signalingTopic, type RealtimeChannelLike, type RealtimeClientLike, type RealtimeSignalingOptions,
 } from './realtime-signaling';
 export type { SignalSender } from './signaling';
 export { InviteSignaling } from './invite-signaling';
@@ -28,6 +28,7 @@ export { lanClientSignaling, serveLanMailbox } from './lan-signaling';
 export * from './roles';
 export * from './lock';
 export * from './device-claim';
+export { signInviteClaim, verifyInviteClaim } from './invite-claim';
 export * from './directory';
 export { openHostDb, type HostDatabase, type MemberRecord, type InviteRecord, type AuditRecord, type MemberBan } from './host-db';
 export { MembersStore, InviteStore } from './members';

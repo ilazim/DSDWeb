@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { decodeInvite, decodeReceiverInvite, InviteSignaling, inviteTokenHash, lanClientSignaling, openIdentity, RealtimeSignaling, receiverInvitePrefix, RemoteError, signDeviceClaim, type Identity } from '@dsdweb/remote';
+import { decodeInvite, decodeReceiverInvite, InviteSignaling, inviteTokenHash, lanClientSignaling, openIdentity, RealtimeSignaling, receiverInvitePrefix, RemoteError, signDeviceClaim, signInviteClaim, type Identity } from '@dsdweb/remote';
 import { InviteMailboxError, openInviteAccessStore, type RemoteServerRow, type SavedInviteAccess, type SavedReceiverInvite } from '@dsdweb/sync';
 import { useEffect, useRef, useState } from 'react';
 import { connectThrough, disconnect, forgetSavedReceiver, loadReconnectTarget, loadSavedReceiver, stopRememberedConnection, useRemote, type ReceiverRoute, type SavedReceiver } from './remote-client';
@@ -240,7 +240,8 @@ export function InternetConnect({ opened }: { opened?: InternetInvite }) {
           internetHostKey(saved.receiver.server_id, saved.receiver.host_key, hostKey);
           return saved;
         }
-        const receiver = await backend.claim(value.token, hostKey, identity.publicKey, saved.credential);
+        const proof = await signInviteClaim(identity, hostKey, key, saved.credential);
+        const receiver = await backend.claim(value.token, hostKey, identity.publicKey, saved.credential, proof);
         internetHostKey(receiver.server_id, receiver.host_key, hostKey);
         const pinned = { ...receiver, host_key: hostKey };
         await store.remember(saved, pinned);

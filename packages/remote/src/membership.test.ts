@@ -196,6 +196,24 @@ test('an internet link uses the current role at authentication and cannot reconn
   } finally { service.close(); }
 });
 
+test('an open account session cannot inherit another account’s membership for the same device key', async () => {
+  const device = await generateIdentity();
+  const original: DirectoryEntry = { clientKey: device.publicKey, userId: ann, role: 'listener' };
+  let list = [original];
+  const { service, hostId } = await rig(() => list, { now: 5000 });
+  try {
+    const { closed } = await connectInternet(service, hostId, original, device);
+    expect(service.accountOnline(ann)).toBe(true);
+    const replacement = { ...original, userId: bob, role: 'operator' };
+    list = [replacement];
+    await service.members.put({ ...replacement, name: 'Phone', source: 'internet' });
+    await service.recheck();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(service.accountOnline(ann)).toBe(false);
+    expect(service.accountOnline(bob)).toBe(false);
+  } finally { service.close(); }
+});
+
 test('the LAN host also drops an expired guest and a member whose custom role was removed', async () => {
   const clock = { now: 5000 };
   const hostId = await generateIdentity();

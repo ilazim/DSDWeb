@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { expect, test } from 'vitest';
 import { generateIdentity } from '../../remote/src/identity';
 import { openRemoteTestDatabase } from '../test/remote-database';
@@ -16,8 +17,8 @@ const offer = 'dsdweb-pair1.fixture';
 const answer = 'dsdweb1.fixture';
 const scope = 'a'.repeat(64);
 
-async function setup() {
-  const db = await openRemoteTestDatabase();
+async function setup(beforeMigration?: string) {
+  const db = await openRemoteTestDatabase(beforeMigration);
   const rpc = async <T = unknown>(name: string, ...args: unknown[]) => (await db.query<{ result: T }>(
     `select public.remote_${name}(${args.map((_, index) => `$${index + 1}`).join(', ')}) as result`, args,
   )).rows[0].result;
@@ -163,10 +164,10 @@ test('relay requires a scoped approved receipt, caps expiry, and stops on cancel
   } finally { await db.close(); }
 }, 20_000);
 
-// Optional pre-merge verification of the reviewed follow-up SQL without copying it into this branch's migrations.
+// Start before the proof migration even when the reviewed SQL is already in the checkout.
 const claimProofMigration = process.env.DSDWEB_TEST_CLAIM_PROOF_SQL;
 test.skipIf(!claimProofMigration)('the claim-proof migration preserves issued unified access and existing legacy grants', async () => {
-  const { db, rpc, id, publicKey, publish, open, submit, take, finish, read } = await setup();
+  const { db, rpc, id, publicKey, publish, open, submit, take, finish, read } = await setup(basename(claimProofMigration!));
   const legacyToken = 'legacy-fixture-token-01';
   const legacyDevice = (await generateIdentity()).publicKey;
   const anotherDevice = (await generateIdentity()).publicKey;

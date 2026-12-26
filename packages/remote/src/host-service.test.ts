@@ -433,6 +433,15 @@ test('internet signaling: a member of the account directory is answered and adde
   expect(await service.members.get(clientId.publicKey)).toMatchObject({ role: 'operator', name: 'Phone' });
 });
 
+test('internet signaling withholds the answer if the directory revokes access during ICE gathering', async () => {
+  const { service, clientId, handler, offer, lookup, stop } = await signaled('listener');
+  lookup.mockResolvedValueOnce([{ clientKey: clientId.publicKey, userId: 'u1', role: 'listener' }]).mockResolvedValueOnce([]);
+  try {
+    await expect(handler(offer, { clientKey: clientId.publicKey, name: 'Phone', userId: 'u1' })).rejects.toThrow('Access ended.');
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally { stop(); service.close(); }
+});
+
 test('internet signaling: a device the directory does not list, an unsigned offer and sharing off are refused', async () => {
   const stranger = await signaled(undefined);
   await expect(stranger.handler(stranger.offer, { clientKey: stranger.clientId.publicKey, name: 'X' })).rejects.toThrow(/not a member/);
