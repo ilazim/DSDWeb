@@ -4,11 +4,15 @@ import { HostService } from '../../packages/remote/src/host-service';
 import { openHostDb, type InviteRecord } from '../../packages/remote/src/host-db';
 import { openIdentity } from '../../packages/remote/src/identity';
 import { createReceiverInvite } from '../../packages/remote/src/invite';
+import { inviteTokenHash } from '../../packages/remote/src/device-claim';
+import { serveHostedReceiverMailbox, type HostedReceiverMailbox, type HostedReceiverOffer } from '../../packages/remote/src/hosted-signaling';
 import { serveLanMailbox } from '../../packages/remote/src/lan-signaling';
 import { defaultReceiverId } from '../../packages/remote/src/permissions';
 import { decodeHostMessage, type InputKind, type Topic } from '../../packages/remote/src/protocol';
 import { HostAudio } from '../../packages/remote/src/audio/host-audio';
 import type { DmrAcceptance } from './receiver-acceptance';
+import type { HostedCall, HostedPageConfig, HostedReply } from './hosted-control';
+import { bindHostedProfile, publishHostedGrant, recoverHostedPublishes } from './hosted-grants';
 
 const role = 'headless-view';
 const audioRole = 'headless-clear-audio';
@@ -32,8 +36,7 @@ async function prepare(endpoint: string) {
   return identity.publicKey;
 }
 
-async function start(endpoint: string, token: string, name: string, clearPcm: boolean, acceptance?: DmrAcceptance, mailbox = endpoint,
-  expectedKey?: string) {
+async function checkProfile(endpoint: string, expectedKey?: string) {
   if (expectedKey !== undefined) {
     const names = (await indexedDB.databases()).map(({ name }) => name);
     if (localStorage.getItem(bindingKey) !== profileBinding(endpoint, expectedKey)
@@ -43,11 +46,34 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
   }
   const identity = await openIdentity('host', identityStore);
   if (expectedKey !== undefined && identity.publicKey !== expectedKey) throw new Error('Durable receiver identity has changed.');
+  return identity;
+}
+
+async function hostedCall<T>(call: HostedCall, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  const reply = await window.headlessHostedCall(call).catch(() => ({ ok: false } as const));
+  signal?.throwIfAborted();
+  if (!reply.ok) throw new Error('Hosted mailbox is unavailable.');
+  return reply.value as T;
+}
+
+const hostedMailbox: HostedReceiverMailbox = {
+  takeOffers: (signal, limit) => hostedCall<readonly HostedReceiverOffer[]>(['takeOffers', limit], signal),
+  revoke: (digest, signal) => hostedCall(['revoke', digest], signal),
+  active: (id, digest, signal) => hostedCall(['active', id, digest], signal),
+  answered: (id, digest, signal) => hostedCall(['answered', id, digest], signal),
+  finish: (id, digest, answer, scope, expires, signal) => hostedCall(['finish', id, digest, answer, scope, expires ?? null], signal),
+};
+
+async function start(endpoint: string, token: string, name: string, clearPcm: boolean, acceptance?: DmrAcceptance, mailbox = endpoint,
+  expectedKey?: string, hosted?: HostedPageConfig) {
+  const identity = await checkProfile(endpoint, expectedKey);
   const db = await openHostDb(grantStore);
   const snapshot = new Map<Topic, unknown>();
   const audio = clearPcm ? new HostAudio() : undefined;
   const service = new HostService({ identity, db, snapshot: () => [...snapshot],
     audio,
+    hostedStunUrls: hosted?.stunUrls,
     peer: { rtcConfig: { iceServers: [] }, createPeer: (config) => {
       const peer = new RTCPeerConnection(config);
       peer.addEventListener('datachannel', ({ channel }) => {
@@ -67,8 +93,14 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
   // Include expired records so an explicit revoke can still remove the grant.
   const stored = await db.getAll('invites');
   if (stored.length > 1 || stored.some((invite) => (invite.role !== role && invite.role !== audioRole)
-    || !invite.boundAccess || !invite.routes?.lan || invite.routes.mailbox || invite.maxUses !== 1)) {
+    || !invite.boundAccess || !invite.routes?.lan || invite.maxUses !== 1
+    || (invite.routes.mailbox ? invite.routes.mailbox !== hosted?.receiverId || !/^[a-f0-9]{64}$/.test(invite.routes.digest ?? '') : !!invite.routes.digest))) {
     throw new Error('Invalid standalone receiver grants.');
+  }
+  if (hosted) {
+    // Pin before any remote operation. A changed project must not inherit old invite digests.
+    await bindHostedProfile(db, hosted.binding);
+    await recoverHostedPublishes(db, hosted.receiverId);
   }
   let grant: InviteRecord | undefined = stored[0];
   service.setReceiver({ id: defaultReceiverId, name, input: 'none', up: false });
@@ -78,6 +110,10 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
   // The compatibility launcher can reach the bridge directly.
   const stopMailbox = serveLanMailbox(mailbox, token, (code) => service.answerLanInvite(code), (error) => {
     mailboxReady = !error;
+  });
+  let hostedReady = false;
+  const stopHosted = hosted && serveHostedReceiverMailbox(service, hosted.receiverId, hostedMailbox, {
+    issuing: true, onStatus: (ready) => { hostedReady = ready; },
   });
   let input: InputKind = 'none';
   let up = false;
@@ -103,16 +139,20 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
   };
   return {
     ready: () => mailboxReady,
-    async issue(listen: boolean) {
-      if (!mailboxReady) throw new Error('LAN mailbox is not ready.');
+    routes: () => ({ lan: mailboxReady, hosted: hostedReady }),
+    async issue(listen: boolean, dual = false) {
+      if (!mailboxReady || (dual && (!hosted || !hostedReady))) return null;
       if ((listen && !audio) || (grant && (grant.expires === null || grant.expires > Date.now()))) return null;
       // Remove the old binding as well as the expired invite, so that a former
       // member can redeem a new explicitly issued grant.
       await revoke();
-      const { invite, text } = await createReceiverInvite(identity, { role: listen ? audioRole : role, label: name, endpoint });
+      const receiver = dual ? hosted?.receiverId : undefined;
+      const { invite, text } = await createReceiverInvite(identity, { role: listen ? audioRole : role, label: name, endpoint, mailbox: receiver });
       const record: InviteRecord = { id: invite.id, role: invite.role, label: invite.label, expires: invite.expires, maxUses: 1,
-        boundAccess: true, routes: { lan: true } };
-      await service.invites.add(record);
+        boundAccess: true, routes: { lan: true, ...(receiver && { mailbox: receiver, digest: await inviteTokenHash(invite.id) }) } };
+      if (receiver) {
+        if (!await publishHostedGrant(db, record, (digest, expires) => hostedCall(['publish', digest, expires]), () => mailboxReady && hostedReady)) return null;
+      } else await service.invites.add(record);
       grant = record;
       return text;
     },
@@ -181,11 +221,18 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
       up = false;
       service.receiverState(defaultReceiverId, { up, recovery, resetDecode: true });
     },
-    close() { stopMailbox(); service.setEnabled(false); audio?.close(); db.close(); },
+    close() { stopHosted?.(); stopMailbox(); service.setEnabled(false); audio?.close(); db.close(); },
   };
 }
 
 export type LanHost = Awaited<ReturnType<typeof start>>;
-declare global { interface Window { prepareHeadlessLan: typeof prepare; startHeadlessLan: typeof start; headlessLan: LanHost } }
+declare global { interface Window {
+  prepareHeadlessLan: typeof prepare;
+  checkHeadlessProfile(endpoint: string, key: string): Promise<void>;
+  startHeadlessLan: typeof start;
+  headlessLan: LanHost;
+  headlessHostedCall(call: HostedCall): Promise<HostedReply>;
+} }
 window.prepareHeadlessLan = prepare;
+window.checkHeadlessProfile = async (endpoint, key) => { await checkProfile(endpoint, key); };
 window.startHeadlessLan = start;

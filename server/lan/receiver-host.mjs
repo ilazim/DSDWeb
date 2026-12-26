@@ -14,7 +14,7 @@ const paths = {
   bridge: bin('dsdweb-bridge'), runner: bin('dsdweb-headless'),
   app: join(root, 'web'), host: join(root, 'host-runner.mjs'),
 };
-const verbs = ['issue', 'issue-audio', 'counts', 'replay', 'receive', 'revoke', 'stop'];
+const verbs = ['issue', 'issue-audio', 'issue-dual', 'issue-dual-audio', 'counts', 'routes', 'replay', 'receive', 'revoke', 'stop'];
 const commands = [...verbs, 'receiver-counts'];
 const sharedScratch = new Set(['ready', 'ready.pending', 'invite.key', 'invite.key.pending']);
 const commandScratch = new Set(commands.flatMap((verb) =>
@@ -75,8 +75,8 @@ async function command(verb, state) {
       if (!JSON.parse(response).ok) throw new Error('Receiver operation failed.');
       console.log('Receiver operation finished.');
     }
-    if (verb === 'counts') console.log(response);
-    if (verb === 'issue' || verb === 'issue-audio') console.log('Private invite ready in the state directory.');
+    if (verb === 'counts' || verb === 'routes') console.log(response);
+    if (verb.startsWith('issue')) console.log('Private invite ready in the state directory.');
   } finally {
     await unlink(lock).catch(() => undefined);
   }
@@ -126,9 +126,13 @@ async function removeScratch(state, run) {
 }
 
 async function serve(file) {
-  const settings = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+  const hostConfig = await realpath(file);
+  const settings = JSON.parse((await readFile(hostConfig, 'utf8')).replace(/^\uFEFF/, ''));
+  if (settings.hosted !== undefined && (settings.hosted === null || typeof settings.hosted !== 'object' || Array.isArray(settings.hosted))) {
+    throw new Error('Invalid hosted receiver configuration.');
+  }
   const clearAudio = settings.clearAudio === undefined ? false : settings.clearAudio;
-  const fromConfig = (name) => resolve(dirname(file), settings[name]);
+  const fromConfig = (name) => resolve(dirname(hostConfig), settings[name]);
   const app = await realpath(paths.app);
   const state = await realpath(fromConfig('state'));
   const stateInfo = await stat(state);
@@ -140,7 +144,7 @@ async function serve(file) {
   const config = await realpath(fromConfig('receiverConfig'));
   const tls = settings.bind ? await Promise.all(['certificate', 'key', 'ca'].map((name) => settings[name]
     ? realpath(fromConfig(name)) : undefined)) : [];
-  if ([await realpath(file), state, cert, key, config, ...tls.filter(Boolean)].some((path) => fileInsideApp(path, app))) {
+  if ([hostConfig, state, cert, key, config, ...tls.filter(Boolean)].some((path) => fileInsideApp(path, app))) {
     throw new Error('Keep private state, configuration and TLS files outside the app directory.');
   }
   const [lanCert, lanKey, ca] = tls;
@@ -155,7 +159,7 @@ async function serve(file) {
   const run = randomUUID();
   const args = [paths.host, paths.bridge, paths.runner, config, app, root, state, cert, key, pin,
     settings.endpoint, settings.admin, join(state, 'chromium-profile'), clearAudio ? '--clear-pcm' : '--telemetry', settings.action,
-    '-', '', '', settings.bind ?? '', lanCert ?? '', lanKey ?? '', ca ?? '', run];
+    '-', '', '', settings.bind ?? '', lanCert ?? '', lanKey ?? '', ca ?? '', run, settings.hosted === undefined ? '' : hostConfig];
   const env = { ...process.env, DSDWEB_PACKAGED_HOST: '1' };
   if (process.platform === 'linux') env.LD_LIBRARY_PATH = [join(root, 'lib'), env.LD_LIBRARY_PATH].filter(Boolean).join(':');
   for (const name of ['DEBUG', 'DEBUG_FILE', 'NODE_DEBUG', 'PWDEBUG', 'SSLKEYLOGFILE']) delete env[name];

@@ -13,9 +13,10 @@ import { chromium, type Browser, type BrowserContext } from '@playwright/test';
 import type {} from './host-page';
 import { liveWindowMs, ReceiverAcceptance, type DmrAcceptance } from './receiver-acceptance';
 import { bridgeAddress, checkCertificate, httpsOrigin } from './host-network';
+import { fromAdminPage, hostedControl, readHostedConfig } from './hosted-control';
 
 const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode,
-  receiverAction, receiverDistro, acceptanceMode, liveSeconds, lanAddress, lanCert, lanKey, lanCa, run] = process.argv.slice(2);
+  receiverAction, receiverDistro, acceptanceMode, liveSeconds, lanAddress, lanCert, lanKey, lanCa, run, hostConfig] = process.argv.slice(2);
 const distro = receiverDistro === '-' ? undefined : receiverDistro;
 const packaged = process.env.DSDWEB_PACKAGED_HOST === '1';
 if (packaged && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(run ?? '')) throw new Error('Missing command mailbox session.');
@@ -47,7 +48,8 @@ if (acceptance?.source === 'rtl-sdr') {
     throw new Error('The receiver timeout must match the live acceptance window.');
   }
 }
-const commands = ['issue', 'issue-audio', 'revoke', 'counts', 'receiver-counts', action, 'stop'] as const;
+const issueCommands = ['issue', 'issue-audio', 'issue-dual', 'issue-dual-audio'] as const;
+const commands = [...issueCommands, 'revoke', 'counts', 'routes', 'receiver-counts', action, 'stop'] as const;
 const commandPath = (command: typeof commands[number], suffix: string) =>
   join(state, `${packaged && command !== 'stop' ? `run-${run}.` : ''}${command}.${suffix}`);
 const inviteFile = join(state, 'invite.key');
@@ -128,6 +130,7 @@ async function stopProcess(child: ChildProcess | undefined, tree = false) {
 
 let exitCode = 0;
 let stage = 'opening loopback admin';
+const hostedLifetime = new AbortController();
 process.on('SIGINT', () => { stopping = true; });
 process.on('SIGTERM', () => { stopping = true; });
 
@@ -168,6 +171,14 @@ async function profileBinding() {
 try {
   stage = 'checking private host profile';
   const durable = packaged ? await profileBinding() : undefined;
+  let hosted: Awaited<ReturnType<typeof readHostedConfig>> | undefined;
+  if (hostConfig) {
+    stage = 'checking hosted receiver configuration and binding';
+    if (!durable?.key) throw new Error('Provision the local receiver profile before enabling hosted access.');
+    hosted = await readHostedConfig(hostConfig, appDir!, bridgeUrl.origin, adminUrl.origin);
+    if (hosted.guestOrigin && !lanAddress) throw new Error('The guest app origin requires an explicit LAN bind.');
+    if (hosted.hostKey !== durable.key) throw new Error('The configured receiver key differs from the private profile binding.');
+  }
   stage = 'opening loopback admin';
   await new Promise<void>((ok, fail) => {
     adminServer.once('error', fail);
@@ -175,7 +186,8 @@ try {
   });
   stage = 'starting HTTPS bridge';
   bridgeProcess = spawn(bridge!, ['-lan-listen', bind, '-lan-cert', lanAddress ? lanCert! : certFile!, '-lan-key', lanAddress ? lanKey! : keyFile!,
-    '-origin', bridgeUrl.origin, '-lan-app', appDir!, '-lan-app-origin', adminUrl.origin],
+    '-origin', bridgeUrl.origin, '-lan-app', appDir!, '-lan-app-origin', adminUrl.origin,
+    ...(hosted?.guestOrigin ? ['-lan-guest-origin', hosted.guestOrigin] : [])],
     { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   // The bridge emits its host token on stdout. Use it in memory, never inherit or log that stream.
   const bridgeLines = createInterface({ input: bridgeProcess.stdout! });
@@ -247,10 +259,21 @@ try {
       await bindingFile.sync();
     } finally { await bindingFile.close(); }
   } else if (durable) stage = 'checking durable receiver identity and grants';
-  await page.evaluate(async ({ endpoint, token, clearPcm, acceptance, mailbox, hostKey }) => {
-    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm, acceptance, mailbox, hostKey);
+  if (hosted) {
+    stage = 'checking hosted receiver identity';
+    await page.evaluate(({ endpoint, key }) => window.checkHeadlessProfile(endpoint, key),
+      { endpoint: bridgeUrl.origin, key: hosted.hostKey });
+    const { openHostedMailbox } = await import('./hosted-mailbox');
+    const adapter = await openHostedMailbox(hosted.service, hosted.hostKey).catch(() => undefined);
+    if (!adapter) console.error('Hosted mailbox unavailable; check the private credential and restart to retry.');
+    const control = adapter && hostedControl(adapter, hostedLifetime.signal);
+    await page.exposeBinding('headlessHostedCall', ({ page: source, frame }, call: unknown) =>
+      fromAdminPage(page, source, frame, adminUrl.href, () => control?.(call) ?? { ok: false }));
+  }
+  await page.evaluate(async ({ endpoint, token, clearPcm, acceptance, mailbox, hostKey, hosted }) => {
+    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm, acceptance, mailbox, hostKey, hosted);
   }, { endpoint: endpoint!, token: hostToken!, clearPcm, acceptance, mailbox: lanAddress ? adminUrl.origin : bridgeUrl.origin,
-    hostKey: durable?.key ?? undefined });
+    hostKey: durable?.key ?? undefined, hosted: hosted?.page });
   stage = 'checking signed LAN mailbox readiness';
   await page.waitForFunction(() => window.headlessLan?.ready());
 
@@ -353,9 +376,10 @@ try {
   stage = 'serving local commands';
   while (!stopping) {
     if (await take('stop')) break;
-    for (const command of acceptance ? ['issue-audio'] as const : ['issue', 'issue-audio'] as const) {
+    for (const command of acceptance ? ['issue-audio'] as const : packaged ? issueCommands : ['issue', 'issue-audio'] as const) {
       if (!await take(command)) continue;
-      const invite = await page.evaluate((listen) => window.headlessLan.issue(listen), command === 'issue-audio');
+      const invite = await page.evaluate(({ listen, dual }) => window.headlessLan.issue(listen, dual),
+        { listen: command.endsWith('-audio'), dual: command.startsWith('issue-dual') });
       if (!invite) {
         if (packaged) {
           await acknowledge(command, false);
@@ -375,6 +399,7 @@ try {
       await acknowledge('revoke');
     }
     if (await take('counts')) await acknowledge('counts', await page.evaluate(() => window.headlessLan.counts()));
+    if (packaged && await take('routes')) await acknowledge('routes', await page.evaluate(() => window.headlessLan.routes()));
     if (acceptance && await take('receiver-counts')) await acknowledge('receiver-counts', receiver?.snapshot() ?? null);
     if ((!packaged || !decoder) && await take(action)) {
       if (acceptance && (!issued || (await page.evaluate(() => window.headlessLan.counts())).connected !== 1)) {
@@ -395,6 +420,7 @@ try {
   exitCode = 1;
 } finally {
   stopping = true;
+  hostedLifetime.abort();
   if (decoder) await terminateReceiver?.();
   await Promise.race([decoderDone?.catch(() => undefined), sleep(2000, undefined, { ref: false })]);
   await hostBrowser?.close().catch(() => undefined);
