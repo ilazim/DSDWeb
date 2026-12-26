@@ -12,14 +12,18 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const lanPath = "/lan-pair"
+const lanOfferPath = lanPath + "/offer"
 
 type lanOffer struct {
 	ID   string `json:"id"`
@@ -33,27 +37,41 @@ type lanAttempt struct {
 }
 
 // The bridge carries the signed WebRTC offer and the answer. The browser host owns all invite and role decisions.
-func lanMailbox(origin, token, appOrigin string) http.Handler {
+func lanMailbox(origin, token, appOrigin, guestOrigin string) http.Handler {
 	var mu sync.Mutex
 	pending := make(map[string]*lanAttempt)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestOrigin := r.Header.Get("Origin")
-		// A bridge-served app can pair on its own origin as well as the configured web app.
-		if requestOrigin != origin && (appOrigin == "" || requestOrigin != appOrigin) {
+		guest := guestOrigin != "" && requestOrigin == guestOrigin
+		w.Header().Add("Vary", "Origin")
+		w.Header().Set("Cache-Control", "no-store")
+		if guestOrigin != "" && r.Method == http.MethodOptions {
+			w.Header().Add("Vary", "Access-Control-Request-Method")
+		}
+		// The extra origin must never reach the host token check or the host routes.
+		if guest {
+			preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") == http.MethodPost
+			if len(r.Header.Values("Origin")) != 1 || r.URL.EscapedPath() != lanOfferPath || (r.Method != http.MethodPost && !preflight) {
+				http.Error(w, "Origin not allowed", http.StatusForbidden)
+				return
+			}
+		} else if requestOrigin != origin && (appOrigin == "" || requestOrigin != appOrigin) {
 			http.Error(w, "Origin not allowed", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", requestOrigin)
-		w.Header().Add("Vary", "Origin")
-		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods", "POST")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			if guest {
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			} else {
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			}
 			w.Header().Set("Access-Control-Allow-Private-Network", "true")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if r.Method == http.MethodPost && r.URL.Path == lanPath+"/offer" {
+		if r.Method == http.MethodPost && r.URL.Path == lanOfferPath {
 			code, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
 			if err != nil || !strings.HasPrefix(string(code), "dsdweb-pair1.") {
 				http.Error(w, "Invalid connection request", http.StatusBadRequest)
@@ -152,12 +170,57 @@ func validateLanConfig(listen, origin, cert, key string) error {
 	return nil
 }
 
-func lanHandler(origin, token, appDirectory, appOrigin string) http.Handler {
+var dnsOriginHost = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
+var ipv4LikeLabel = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
+
+func validateLanGuestOrigin(listen, origin, appOrigin, guestOrigin string) error {
+	if guestOrigin == "" {
+		return nil
+	}
+	if listen == "" {
+		return errors.New("-lan-guest-origin requires -lan-listen")
+	}
+	if guestOrigin == origin || guestOrigin == appOrigin {
+		return errors.New("-lan-guest-origin must differ from -origin and -lan-app-origin")
+	}
+	invalid := errors.New("-lan-guest-origin must be an exact HTTPS origin as sent by the browser, without a path or credentials")
+	u, err := url.Parse(guestOrigin)
+	if err != nil || u.Scheme != "https" || guestOrigin != "https://"+u.Host {
+		return invalid
+	}
+	name := u.Hostname()
+	host := name
+	if ip, err := netip.ParseAddr(name); err == nil && ip.Zone() == "" {
+		host = ip.String()
+		if ip.Is6() {
+			host = "[" + host + "]"
+		}
+	} else {
+		domain := strings.TrimSuffix(name, ".")
+		lastLabel := domain[strings.LastIndexByte(domain, '.')+1:]
+		if len(domain) > 253 || !dnsOriginHost.MatchString(domain) || ipv4LikeLabel.MatchString(lastLabel) {
+			return invalid
+		}
+	}
+	if port := u.Port(); port != "" {
+		number, err := validPort(port)
+		if err != nil || number == 443 {
+			return invalid
+		}
+		host += ":" + strconv.Itoa(number)
+	}
+	if u.Host != host {
+		return invalid
+	}
+	return nil
+}
+
+func lanHandler(origin, token, appDirectory, appOrigin, guestOrigin string) http.Handler {
 	if appDirectory == "" {
-		return lanMailbox(origin, token, "")
+		return lanMailbox(origin, token, "", guestOrigin)
 	}
 	mux := http.NewServeMux()
-	mux.Handle(lanPath+"/", lanMailbox(origin, token, appOrigin))
+	mux.Handle(lanPath+"/", lanMailbox(origin, token, appOrigin, guestOrigin))
 	mux.Handle("/", lanAppFiles(appDirectory))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")

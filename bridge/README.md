@@ -68,6 +68,14 @@ To let a host on a configured web app and a guest on the bridge-served app use t
 mailbox, set `-origin` to the web app's origin and `-lan-app-origin` to the bridge's
 exact HTTPS origin.
 
+If the published app should also be able to join over LAN, keep the existing
+`-origin` and `-lan-app-origin` settings and add `-lan-guest-origin https://published-app.example`.
+Use the exact HTTPS origin as sent by a browser (no trailing slash, and omit the default
+port `443`). The extra origin must differ from both existing origins. It can submit
+offers at `/lan-pair/offer` and perform that endpoint's POST preflight; it cannot poll
+for offers, send host answers, or gain cross-origin access to the bridge's static files.
+The guest browser must still reach the LAN bridge and trust its TLS certificate.
+
 To issue unified internet invites from the bridge-served app, build it with the
 [public app URL](../apps/web/DEPLOY.md) for the same signaling project. The invite key
 also works when pasted into the bridge app on the LAN.
