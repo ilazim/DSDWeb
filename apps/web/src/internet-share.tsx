@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { initialInviteFields, InviteFields } from './invite-fields';
 import { QrCode } from './qr-code';
 import { directory, enableLocalReceiver, inviteLink, localHost, realtimeClient, registerLocalReceiver, useAccountSession } from './remote-internet';
-import { optionalRelay } from './remote-relay';
+import { optionalRelay, relayEnabled } from './remote-relay';
 import { RolesEditor, roleOptions, type RoleEntry } from './roles-editor';
 import { Head, Outcome, Row, useRunner } from './ui';
 
@@ -122,7 +122,7 @@ export function InternetShare({ service, revision, manageOnly = false }: { servi
       },
       sendAnswer: (id, answer) => backend.sendInviteAnswer(id, answer),
     }, onError: (failure) => setProblem(errorText(failure)) });
-    const getRelay = backend.relayCredentials;
+    const getRelay = relayEnabled ? backend.relayCredentials : undefined;
     const stopInvite = service.serveSignaling(mailbox, readDirectory, getRelay && (async ({ userId }, signal) => {
       const grantId = grantIdFromDirectory(userId);
       return grantId ? optionalRelay((bounded) => getRelay(grantId, bounded), signal) : undefined;

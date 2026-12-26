@@ -565,7 +565,8 @@ async function attemptConnection(current: ConnectionRun, signaling?: Signaling) 
       } catch (error) {
         signal.throwIfAborted();
         if (!receiverRoutes || stage === 'prepare' || !routeFailure(error)) throw error;
-        lastError = error;
+        lastError = stage === 'ice' && !route.lan && error instanceof RemoteError
+          ? new RemoteError(error.code, peerFailureDetail) : error;
         iceFailure = stage === 'ice';
         offer?.cancel();
         offer = undefined;

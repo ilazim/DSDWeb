@@ -2,7 +2,7 @@
 import { decodeSignal, encodePairOffer, hostedPairingId, inviteTokenHash, randomToken, RemoteError,
   type HostService, type Identity, type SignalDescription, type SignalingAdapter } from '@dsdweb/remote';
 import { InviteMailboxError, type ReceiverGuestMailbox, type ReceiverHostMailbox } from '@dsdweb/sync';
-import { optionalRelay } from './remote-relay';
+import { optionalRelay, relayEnabled } from './remote-relay';
 
 const requestSignal = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(5000)]);
 const denied = () => new RemoteError('denied', 'The receiver refused this invite or device.');
@@ -108,6 +108,7 @@ export function serveReceiverMailbox(service: HostService, receiver: string, mai
           mailbox.finish(id, digest, answer, scope, expires, requestSignal(signal));
         pending++;
         void (async () => {
+          if (relay && !relayEnabled) { await finish(null, null); return; }
           const inviteId = await service.invites.hostedId(receiver, digest);
           if (!inviteId) { await finish(null, null); return; }
           await service.answerHostedInvite(offer, receiver, {

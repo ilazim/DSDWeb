@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { RemoteRelayCredentials } from '@dsdweb/sync';
 
+export const relayEnabled = import.meta.env.VITE_DSDWEB_RELAY === 'on';
+
 const turnUrl = /^turn:([a-z0-9.-]+):([1-9]\d{0,4})\?transport=udp$/;
 const turnsUrl = /^turns:([a-z0-9.-]+):([1-9]\d{0,4})\?transport=tcp$/;
 

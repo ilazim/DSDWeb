@@ -279,7 +279,7 @@ test('a unified invite uses LAN first, reconnects via hosted signaling and stops
   }
 });
 
-test('a hosted-only unified invite tries direct before optional TURN on the same admission', async ({ browser }, info) => {
+test('a hosted-only unified invite stays direct after an ICE failure on a relay-approved receiver', async ({ browser }, info) => {
   test.skip(process.env.DSDWEB_TEST_HOSTED === '1', 'Uses isolated local signaling and a simulated ICE failure.');
   const backend = await hostedTestBackend();
   const url = String(info.config.metadata.previewURL);
@@ -317,14 +317,14 @@ test('a hosted-only unified invite tries direct before optional TURN on the same
     const key = await host.page.getByLabel('Invite text').inputValue();
     await expectSharedLink(host.page, 'https://dsdweb-app.test/', key);
     await enterInvite(client.page, key);
-    await expectConnected(client.page, host.page);
-    expect(sequence).toEqual([false, 'guest relay', true]);
+    await expect(client.page.getByRole('alert')).toContainText('The receiver answered, but the WebRTC connection failed.');
+    await expect(client.page.getByLabel('Invite key or link')).toBeEnabled();
+    expect(sequence).toEqual([false]);
     const config = (page: Page) => page.evaluate(() => (window as Window & { __peers?: RTCPeerConnection[] }).__peers
       ?.slice(-2).map((peer) => peer.getConfiguration().iceServers?.flatMap(({ urls }) => urls)));
     for (const { page } of [host, client]) {
       const urls = await config(page);
-      expect(urls?.[0]).toEqual(['stun:stun.cloudflare.com:3478']);
-      expect(urls?.[1]).toContain('turn:relay.example.test:3478?transport=udp');
+      expect(urls).toEqual([['stun:stun.cloudflare.com:3478']]);
     }
     await expect(host.page.getByRole('table', { name: 'Open invites' })).toContainText('1/1');
   } finally {

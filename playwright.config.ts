@@ -35,6 +35,7 @@ export default defineConfig({
     timeout: 240_000,
     env: {
       DSDWEB_E2E: '1',
+      VITE_DSDWEB_RELAY: 'off',
       ...(liveHosted ? {
         VITE_SUPABASE_URL: SUPABASE_TEST_URL,
         VITE_SUPABASE_ANON_KEY: SUPABASE_TEST_KEY,

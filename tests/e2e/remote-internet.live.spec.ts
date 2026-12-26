@@ -27,6 +27,11 @@ test.describe('hosted internet sharing', () => {
     const name = `e2e-internet-${randomUUID()}`;
     const backend = live ? undefined : await hostedTestBackend();
     const { page: host, context: hostContext } = await openApp(browser, `${previewURL}/?legacy-share=1`, true, undefined, undefined, backend?.intercept);
+    let relayRequests = 0;
+    const observeRelay = (context: BrowserContext) => context.on('request', (request) => {
+      if (/\/rpc\/remote_.*relay/.test(new URL(request.url()).pathname)) relayRequests++;
+    });
+    observeRelay(hostContext);
     let clientContext: BrowserContext | undefined;
     let replayContext: BrowserContext | undefined;
     let registered = false;
@@ -80,6 +85,7 @@ test.describe('hosted internet sharing', () => {
       const holdAnswer = new Promise<void>((resolve) => { releaseAnswer = resolve; });
       const beforeClient = backend && (async (context: BrowserContext) => {
         await backend.intercept(context);
+        observeRelay(context);
         await context.exposeFunction('waitForTestAnswer', () => holdAnswer);
         await context.addInitScript(() => {
           const prototype = RTCPeerConnection.prototype;
@@ -112,12 +118,11 @@ test.describe('hosted internet sharing', () => {
       await expect(client.getByRole('button', { name: 'Tune' })).toHaveCount(0);
       await expect(host.getByLabel('Pairing review')).toHaveCount(0);
       if (backend) {
-        // Both browsers got the approved relay from PostgreSQL. This reserved test domain has no TURN server;
-        // the signed invite still succeeded over the direct connection.
-        const expected = { policy: 'all', urls: ['stun:stun.cloudflare.com:3478',
-          'turn:relay.example.test:3478?transport=udp', 'turns:relay.example.test:5349?transport=tcp'] };
+        // An approval on the shared backend must not change the production web ICE policy.
+        const expected = { policy: 'all', urls: ['stun:stun.cloudflare.com:3478'] };
         expect(await iceConfig(host)).toEqual(expected);
         expect(await iceConfig(client)).toEqual(expected);
+        expect(relayRequests).toBe(0);
         const activeClient = host.getByRole('table', { name: 'Active clients' }).getByRole('row', { name: /Browser.*Listener.*Weekend shift/ });
         await expect(activeClient.getByRole('cell', { name: /^(?:Host|srflx)\b/ })).toBeVisible();
       }

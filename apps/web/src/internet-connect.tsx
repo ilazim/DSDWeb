@@ -7,7 +7,7 @@ import {
   clearPendingJoin, directory, internetHostKey, inviteAccess, onJoinLink, parseJoinLink, pendingJoin, realtimeClient,
   receiverMailbox, rememberInternetHost, setPendingJoin, useAccountSession, type InternetInvite,
 } from './remote-internet';
-import { optionalRelay } from './remote-relay';
+import { optionalRelay, relayEnabled } from './remote-relay';
 import { hostedGuest } from './receiver-signaling';
 import { Head, Outcome, Row, useRunner } from './ui';
 
@@ -45,7 +45,7 @@ function savedInternetReceiver(access: SavedInviteAccess, name: string, resume =
   return connectThrough(signaling, { host: hostKey, label: receiver.name }, name, {
     identityName: identityName(access.key), resume,
     access: { target: `invite:${access.key}`, signaling, expiresAt, onConnected: () => rememberInternetHost(receiver.server_id, hostKey),
-      relay: (signal) => optionalRelay((bounded) => backend.relayCredentials(receiver.server_id, credential, bounded), signal) },
+      ...(relayEnabled && { relay: (signal) => optionalRelay((bounded) => backend.relayCredentials(receiver.server_id, credential, bounded), signal) }) },
   });
 }
 
@@ -77,8 +77,8 @@ function connectReceiverInvite(server: SavedReceiverInvite, name: string, invite
         const token = server.inviteId;
         if (!mailbox || !token || !receiverMailbox) return { routes, release() {} };
         const remote = hostedGuest(receiverMailbox.forGuest(mailbox, host, token), mailbox, token, host, name);
-        routes.push({ signaling: (identity) => remote.signaling(identity, false) },
-          { signaling: (identity) => remote.signaling(identity, true), relay: remote.relay, afterIceFailure: true });
+        routes.push({ signaling: (identity) => remote.signaling(identity, false) });
+        if (relayEnabled) routes.push({ signaling: (identity) => remote.signaling(identity, true), relay: remote.relay, afterIceFailure: true });
         return { routes, release: remote.release };
       },
     },
