@@ -155,8 +155,8 @@ jobs:
           VITE_DSDWEB_INTERNET: 'on'
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
           VITE_DSDWEB_RELAY: ${{ github.ref == 'refs/heads/remote-access' && 'on' || 'off' }}
-          # Change only in a separate production activation review after live web and Android acceptance.
-          DSDWEB_PRODUCTION_UNIFIED_INVITES: 'off'
+          # Production issuance requires the reviewed mailbox probe below.
+          DSDWEB_PRODUCTION_UNIFIED_INVITES: 'on'
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             export VITE_DSDWEB_UNIFIED_INVITES=off
