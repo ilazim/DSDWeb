@@ -29,7 +29,6 @@ COPY <<'C' /etc/caddy/Caddyfile
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
 	}
-	try_files {path} /index.html
 	file_server
 }
 C

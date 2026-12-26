@@ -170,6 +170,7 @@ export function App() {
         <span>Drop <b>{link.status ? link.status.droppedBytes.toLocaleString() : '—'}</b></span>
         <span>Engine <b>wasm</b></span>
         <span><button type="button" className="tag" aria-pressed={plots} onClick={() => setPlots(!plots)}>Plots</button></span>
+        <span><a className="tag" href="/docs/" target="_blank" rel="noopener">Docs</a></span>
         <span className="end"><Account adapter={defaultAdapter} theme={theme} applyTheme={applyRemote} /></span>
       </footer>
     </div>

@@ -10,8 +10,9 @@ Cross-Origin-Embedder-Policy: credentialless
 ```
 
 `public/_headers` carries them into `dist/` for hosts that read that file (Cloudflare, Netlify).
-On other servers, set them in the server configuration. Serve `.wasm` as `application/wasm`
-and fall back to `index.html` for unknown paths.
+On other servers, set them in the server configuration. Serve `.wasm` as `application/wasm`,
+serve generated guide indexes at `/docs/` and its child directories, and return HTTP 404 for
+missing paths. The app and its invite links enter through `/`.
 
 ## Docker
 
@@ -28,6 +29,11 @@ After CI passes, `main` deploys `dist/` as static assets of the `dsdweb` Worker 
 [preview site](https://dsdweb-preview.lazim99.workers.dev/). Both use `wrangler.jsonc` and have no
 Worker script. The production custom domain is managed in Cloudflare. Use CI to publish both sites;
 pull requests build and test without deploying or accessing deploy secrets.
+
+The build renders the public guides from the repository Markdown into `dist/docs/`. The production
+job sets `DSDWEB_PUBLIC_INDEXING=on` to generate its sitemap; other builds emit `X-Robots-Tag: noindex`
+in `_headers`. On hosts that do not read `_headers`, apply the same indexing policy in the server's
+response configuration. Keep the production sitemap confined to public canonical URLs.
 
 Keep it free of Worker-only features (Functions, KV, bindings) so the site can move hosts unchanged.
 Production and preview build with `VITE_DSDWEB_INTERNET=on`. Internet sharing uses the public

@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -153,18 +155,30 @@ func lanHandler(origin, token, appDirectory string) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.Handle(lanPath+"/", lanMailbox(origin, token))
-	files := http.FileServer(http.Dir(appDirectory))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Directory listings are not needed to run the app.
-		if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
-			http.NotFound(w, r)
-			return
-		}
-		files.ServeHTTP(w, r)
-	})
+	mux.Handle("/", lanAppFiles(appDirectory))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		w.Header().Set("Cross-Origin-Embedder-Policy", "credentialless")
 		mux.ServeHTTP(w, r)
+	})
+}
+
+func lanAppFiles(appDirectory string) http.Handler {
+	files := http.FileServer(http.Dir(appDirectory))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Directory listings are not needed to run the app.
+		if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
+			if !strings.HasPrefix(r.URL.Path, "/docs/") {
+				http.NotFound(w, r)
+				return
+			}
+			// Serve generated guide directories only when an actual index exists.
+			index := filepath.Join(appDirectory, strings.TrimPrefix(r.URL.Path, "/"), "index.html")
+			if info, err := os.Stat(index); err != nil || !info.Mode().IsRegular() {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		files.ServeHTTP(w, r)
 	})
 }

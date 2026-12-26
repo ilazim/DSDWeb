@@ -2,12 +2,16 @@
 
 This guide covers the public DSDWeb app. It links to the detailed setup pages instead of repeating them.
 
+Read the [published documentation](https://dsdweb.inteser.xyz/docs/) for the same guides in the browser.
+
 ## Contents
 
 - [Quick start](QUICK_START.md) - start a decode from a source: WAV file, I/Q replay, microphone, RTL-SDR over WebUSB, or the local network bridge.
+- [RTL-SDR setup](RTL_SDR.md), [DMR Tier II and Tier III](DMR.md), [P25 Phase 1 and Phase 2](P25.md), and [supported protocols](PROTOCOLS.md)
 - [Operating the Monitor](OPERATING_MONITOR.md) - the Monitor panels: source, system readout, spectrum and scope plots, quality, link status, event log, recording, shortcuts and themes.
 - [Trunking and lists](TRUNKING_AND_LISTS.md) - trunking, channel maps, group lists and follow policies.
 - [Heard](HEARD.md) - systems, talkgroups and radio IDs heard, workbook export, and adding talkgroups to a list.
+- [Receiver sharing](RECEIVER_SHARING.md) and [Android Remote](ANDROID.md)
 - [Troubleshooting and browser support](TROUBLESHOOTING.md)
 
 ## Status

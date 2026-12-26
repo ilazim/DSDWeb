@@ -301,6 +301,7 @@ export function MobileRemote() {
   return <div className="mobile-remote" data-connected={Boolean(role)}>
     <header className="topbar">
       <span className="wordmark"><BrandMark />DSDWEB</span><span className="mobile-mode mobile-label">Remote client</span>
+      {!role && <a className="tag" href="/docs/" target="_blank" rel="noopener">Docs</a>}
       {role ? <div className="mobile-role mono" role="group" aria-label="Connection"><span>{role}</span></div>
         : <ThemePicker theme={theme.theme} onChange={theme.setTheme} />}
     </header>
