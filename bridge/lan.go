@@ -155,8 +155,17 @@ func lanHandler(origin, token, appDirectory string) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.Handle(lanPath+"/", lanMailbox(origin, token))
+	mux.Handle("/", lanAppFiles(appDirectory))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Embedder-Policy", "credentialless")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func lanAppFiles(appDirectory string) http.Handler {
 	files := http.FileServer(http.Dir(appDirectory))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Directory listings are not needed to run the app.
 		if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
 			if !strings.HasPrefix(r.URL.Path, "/docs/") {
@@ -171,10 +180,5 @@ func lanHandler(origin, token, appDirectory string) http.Handler {
 			}
 		}
 		files.ServeHTTP(w, r)
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		w.Header().Set("Cross-Origin-Embedder-Policy", "credentialless")
-		mux.ServeHTTP(w, r)
 	})
 }

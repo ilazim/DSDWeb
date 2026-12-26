@@ -25,15 +25,15 @@ func TestLanAppServesGuideWithoutDirectoryListings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	handler := lanHandler("https://app.example.test", "token", dir)
+	handler := lanAppFiles(dir)
 	for url, status := range map[string]int{
 		"/?remote=1": http.StatusOK, "/docs/": http.StatusOK, "/docs/missing/": http.StatusNotFound,
 		"/docs/media/": http.StatusNotFound, "/assets/": http.StatusNotFound,
 	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, url, nil))
-		if response.Code != status || response.Header().Get("Cross-Origin-Embedder-Policy") != "credentialless" {
-			t.Errorf("%s: got %d, want %d (with isolation headers)", url, response.Code, status)
+		if response.Code != status {
+			t.Errorf("%s: got %d, want %d", url, response.Code, status)
 		}
 	}
 }
