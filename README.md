@@ -12,8 +12,10 @@ running in WebAssembly on your device. Use an RTL-SDR over WebUSB, a microphone 
 (including virtual audio cables), a WAV or I/Q file, or a network stream through the local bridge.
 Account-free receiver sharing is available on both the [production site](https://dsdweb.inteser.xyz/)
 and the `remote-access` preview. This preview branch adds optional account sign-in, optional
-self-hosted TURN relay support for operator-approved receivers, and merged (but not yet
-hosted-enabled) opt-in unified invites. Decryption keys stay on the device;
+self-hosted TURN relay support for operator-approved receivers, and unified invites enabled
+for issuance on the preview ([#147](https://github.com/ilazim/DSDWeb/pull/147)); unified
+invites were also enabled on production later the same day
+([#150](https://github.com/ilazim/DSDWeb/pull/150)). Decryption keys stay on the device;
 hosts can share recordings with permitted clients.
 
 ## Try the preview
@@ -39,13 +41,15 @@ maintained on `main`; this branch does not contain `docs/guide`.
    neither device needs an account and the app pairs automatically, with no manual exchange of
    connection details or separate host approval ([#89](https://github.com/ilazim/DSDWeb/pull/89)).
 
-**Unified invites (preview opt-in):** a build with
-`VITE_DSDWEB_UNIFIED_INVITES=on` can issue one invite covering the routes available to the host —
-invited devices try the local network first, then the hosted route — instead of separate LAN and
-internet invites. The internet route needs the receiver mailbox migration and a configured public
-app URL for hosted invite links. Preview issuance defaults to off and can be enabled after the
-authorized shared mailbox migration using the [preview rollout procedure](apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback).
-Existing hosted receiver invites still work with issuance off.
+**Unified invites:** one invite covering the routes available to the host — invited devices
+try the local network first, then the hosted route — instead of separate LAN and internet
+invites. The shared receiver mailbox migration is applied and issuance is enabled on the
+preview ([#147](https://github.com/ilazim/DSDWeb/pull/147)) and on production
+([#150](https://github.com/ilazim/DSDWeb/pull/150)); see the
+[preview rollout procedure](apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback)
+for the switch and rollback. Separate LAN/internet issuance remains available, and existing
+hosted receiver invites still work. New hosted grants require updated host and recipient
+clients that sign invite claims ([#142](https://github.com/ilazim/DSDWeb/pull/142)).
 
 Both modes pin the host public key ([#68](https://github.com/ilazim/DSDWeb/pull/68)) and carry radio
 data and audio over encrypted WebRTC. The host enforces roles, revocation and control locks. Hosted
@@ -67,7 +71,7 @@ A client can switch receivers only when its role allows it.
 
 ## What works, by branch
 
-**Status as of 26 December 2026.** **✓** available · **◐** partially available · **—** unavailable.
+**Status as of 27 December 2026.** **✓** available · **◐** partially available · **—** unavailable.
 
 | Feature | Production (`main`) | Preview (`remote-access`) | Notes |
 | --- | :-: | :-: | --- |
@@ -83,7 +87,7 @@ A client can switch receivers only when its role allows it.
 | Single-receiver WebRTC Share/Remote, host-pinned identity | ✓ | ✓ | Promoted to production in [#122](https://github.com/ilazim/DSDWeb/pull/122). Hosted preview Chrome fixture flow and live fixed-span DMR QA ([#34](https://github.com/ilazim/DSDWeb/issues/34), [#53](https://github.com/ilazim/DSDWeb/issues/53)) verified (see Verification status); routed/WAN limits remain ([#116](https://github.com/ilazim/DSDWeb/issues/116)). |
 | One-step LAN invites ([#89](https://github.com/ilazim/DSDWeb/pull/89)) | ✓ | ✓ | HTTPS bridge; neither device needs an account. A same-machine smoke test used the real bridge; preview also passed an offline same-subnet LAN check with the real bridge, direct audio, saved reconnect and revocation ([#116](https://github.com/ilazim/DSDWeb/issues/116)). |
 | Internet sharing with one-step invites | ✓ | ✓ | Neither device needs an account ([#101](https://github.com/ilazim/DSDWeb/pull/101)). Production uses direct WebRTC with STUN and no TURN; preview can also offer optional TURN to approved receivers alongside direct candidates. |
-| Unified receiver invite across LAN and hosted routes | — | ◐ | One invite for the available routes, LAN first. Preview issuance requires the mailbox migration and an explicit [rollout switch](apps/web/DEPLOY.md#unified-invites-preview-rollout-and-rollback); separate LAN/internet issuance remains available with the switch off. |
+| Unified receiver invite across LAN and hosted routes | ✓ | ✓ | One invite for the available routes, LAN first. Issuance is enabled on preview ([#147](https://github.com/ilazim/DSDWeb/pull/147)) and production ([#150](https://github.com/ilazim/DSDWeb/pull/150)) after the shared mailbox migration; separate LAN/internet issuance remains available. New hosted grants require updated clients with signed claims ([#142](https://github.com/ilazim/DSDWeb/pull/142)). Routed/off-site TURN acceptance remains pending — see the TURN row. |
 | Invites, roles, revocation, audit, control lock and persistent bans | ✓ | ✓ | Host-enforced; tested with paired browsers and live access-control checks. Bans persist on the host profile for LAN devices and internet accounts ([#78](https://github.com/ilazim/DSDWeb/pull/78)) |
 | Client live data/audio, event history, local recording, alerts and bandwidth modes | ✓ | ✓ | Tested with browser replays. Alerts cover talkgroups, emergencies, radio IDs and text keywords ([#71](https://github.com/ilazim/DSDWeb/pull/71)); bandwidth modes are Full, Low, Audio only and Text only, with per-mode bitrate caps ([#72](https://github.com/ilazim/DSDWeb/pull/72)) |
 | Remote receiver controls ([#77](https://github.com/ilazim/DSDWeb/pull/77)) | ✓ | ✓ | Permission-gated tuning, gain and PPM, trunking actions, CSV list edits and session controls. Starting or changing decode mode requires host opt-in |
@@ -96,7 +100,7 @@ A client can switch receivers only when its role allows it.
 | RTL-SDR recovery after a USB fault ([#79](https://github.com/ilazim/DSDWeb/pull/79)) | ✓ | ✓ | Retries on the same authorized dongle when it has an unambiguous serial number; physical unplug/replug validation pending |
 | Simultaneous voice decoders within one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | ✓ | ✓ | Both branches include [#121](https://github.com/ilazim/DSDWeb/pull/121) and the opt-in **Simultaneous trunking** toggle. Live QA passed fixed-span DMR control-plus-payload decoding and mutually scoped clear audio for two account-free listeners. Distinct-carrier overlap and listener reconnect were verified separately with synthetic replay, not as on-air overlap; live P25 in-span voice follow remains pending. |
 | TURN relay | — | ◐ | Preview: optional self-hosted TURN for operator-approved receivers, advertised alongside direct candidates; no receiver gets relay credentials by default. WebRTC prefers direct and uses a relay only if it selects a relayed pair. Production excluded TURN in [#122](https://github.com/ilazim/DSDWeb/pull/122) and has no TURN. Offline same-subnet bridge playback, saved reconnect and revocation passed on preview; routed/off-site browser relay acceptance remains pending ([#116](https://github.com/ilazim/DSDWeb/issues/116)), while an independent external test passed authenticated UDP/TLS TURN transport. A deployment-specific routing issue is tracked in [#129](https://github.com/ilazim/DSDWeb/issues/129). |
-| Android client | — | ◐ | Native Kotlin Remote client on this preview branch ([apps/android/README.md](apps/android/README.md)). Version 0.4.0 merged in [#135](https://github.com/ilazim/DSDWeb/pull/135) with refreshed screens, six themes, named saved access and host-gated decoder-mode/Simultaneous trunking settings; the latest published release is still the [0.3.0 prerelease](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.3.0-preview), so 0.4.0 is merged code, not a published release. Emulator fixture checks passed in #135; physical-device testing and external Internet pairing are still pending. |
+| Android client | ◐ | ◐ | Native Kotlin Remote client ([apps/android/README.md](apps/android/README.md)); the same source tree is now on both branches. Version 0.5.0 merged on this branch in [#144](https://github.com/ilazim/DSDWeb/pull/144) (unified invites and Owner sharing, superseding 0.4.0 from [#135](https://github.com/ilazim/DSDWeb/pull/135)) and is published as the [0.5.0 debug prerelease](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.5.0-preview) for Android 8+. The exact published artifact passed emulator checks against the live preview/shared backend in [#149](https://github.com/ilazim/DSDWeb/pull/149); physical-device testing, native TURN and real RTL-SDR control remain pending. |
 | Headless host and Linux server | — | — | Later, unreleased milestone |
 | Installable app with offline startup (PWA) | — | — | Not implemented |
 
@@ -104,24 +108,36 @@ A client can switch receivers only when its role allows it.
 
 - **Production:** [#122](https://github.com/ilazim/DSDWeb/pull/122) promoted account-free internet and
   offline LAN receiver sharing, roles, revocation, recordings and receiver controls to `main`; TURN was
-  excluded. Production has no TURN relay and has sign-in disabled.
+  excluded. Production has no TURN relay and has sign-in disabled. Unified invites and the Android 0.5.0
+  source followed in [#149](https://github.com/ilazim/DSDWeb/pull/149) (production issuance default-off in
+  that deploy), and [#150](https://github.com/ilazim/DSDWeb/pull/150) enabled unified issuance on
+  production; its deploy succeeded.
 - **Hosted preview:** a Chrome fixture test verified invite-based joining, Listener permissions (no tuning
   or event-history access), receipt of replayed system and call data, and owner revocation cutting off the
   client. Supabase access-control checks also passed. The one-step invite flow is deployed for hosted and
   LAN use ([#89 deployment](https://github.com/ilazim/DSDWeb/actions/runs/49746009686)).
 - **Account-free hosting:** Chrome and Edge fixture tests exercised signed-out hosting and joining
   with migrated PostgreSQL and real WebRTC ([#101](https://github.com/ilazim/DSDWeb/pull/101)).
-- **Android 0.4.0 preview (merged, not released):** [#135](https://github.com/ilazim/DSDWeb/pull/135)
-  merged the refreshed native client on this branch; its checks covered the debug build, JVM tests and
-  lint, and an Android API 35 emulator fixture verified the same-signer upgrade, saved LAN reconnect,
-  autoplay, permission-filtered labels and controls, and revocation. No 0.4.0 release has been published
-  (the latest release remains the 0.3.0 prerelease); physical-device testing, including the longer
-  locked-screen acceptance run in [apps/android/README.md](apps/android/README.md), and external
-  Internet pairing are still pending.
-- **Unified invites (preview opt-in):** local browser fixtures cover the unified LAN-first path,
-  saved reconnect via hosted signaling, Owner-only phone issuance, denial and revocation, and a
-  hosted-only unified invite trying direct before optional TURN. The
-  [deployed-preview fixture](apps/web/DEPLOY.md#no-rf-preview-acceptance) runs after activation.
+- **Android Remote 0.5.0 preview (published, emulator-verified):**
+  [#144](https://github.com/ilazim/DSDWeb/pull/144) merged unified invites and Owner sharing on this
+  branch (superseding the refreshed 0.4.0 client from [#135](https://github.com/ilazim/DSDWeb/pull/135)),
+  and the build is published as the [0.5.0 debug prerelease](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.5.0-preview).
+  Its checks covered the debug build, JVM tests and lint, and an Android API 35 emulator; the exact
+  published artifact then passed fresh legacy and unified invites, saved reconnect, non-silent playback
+  and revocation against the live preview/shared backend in [#149](https://github.com/ilazim/DSDWeb/pull/149).
+  Physical-device testing, including the longer locked-screen acceptance run in
+  [apps/android/README.md](apps/android/README.md), native TURN and real RTL-SDR control are still pending.
+- **Unified invites (enabled on preview and production):** local browser fixtures cover the unified
+  LAN-first path, saved reconnect via hosted signaling, Owner-only phone issuance, denial and
+  revocation, and a hosted-only unified invite trying direct before optional TURN. Issuance was enabled
+  on the preview in [#147](https://github.com/ilazim/DSDWeb/pull/147) and on production in
+  [#150](https://github.com/ilazim/DSDWeb/pull/150), each with a successful deploy; live acceptance on
+  the preview deploy `878e73b` covered unified LAN, hosted direct, offline bridge, Owner issuance,
+  Operator denial, saved reconnect and revocation in [#149](https://github.com/ilazim/DSDWeb/pull/149).
+  New hosted grants require the signed-claim clients from [#142](https://github.com/ilazim/DSDWeb/pull/142),
+  merged and deployed on this branch; that PR's own verification was local/emulator only, with no
+  physical-phone or hosted tests claimed there. The
+  [no-RF preview acceptance](apps/web/DEPLOY.md#no-rf-preview-acceptance) remains the bounded recheck.
   Routed/off-site TURN playback remains a separate [#116](https://github.com/ilazim/DSDWeb/issues/116) check.
 - **Offline LAN (preview):** on preview `337de8e`, with the real HTTPS pairing bridge, no internet
   uplink and no ICE servers, a signed-out Listener selected a direct host/host pair and played the
