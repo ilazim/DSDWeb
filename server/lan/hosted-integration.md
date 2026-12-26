@@ -21,3 +21,15 @@ Use the local CLI `routes <state>` to inspect LAN and hosted readiness separatel
 Owner credentials remain in Node. The browser gets only public routing parameters and a bounded mailbox API on the dedicated loopback admin page. No production hosted backend or unattended hosted deployment has been qualified by these integration checks.
 
 Offline coverage is in `hosted-integration.test.ts` (mocked mailbox and durable storage) and `hosted-browser.test.mjs` (a staged Windows package, mocked Node mailbox, genuine Chromium WebRTC, and synthetic DMR replay). The browser fixture's mock is substituted at test bundle time; the production launcher has no mock backend option.
+
+### Offline dual-route audio check
+
+Run `tests/e2e/verify-headless-dual-route.ps1` under the Windows heavy-job lease. Pass `-Package` with an extracted Windows x64 receiver package containing the clear-audio decoder, native supervisor, and synthetic DMR fixture. The runner rebuilds the bridge, host bundles, and unchanged browser app into a disposable copy. It needs the installed workspace dependencies and engine artifacts, Chrome, Node 24+, Go with the bridge dependencies already cached, and OpenSSL in the selected WSL distro (`-CertificateDistro`). The four fixture listeners use loopback ports `18942`–`18945`.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e/verify-headless-dual-route.ps1 `
+  -Package C:\path\to\extracted\receiver `
+  -Report build\headless-dual-route.log
+```
+
+The test uses the real Node adapter and the Remote SQL migrations through a local HTTPS fixture. It pairs at a separate guest app origin, then blocks just the LAN offer request to exercise the saved device’s hosted direct route. It checks incoming Opus and non-silent playback on both routes, one-use admission after restart, rollback of an uncertain publish, and revocation across a mailbox outage and restart. The recorded ICE candidate types describe the local test topology; the test does not establish reachability across Internet NATs or interoperability with a deployed Supabase project.
