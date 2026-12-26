@@ -120,7 +120,7 @@ impl Feed {
                         {
                             return Err("private decoder authentication failed".into());
                         }
-                        connection.request(json!({"id": 2, "cmd": "subscribe", "params": {"topics": ["status", "call"]}}))?;
+                        connection.request(json!({"id": 2, "cmd": "subscribe", "params": {"topics": ["status", "system", "call"]}}))?;
                         *step = Step::Subscribe;
                     }
                     Step::Subscribe if frame["id"] == 2 => {
@@ -149,10 +149,10 @@ impl Feed {
                             };
                             if matches!(&message, Frame::Status { .. }) {
                                 connection.last_status = Instant::now();
-                            }
-                            if matches!(&message, Frame::Status { .. }) && !connection.ready {
-                                connection.ready = true;
-                                health(self.input, true, None)?;
+                                if !connection.ready {
+                                    connection.ready = true;
+                                    health(self.input, true, None)?;
+                                }
                             }
                             emit(message)?;
                         }
@@ -302,7 +302,18 @@ struct Calls {
 
 enum Frame {
     Status { data: Status },
+    System { data: Option<System> },
     Call { data: Calls },
+}
+
+// The pinned native status feed includes no authoritative system identity here. Use its own
+// protocol and requested receive centre as the small Remote system readout, not a voice-channel
+// frequency or one inferred from a call.
+#[derive(Deserialize, Serialize)]
+struct System {
+    protocol: String,
+    center_freq_hz: u32,
+    synctype: i32,
 }
 
 fn project(value: Value) -> Result<Option<Frame>, String> {
@@ -313,6 +324,12 @@ fn project(value: Value) -> Result<Option<Frame>, String> {
             // This feed has no tuning or other control session.
             data.tunable = false;
             Ok(Some(Frame::Status { data }))
+        }
+        Some("system") => {
+            // Early snapshots may have no known protocol or centre. Clearing the readout in
+            // that case also avoids presenting the previous receiver's system after a restart.
+            let data: Option<System> = serde_json::from_value(value).ok();
+            Ok(Some(Frame::System { data }))
         }
         Some("call") => {
             let mut data: Calls = serde_json::from_value(value)
@@ -339,6 +356,7 @@ fn project(value: Value) -> Result<Option<Frame>, String> {
 fn emit(frame: Frame) -> Result<(), String> {
     let (topic, data) = match frame {
         Frame::Status { data } => ("status", json!(data)),
+        Frame::System { data } => ("system", data.map_or_else(|| json!({}), |data| json!(data))),
         Frame::Call { data } => ("call", json!(data)),
     };
     write_line(json!({"v": REMOTE_PROTOCOL, "type": "live", "topic": topic, "data": data}))
@@ -360,6 +378,7 @@ pub fn clear(input: &'static str, recovery: Option<&str>) -> Result<(), String> 
     emit(Frame::Call {
         data: Calls { slots: Vec::new() },
     })?;
+    emit(Frame::System { data: None })?;
     emit(Frame::Status {
         data: Status {
             available: false,

@@ -64,7 +64,7 @@ server/target/release/dsdweb-headless replay --config replay.conf --pcm voice.pc
 server/target/release/dsdweb-headless replay --config replay.conf --telemetry
 ```
 
-`--telemetry` also works with `receive`. Launch the CLI as a local child process and continuously drain stdout for newline-delimited `health` and `live` (`status` and `call`) messages using [`packages/remote/src/protocol.ts`](../packages/remote/src/protocol.ts). A `health.up` value indicates fresh authenticated decoder status; it does not mean there is RF or voice. The feed clears on teardown and labels receiver retries. The native API can miss short, unpaced WAV runs; use real-time I/Q replay to test live messages.
+`--telemetry` also works with `receive`. Launch the CLI as a local child process and continuously drain stdout for newline-delimited `health` and `live` (`status`, `system`, and `call`) messages using [`packages/remote/src/protocol.ts`](../packages/remote/src/protocol.ts). The `system` frame is limited to the native receiver's protocol, sync type, and centre frequency. A `health.up` value indicates fresh authenticated decoder status; it does not mean there is RF or voice. The feed clears on teardown and labels receiver retries. The native API can miss short, unpaced WAV runs; use real-time I/Q replay to test live messages.
 
 In this mode the Rust CLI opens only the native decoder's authenticated loopback telemetry subscription. It allocates a fresh local port and OS-random credential for each child, requires authenticated native protocol 1, and does not forward commands, raw decoder output, or the credential. The stdout stream is for a local parent process, not a network endpoint. Treat its call activity summaries as local only: the pinned native API's `enc:false` covers both unknown and clear calls, so call identities are removed and unresolved verdicts remain `null`. The existing Remote role filter denies unresolved and unauthorized call metadata. `--telemetry` and `--pcm` cannot be combined; this mode neither reads PCM nor grants audio rights.
 
@@ -77,7 +77,7 @@ node build/headless-smoke-telemetry.cjs server/target/release/dsdweb-headless \
   /opt/dsd-neo/dsd-neo third_party/dsd-neo/tests/fixtures/iq
 ```
 
-The telemetry feed is a boundary for a future host. It does not accept unified invites, answer the LAN bridge, or open WebRTC channels. A host still needs to reuse the existing invite admission and signed device session, persist and revoke membership, and connect and test against the released clients. Audio requires a native per-frame boundary that identifies a call and distinguishes explicitly clear audio from unknown audio before applying the role policy and sending Opus. The mixed local PCM file is not that boundary.
+The [local LAN compatibility host](lan/README.md) consumes this feed using the existing invite admission, LAN bridge, and signed WebRTC session. The Rust CLI itself opens no Remote listener. Audio requires a native per-frame boundary that identifies a call and distinguishes explicitly clear audio from unknown audio before applying the role policy and sending Opus. The mixed local PCM file is not that boundary.
 
 ## Stop and verify
 

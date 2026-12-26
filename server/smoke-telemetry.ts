@@ -25,6 +25,7 @@ try {
   assert.equal(result.status, 0, result.stderr);
   let up = false;
   let status = false;
+  let system = false;
   let active = false;
   let last: HostMessage | undefined;
   for (const line of result.stdout.trim().split('\n')) {
@@ -41,6 +42,10 @@ try {
       assert.equal(frame.data.tunable, false);
       assert(!Object.hasOwn(frame.data, 'slots'));
       status ||= frame.data.available === true;
+    } else if (frame.topic === 'system') {
+      assert(!Object.hasOwn(frame.data, 'vc_freq_hz'));
+      assert(!Object.hasOwn(frame.data, 'identity'));
+      system ||= frame.data.center_freq_hz === 851_375_000;
     } else {
       assert.equal(frame.topic, 'call');
       const slots = frame.data.slots as Record<string, unknown>[];
@@ -54,7 +59,7 @@ try {
       }
     }
   }
-  assert(up && status && active, `expected ready/status/active call, saw ${up}/${status}/${active}\n${result.stdout}`);
+  assert(up && status && system && active, `expected ready/status/system/active call, saw ${up}/${status}/${system}/${active}\n${result.stdout}`);
   assert(last?.type === 'live' && last.topic === 'status' && last.data.available === false, 'EOF must clear status');
   assert(!result.stdout.includes('not-the-native-token'));
   console.log('Native I/Q verified: Remote v3 health, status and redacted P25 call activity; EOF cleared the feed.');

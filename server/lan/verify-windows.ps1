@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+param(
+    [Parameter(Mandatory)][string]$Bridge,
+    [Parameter(Mandatory)][string]$Runner,
+    [Parameter(Mandatory)][string]$Decoder,
+    [Parameter(Mandatory)][string]$Fixtures,
+    [Parameter(Mandatory)][string]$App,
+    [int]$BridgePort = 18876,
+    [int]$HostPort = 18877,
+    [switch]$Interactive
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+Set-Location $root
+. tools\env.ps1
+$bridge, $runner, $decoder, $fixtures, $app = @($Bridge, $Runner, $Decoder, $Fixtures, $App) | ForEach-Object { (Resolve-Path $_).Path }
+$node = (Get-Command node.exe -ErrorAction Stop).Source
+$esbuild = (Resolve-Path 'node_modules\.pnpm\esbuild@0.27.7\node_modules\esbuild\lib\main.js').Path
+$work = Join-Path $root ('build\headless-lan-smoke-' + [Guid]::NewGuid().ToString('N'))
+$state = Join-Path $work 'state'
+New-Item -ItemType Directory -Path $work,$state | Out-Null
+$log = Join-Path $work 'smoke.log'
+$env:HEADLESS_LAN_ESBUILD = $esbuild
+$env:HEADLESS_LAN_BUILD = $work
+@'
+const esbuild = require(process.env.HEADLESS_LAN_ESBUILD);
+esbuild.buildSync({ entryPoints: ['server/lan/host-page.ts', 'server/lan/probe.ts'], bundle: true, format: 'iife', outdir: process.env.HEADLESS_LAN_BUILD });
+esbuild.buildSync({ entryPoints: ['server/lan/host-runner.ts', 'server/lan/smoke.ts'], bundle: true, format: 'esm', platform: 'node', packages: 'external', outExtension: { '.js': '.mjs' }, outdir: process.env.HEADLESS_LAN_BUILD });
+'@ | & $node
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+Copy-Item server/lan/host.html $work
+
+# Make an isolated certificate. Do not install it into a system trust store; the probe verifies
+# it against this file, and the two isolated Chrome profiles pin its public key only.
+$linux = wsl.exe -d RadioFoundry-Build --exec wslpath -a $work
+if ($LASTEXITCODE) { throw 'Cannot resolve the test directory in WSL.' }
+$ErrorActionPreference = 'Continue'
+wsl.exe -d RadioFoundry-Build --exec openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$linux/key.pem" -out "$linux/cert.pem" 2>$null
+$ErrorActionPreference = 'Stop'
+if ($LASTEXITCODE) { throw 'Cannot create a loopback test certificate.' }
+$cert = Join-Path $work 'cert.pem'
+$key = Join-Path $work 'key.pem'
+$pin = & $node -e "const {X509Certificate,createHash}=require('node:crypto'); console.log(createHash('sha256').update(new X509Certificate(require('node:fs').readFileSync(process.argv[1])).publicKey.export({type:'spki',format:'der'})).digest('base64'))" $cert
+if ($LASTEXITCODE) { throw 'Cannot get the certificate SPKI pin.' }
+$config = Join-Path $work 'replay.conf'
+@("decoder=$decoder", 'source=iq', ('input=' + (Join-Path $fixtures 'p25p1_c4fm_vc.iq.json')), 'mode=p25-phase1', 'timeout_seconds=15') | Set-Content -Encoding UTF8 $config
+$endpoint = "https://127.0.0.1:$BridgePort"
+$admin = "https://127.0.0.1:$HostPort"
+$profile = Join-Path $work 'host-profile'
+$args = @((Join-Path $work 'host-runner.mjs'), $bridge, $runner, $config, $app, $work, $state, $cert, $key, $pin, $endpoint, $admin, $profile)
+$process = Start-Process -FilePath $node -ArgumentList (($args | ForEach-Object { '"' + $_ + '"' }) -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $work 'host.stdout') -RedirectStandardError (Join-Path $work 'host.stderr')
+try {
+    "Logs: $work" | Tee-Object -FilePath $log
+    $limit = [DateTime]::UtcNow.AddSeconds(30)
+    while (!(Test-Path (Join-Path $state 'ready'))) {
+        if ($process.HasExited -or [DateTime]::UtcNow -ge $limit) { throw 'The loopback host did not become ready; see host.stderr.' }
+        Start-Sleep -Milliseconds 100
+    }
+    if (!$Interactive) {
+        $ErrorActionPreference = 'Continue'
+        & $node (Join-Path $work 'smoke.mjs') $endpoint $state $pin (Join-Path $work 'probe.js') 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
+        exit $LASTEXITCODE
+    }
+    "Client URL: $endpoint"
+    "Test certificate SPKI pin: $pin"
+    "In a fresh Chrome profile, launch with --ignore-certificate-errors-spki-list=$pin"
+    function Request([string]$Command) {
+        $request = Join-Path $state "$Command.request"
+        $done = Join-Path $state "$Command.done"
+        New-Item -Path $request -ItemType File | Out-Null
+        $deadline = [DateTime]::UtcNow.AddSeconds(25)
+        while (!(Test-Path $done)) {
+            if ($process.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'The local operation did not finish; see host.stderr.' }
+            Start-Sleep -Milliseconds 100
+        }
+        $response = Get-Content -LiteralPath $done -Raw
+        Remove-Item -LiteralPath $done
+        return $response
+    }
+    while (!$process.HasExited) {
+        switch ((Read-Host 'issue, replay, counts, revoke or stop').Trim().ToLowerInvariant()) {
+            'issue' {
+                if (Test-Path (Join-Path $state 'invite.key')) { 'Revoke the current invite before issuing another.'; break }
+                Request 'issue' | Out-Null
+                "Private invite file: $(Join-Path $state 'invite.key')"
+            }
+            'replay' { Request 'replay' }
+            'counts' { Request 'counts' }
+            'revoke' { Request 'revoke' | Out-Null; 'Invite revoked.' }
+            'stop' { return }
+        }
+    }
+    exit 1
+} finally {
+    if (!$process.HasExited) {
+        New-Item -Path (Join-Path $state 'stop.request') -ItemType File -Force | Out-Null
+        if (!$process.WaitForExit(8000)) {
+            taskkill.exe /PID $process.Id /T /F | Out-Null
+            $process.WaitForExit(3000) | Out-Null
+        }
+    }
+    $process.Dispose()
+    Remove-Item $key,(Join-Path $state 'invite.key') -ErrorAction SilentlyContinue
+}
