@@ -30,10 +30,11 @@ Have a WAV of the original digital signal? Choose **WAV file** instead. For brow
 
 A desktop host starts a decode, opens **Share**, enables **Share this receiver**, and creates a role-bound invite. The recipient opens its link, scans its QR code, or pastes its key into **Remote**. Neither device needs an account. Keep the host tab open and awake.
 
-- **Internet:** select **Invite link or key**. Production uses direct WebRTC with STUN and has no TURN relay. Across different networks, plan for at least one publicly reachable peer; restrictive NAT or CGNAT can still prevent a connection.
-- **Offline LAN:** select **LAN without internet**. The [local HTTPS pairing bridge](bridge/README.md#one-step-lan-invites) can serve the built app and exchange connection details. Both devices must trust its HTTPS certificate and be able to reach each other locally.
+- **Internet:** register the receiver for hosted signaling. Production uses direct WebRTC with STUN and has no TURN relay. Restrictive NAT or CGNAT can still prevent a direct connection.
+- **LAN:** connect the [local HTTPS pairing bridge](bridge/README.md#one-step-lan-invites). It can serve the built app offline. Both devices must trust its HTTPS certificate and be able to reach each other locally.
+- **Both routes:** create one invite after both routes are ready. It tries LAN first. Without internet, open the bridge-served app and paste the same key.
 
-See the [sharing walkthrough](https://github.com/ilazim/DSDWeb/wiki/Sharing-a-Receiver) for role permissions, saved access, and revocation.
+See the [sharing guide](docs/guide/RECEIVER_SHARING.md) for Owner-only phone issuance, saved access, and revocation.
 
 <a id="verification-and-limits"></a>
 
