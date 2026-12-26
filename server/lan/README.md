@@ -8,7 +8,7 @@ The test launcher only binds loopback and by default issues an expiring one-devi
 
 ## Run the Windows compatibility smoke
 
-Use Windows Chrome, Node 24, the repository's frozen pnpm dependencies, Go 1.26, Rust, and OpenSSL in the `RadioFoundry-Build` WSL distro. Build the Rust receiver as described in [the receiver README](../README.md) and build the bridge from `bridge/` with `go build -trimpath -o ../build/headless-lan-bridge.exe .`. Build the unchanged web app with the repository's engine artifacts available, and use a dedicated output directory:
+Use Windows Chrome, Node 24, the repository's frozen pnpm dependencies, Go 1.26, Rust, and OpenSSL in the `RadioFoundry-Build` WSL distro. Build the Rust receiver as described in [the receiver README](../README.md) and build the bridge from `bridge/` with `go build -trimpath -o ../build/headless-lan-bridge.exe .`. Use `corepack pnpm build:engine` to stage the pinned decoder and channelizer artifacts. If the matching decoder artifacts are already available, build just the missing kernel with `corepack pnpm --filter @dsdweb/channelizer build:kernel`. Then build the unchanged web app into a dedicated empty output directory:
 
 ```powershell
 $env:VITE_DSDWEB_ACCOUNTS = 'off'
@@ -16,7 +16,7 @@ $env:VITE_DSDWEB_INTERNET = 'off'
 $env:VITE_DSDWEB_UNIFIED_INVITES = 'on'
 $env:VITE_DSDWEB_RELAY = 'off'
 Remove-Item Env:DSDWEB_E2E -ErrorAction SilentlyContinue
-corepack pnpm --filter @dsdweb/web exec vite build --outDir (Join-Path (Get-Location) 'build\headless-lan-client')
+corepack pnpm --filter @dsdweb/web exec vite build --outDir (Join-Path (Get-Location) 'build\headless-lan-client') --emptyOutDir
 ```
 
 Under the Windows heavy-job lease, run from the repository root with the pinned native Windows decoder and upstream clear I/Q fixture directory:

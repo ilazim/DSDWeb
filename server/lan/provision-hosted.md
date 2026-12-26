@@ -21,4 +21,4 @@ If the response to registration is lost, the command checks the same credential/
 
 ## Packaging
 
-Include a separate Node ESM entry for `server/lan/provision-hosted.ts` in the package root as `provision-hosted.mjs`, next to the existing launcher and `web/` directory. Use the same esbuild dependency resolution as `host-runner.mjs`. Use an ESM `createRequire(import.meta.url)` banner if a bundled dependency requires CommonJS imports. Copy this guide and `hosted-mailbox.md` into the package outside `web/`, before writing `SHA256SUMS`. Do not package a populated configuration or credential file.
+The portable package assembler builds the separate `provision-hosted.mjs` entry and includes this guide and the hosted mailbox documentation outside `web/`. These files are covered by the package manifest. Keep populated configuration and credential files private and outside the package.

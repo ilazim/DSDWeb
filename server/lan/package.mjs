@@ -2,7 +2,7 @@
 // Assemble a portable host from already built, pinned local artifacts. No downloads or installs.
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { chmod, copyFile, cp, lstat, mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,7 +41,7 @@ const suffix = windows ? '.exe' : '';
 const bin = join(out, 'bin');
 const lib = windows ? bin : join(out, 'lib');
 const cli = [runner, bridge, decoder];
-for (const file of [...cli, join(web, 'index.html'), join(fixtures, 'dmr_voice_synth.iq.json'), join(fixtures, 'dmr_voice_synth.iq')]) {
+for (const file of [...cli, join(fixtures, 'dmr_voice_synth.iq.json'), join(fixtures, 'dmr_voice_synth.iq')]) {
   if (!(await stat(file)).isFile()) throw new Error('Package input must be a regular file.');
 }
 for (const directory of [library, web, fixtures, nativeNotices]) {
@@ -53,6 +53,23 @@ for (const directory of [library, web, fixtures, nativeNotices]) {
 }
 const libraries = (await readdir(library)).filter((name) => windows ? /\.dll$/i.test(name) : /\.so(?:\.\d+)*$/.test(name));
 if (!libraries.length) throw new Error('Supply a private native runtime library staging directory.');
+
+// Match Vite's asset output, without fixing any content hashes or parsing minified code.
+const assets = await readdir(join(web, 'assets')).catch(() => []);
+const workers = assets.filter((name) => /^channelizer\.worker-[\w-]+\.js$/.test(name));
+const kernels = assets.filter((name) => /^channelizer-[\w-]+\.wasm$/.test(name));
+if (workers.length !== 1 || kernels.length !== 1) {
+  throw new Error('The web build must contain one channelizer worker and kernel. Run pnpm build:engine (or build:kernel for the channelizer), then rebuild the web app into an empty directory.');
+}
+for (const asset of ['index.html', 'engine/dsd-neo.mjs', 'engine/dsd-neo.wasm', 'engine/dsd-neo-voice.mjs',
+  'engine/dsd-neo-voice.wasm', `assets/${workers[0]}`, `assets/${kernels[0]}`]) {
+  const info = await lstat(join(web, asset)).catch(() => undefined);
+  if (!info?.isFile() || !info.size) throw new Error(`Missing or invalid browser build input: ${asset}`);
+}
+const worker = await readFile(join(web, 'assets', workers[0]), 'utf8');
+if (!worker.includes(kernels[0])) throw new Error('The built channelizer worker does not reference its bundled kernel. Rebuild the web app into an empty directory.');
+const kernel = await readFile(join(web, 'assets', kernels[0]));
+if (!WebAssembly.validate(kernel)) throw new Error('The bundled channelizer kernel is not a valid WebAssembly module.');
 
 await mkdir(out, { mode: 0o700 });
 await mkdir(bin);
@@ -74,7 +91,7 @@ await cp(web, join(out, 'web'), { recursive: true, filter: async (path) => {
 for (const name of ['dmr_voice_synth.iq.json', 'dmr_voice_synth.iq']) await copyFile(join(fixtures, name), join(out, 'fixtures', name));
 for (const name of ['receiver-host.mjs', 'host.html']) await copyFile(join(source, name), join(out, name));
 await copyFile(join(source, 'PACKAGE.md'), join(out, 'README.md'));
-for (const name of ['provision-hosted.md', 'hosted-mailbox.md', 'hosted-integration.md']) {
+for (const name of ['provision-hosted.md', 'hosted-mailbox.md', 'hosted-integration.md', 'source-evidence.md']) {
   await copyFile(join(source, name), join(out, name));
 }
 await cp(join(source, 'service', windows ? 'windows' : 'linux'), join(out, 'service'), { recursive: true });
