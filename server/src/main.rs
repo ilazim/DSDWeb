@@ -64,14 +64,22 @@ fn run() -> Result<ExitCode, String> {
                 && output_flag == "--telemetry"
                 && (verb == "replay" || verb == "receive") =>
         {
-            (verb, path, decoder::Output::Telemetry { clear_pcm: false })
+            (verb, path, decoder::Output::Telemetry)
         }
         [verb, flag, path, output_flag]
             if (verb == "replay" || verb == "receive")
                 && flag == "--config"
                 && output_flag == "--clear-pcm" =>
         {
-            (verb, path, decoder::Output::Telemetry { clear_pcm: true })
+            (verb, path, decoder::Output::ClearPcm)
+        }
+        [verb, flag, path, output_flag, terminal_flag]
+            if verb == "receive"
+                && flag == "--config"
+                && output_flag == "--clear-pcm"
+                && terminal_flag == "--terminal-outcome" =>
+        {
+            (verb, path, decoder::Output::ClearPcmWithTerminal)
         }
         _ => {
             eprintln!("{USAGE}");
@@ -80,7 +88,7 @@ fn run() -> Result<ExitCode, String> {
     };
 
     let config = Config::load(Path::new(path))?;
-    if matches!(output, decoder::Output::Telemetry { clear_pcm: true })
+    if output.clear_pcm()
         && !matches!(
             (&config.input, &config.mode, config.dmr_scope),
             (Input::Iq(_), config::Mode::P25Phase1 | config::Mode::Dmr, _)
@@ -96,6 +104,9 @@ fn run() -> Result<ExitCode, String> {
         (Some("receive"), _) => return Err("receive requires source=rtl".into()),
         _ => return Err("replay requires source=wav or source=iq".into()),
     };
+    if matches!(output, decoder::Output::ClearPcmWithTerminal) && config.timeout.is_none() {
+        return Err("--terminal-outcome requires timeout_seconds".into());
+    }
     shutdown::install()?;
     decoder::run(&config, action, output)
 }

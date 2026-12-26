@@ -93,7 +93,7 @@ For the authorized live session, replace `-Fixtures ... -DmrAcceptance` with `-D
 
 Acceptance keeps the session and admin endpoints on loopback, uses ephemeral browser contexts, and drops call telemetry from the browser host. The receipt at `build/headless-lan-smoke-*/smoke.log` contains only aggregate results. The test does not record RF, screenshots, or traces. It removes the scratch private key and invite on exit.
 
-The live receipt's elapsed time and exit status do not distinguish the programmed receiver deadline from a decoder failure near the end of the window. Playback, revocation, and teardown are separate assertions.
+Live acceptance requires the Rust receiver's private final outcome to confirm that it reached the exact configured deadline and reaped its decoder. The host also requires exit `1`, receiver Down, and no requested or watchdog stop. Missing, duplicate, or out-of-order outcomes fail acceptance. The outcome record stays local to the host; the receipt logs only the aggregate deadline verdict. Earlier live receipts without this outcome establish playback and revocation only, not deadline attribution.
 
 ### Second-device prerequisites
 

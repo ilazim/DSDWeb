@@ -6,6 +6,8 @@ use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
+
 use crate::{
     clear_pcm,
     config::{Config, Input},
@@ -33,7 +35,15 @@ pub enum Action {
 pub enum Output {
     Quiet,
     Pcm(PathBuf),
-    Telemetry { clear_pcm: bool },
+    Telemetry,
+    ClearPcm,
+    ClearPcmWithTerminal,
+}
+
+impl Output {
+    pub fn clear_pcm(&self) -> bool {
+        matches!(self, Self::ClearPcm | Self::ClearPcmWithTerminal)
+    }
 }
 
 pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, String> {
@@ -46,23 +56,17 @@ pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, 
         return Ok(ExitCode::from(130));
     }
     let started = Instant::now();
+    let tagged = output.clear_pcm();
+    let terminal = matches!(output, Output::ClearPcmWithTerminal);
     let telemetry_input =
-        matches!(output, Output::Telemetry { .. }).then_some(match config.input {
+        (tagged || matches!(output, Output::Telemetry)).then_some(match config.input {
             Input::Iq(_) => "iq",
             Input::Rtl(_) => "rtl-sdr",
             Input::Wav(_) => "wav",
         });
-    let tagged = matches!(output, Output::Telemetry { clear_pcm: true });
     let pcm = match output {
         Output::Pcm(path) => Some(open_pcm(&path)?),
         _ => None,
-    };
-    // A scoped listening attempt must stop if the serial cannot be opened or the child exits.
-    // The operator can authorize a new attempt; native in-process recovery stays on its open device.
-    let backoff = if matches!(action, Action::Receive) && !tagged {
-        &RECEIVE_BACKOFF[..]
-    } else {
-        &[]
     };
     if let Some(input) = telemetry_input {
         telemetry::health(input, false, None)?;
@@ -74,43 +78,65 @@ pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, 
             clear_pcm::Mode::P25
         }
     });
-    let result = supervise_decoder(started, timeout, backoff, telemetry_input, pcm_mode, || {
-        let mut command = decoder_command(config, pcm.is_some());
-        let mut endpoint = None;
-        if matches!(action, Action::Check) {
-            command
-                .args(["--api", "0", "--print-config"])
-                .stdout(Stdio::null());
-        } else if let Some(file) = &pcm {
-            command.args(["--api", "0"]).stdout(
-                file.try_clone()
-                    .map_err(|err| format!("cannot share PCM output: {err}"))?,
-            );
-        } else if telemetry_input.is_some() {
-            command.stdout(Stdio::null());
-            // Unlike normal CLI runs, do not forward any native text to the local host adapter.
-            command.stderr(Stdio::null());
-            endpoint = Some(telemetry::Endpoint::new(&mut command)?);
-            if let Some(mode) = pcm_mode {
-                clear_pcm::enable(&mut command, mode);
+    let mut result = supervise_decoder(
+        started,
+        timeout,
+        receive_backoff(&action, tagged),
+        telemetry_input,
+        terminal,
+        || {
+            let mut command = decoder_command(config, pcm.is_some());
+            let mut endpoint = None;
+            if matches!(action, Action::Check) {
+                command
+                    .args(["--api", "0", "--print-config"])
+                    .stdout(Stdio::null());
+            } else if let Some(file) = &pcm {
+                command.args(["--api", "0"]).stdout(
+                    file.try_clone()
+                        .map_err(|err| format!("cannot share PCM output: {err}"))?,
+                );
+            } else if telemetry_input.is_some() {
+                command.stdout(Stdio::null());
+                // Unlike normal CLI runs, do not forward any native text to the local host adapter.
+                command.stderr(Stdio::null());
+                endpoint = Some(telemetry::Endpoint::new(&mut command)?);
+                if let Some(mode) = pcm_mode {
+                    clear_pcm::enable(&mut command, mode);
+                }
+            } else {
+                command.args(["--api", "0"]);
             }
-        } else {
-            command.args(["--api", "0"]);
-        }
-        let child = command
-            .spawn()
-            .map_err(|err| format!("cannot start decoder {}: {err}", config.decoder.display()))?;
-        Ok((child, endpoint))
-    });
+            let mut child = command.spawn().map_err(|err| {
+                format!("cannot start decoder {}: {err}", config.decoder.display())
+            })?;
+            let audio = child
+                .stdout
+                .take()
+                .zip(pcm_mode)
+                .map(|(out, mode)| clear_pcm::Pipe::new(out, mode));
+            Ok((child, endpoint, audio))
+        },
+    );
     if let Some(input) = telemetry_input {
         let failed = (matches!(action, Action::Receive) && result.is_err()).then_some("failed");
         let output_result = telemetry::clear(input, failed);
         // A disconnected parent can't read the last line. Keep the original failure if it caused shutdown.
-        if result.is_ok() {
-            output_result?;
+        if let Err(error) = output_result {
+            return Err(result.err().map_or(error, SessionError::message));
         }
     }
-    let result = result?;
+    if terminal {
+        // An interruption during deadline cleanup takes precedence over the configured limit.
+        if matches!(result, Err(SessionError::DeadlineReaped(_))) && shutdown::requested() {
+            result = Ok(SessionEnd::Interrupted);
+        }
+        telemetry::write_line(&TerminalRecord::new(
+            timeout.expect("configured receive deadline"),
+            &result,
+        ))?;
+    }
+    let result = result.map_err(SessionError::message)?;
     match result {
         SessionEnd::Completed => {
             if telemetry_input.is_none() {
@@ -122,6 +148,16 @@ pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, 
             eprintln!("dsdweb-headless: decoder interrupted");
             Ok(ExitCode::from(130))
         }
+    }
+}
+
+fn receive_backoff(action: &Action, tagged: bool) -> &'static [Duration] {
+    // A scoped listening attempt must stop if the serial cannot be opened or the child exits.
+    // The operator can authorize a new attempt; native in-process recovery stays on its open device.
+    if matches!(action, Action::Receive) && !tagged {
+        &RECEIVE_BACKOFF
+    } else {
+        &[]
     }
 }
 
@@ -141,6 +177,67 @@ enum SessionEnd {
     Interrupted,
 }
 
+#[derive(Debug)]
+enum SessionError {
+    DeadlineReaped(Duration),
+    NativeExit(ExitStatus),
+    Failed(String),
+}
+
+impl SessionError {
+    fn message(self) -> String {
+        match self {
+            Self::DeadlineReaped(limit) => timeout_error(limit),
+            Self::NativeExit(status) => format!("decoder failed ({status})"),
+            Self::Failed(error) => error,
+        }
+    }
+}
+
+impl From<String> for SessionError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum TerminalOutcome {
+    DeadlineReaped,
+    NativeExit,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalRecord {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    version: u8,
+    timeout_seconds: u64,
+    outcome: TerminalOutcome,
+}
+
+impl TerminalRecord {
+    fn new(timeout: Duration, result: &Result<SessionEnd, SessionError>) -> Self {
+        let outcome = match result {
+            Err(SessionError::DeadlineReaped(_)) => TerminalOutcome::DeadlineReaped,
+            Ok(SessionEnd::Completed) | Err(SessionError::NativeExit(_)) => {
+                TerminalOutcome::NativeExit
+            }
+            Err(SessionError::Failed(_)) => TerminalOutcome::Failed,
+            Ok(SessionEnd::Interrupted) => TerminalOutcome::Interrupted,
+        };
+        Self {
+            kind: "receiver-terminal",
+            version: 1,
+            timeout_seconds: timeout.as_secs(),
+            outcome,
+        }
+    }
+}
+
 #[cfg(test)]
 fn supervise(
     started: Instant,
@@ -148,9 +245,10 @@ fn supervise(
     backoff: &[Duration],
     mut spawn: impl FnMut() -> Result<Child, String>,
 ) -> Result<SessionEnd, String> {
-    supervise_decoder(started, timeout, backoff, None, None, || {
-        spawn().map(|child| (child, None))
+    supervise_decoder(started, timeout, backoff, None, false, || {
+        spawn().map(|child| (child, None, None))
     })
+    .map_err(SessionError::message)
 }
 
 fn supervise_decoder(
@@ -158,38 +256,54 @@ fn supervise_decoder(
     timeout: Option<Duration>,
     backoff: &[Duration],
     telemetry_input: Option<&'static str>,
-    pcm_mode: Option<clear_pcm::Mode>,
-    mut spawn: impl FnMut() -> Result<(Child, Option<telemetry::Endpoint>), String>,
-) -> Result<SessionEnd, String> {
+    terminal: bool,
+    mut spawn: impl FnMut() -> Result<Attempt, String>,
+) -> Result<SessionEnd, SessionError> {
     let mut retries = backoff.iter().copied().enumerate();
     loop {
         if shutdown::requested() {
             return Ok(SessionEnd::Interrupted);
         }
         if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
-            return Err(timeout_error(limit));
+            return Err(timeout_error(limit).into());
         }
-        let (mut child, endpoint) = spawn()?;
-        let mut audio = child
-            .stdout
-            .take()
-            .zip(pcm_mode)
-            .map(|(out, mode)| clear_pcm::Pipe::new(out, mode));
+        let (child, endpoint, mut audio) = spawn()?;
         let mut decoder = Decoder(Some(child));
         let mut feed = endpoint
             .zip(telemetry_input)
             .map(|(endpoint, input)| telemetry::Feed::new(endpoint, input));
-        let wait = decoder.wait(started, timeout, feed.as_mut(), audio.as_mut());
+        // Keep native exit handling common even if exit races our deadline termination.
+        let wait = match decoder.wait(started, timeout, feed.as_mut(), audio.as_mut(), terminal) {
+            Ok(Outcome::TimedOut(limit)) if terminal => match decoder.stop_at_deadline() {
+                Ok(Some(status)) => Ok(Outcome::Exited(status)),
+                Ok(None) => {
+                    feed.as_mut()
+                        .expect("checked telemetry at deadline")
+                        .finish_at_deadline()
+                        .map_err(|error| format!("{}; {error}", timeout_error(limit)))?;
+                    audio
+                        .as_mut()
+                        .expect("checked PCM at deadline")
+                        .finish(true)
+                        .map_err(|error| format!("{}; {error}", timeout_error(limit)))?;
+                    return Err(SessionError::DeadlineReaped(limit));
+                }
+                Err(error) => return Err(format!("{}; {error}", timeout_error(limit)).into()),
+            },
+            wait => wait,
+        };
         match wait {
             Ok(Outcome::Exited(status)) if status.success() => {
                 if let Some(audio) = &mut audio {
-                    audio.finish()?;
+                    audio.finish(terminal)?;
                 }
                 if let Some(feed) = &mut feed {
                     // Drain any last frames already delivered to the socket before the native exit.
                     feed.poll()?;
                     if !feed.ready() {
-                        return Err("decoder exited before private telemetry became ready".into());
+                        return Err(SessionError::Failed(
+                            "decoder exited before private telemetry became ready".into(),
+                        ));
                     }
                 }
                 return Ok(SessionEnd::Completed);
@@ -198,15 +312,16 @@ fn supervise_decoder(
                 // The pinned decoder uses exit 1 for terminal USB failures. Startup failures
                 // can share that exit code, so retry them under the same finite budget.
                 if status.code() != Some(1) || backoff.is_empty() {
-                    return Err(format!("decoder failed ({status})"));
+                    return Err(SessionError::NativeExit(status));
                 }
                 let Some((retry, delay)) = retries.next() else {
-                    return Err(format!(
+                    return Err(SessionError::Failed(format!(
                         "decoder failed ({status}); all {} receive retries exhausted",
                         backoff.len()
-                    ));
+                    )));
                 };
                 drop(feed);
+                drop(audio);
                 if let Some(input) = telemetry_input {
                     telemetry::clear(input, Some("retrying"))?;
                 }
@@ -228,12 +343,14 @@ fn supervise_decoder(
                 return Ok(SessionEnd::Interrupted);
             }
             Ok(Outcome::TimedOut(limit)) => {
-                return Err(stop_after_error(&mut decoder, timeout_error(limit)));
+                return Err(stop_after_error(&mut decoder, timeout_error(limit)).into());
             }
-            Err(error) => return Err(stop_after_error(&mut decoder, error)),
+            Err(error) => return Err(stop_after_error(&mut decoder, error).into()),
         }
     }
 }
+
+type Attempt = (Child, Option<telemetry::Endpoint>, Option<clear_pcm::Pipe>);
 
 fn timeout_error(limit: Duration) -> String {
     format!("decoder timed out after {} seconds", limit.as_secs())
@@ -305,6 +422,7 @@ impl Decoder {
         timeout: Option<Duration>,
         mut feed: Option<&mut telemetry::Feed>,
         mut audio: Option<&mut clear_pcm::Pipe>,
+        terminal: bool,
     ) -> Result<Outcome, String> {
         loop {
             if shutdown::requested() {
@@ -316,7 +434,8 @@ impl Decoder {
             let mut delay = POLL_INTERVAL;
             if let Some(limit) = timeout {
                 let remaining = limit.saturating_sub(started.elapsed());
-                if remaining.is_zero() {
+                // Terminal mode polls both pipes even at the deadline, before killing the child.
+                if remaining.is_zero() && !terminal {
                     return Ok(Outcome::TimedOut(limit));
                 }
                 delay = delay.min(remaining);
@@ -335,7 +454,9 @@ impl Decoder {
                     if let Some(status) = self.wait_for_exit(grace)? {
                         return Ok(Outcome::Exited(status));
                     }
-                    if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
+                    if let Some(limit) =
+                        timeout.filter(|limit| !terminal && started.elapsed() >= *limit)
+                    {
                         return Ok(Outcome::TimedOut(limit));
                     }
                     feed_result?;
@@ -346,9 +467,21 @@ impl Decoder {
                 }
             }
             if let Some(audio) = &mut audio {
+                // Telemetry can block briefly. Don't publish that attempt's queued audio if
+                // it exited, was interrupted, or passed the deadline while we were reading.
+                if terminal {
+                    if shutdown::requested() {
+                        return Ok(Outcome::Interrupted);
+                    }
+                    if let Some(status) = self.poll()? {
+                        return Ok(Outcome::Exited(status));
+                    }
+                }
                 audio.poll(
-                    feed.as_ref()
-                        .is_some_and(|feed| feed.ready() && !feed.ended()),
+                    (!terminal || timeout.is_some_and(|limit| started.elapsed() < limit))
+                        && feed
+                            .as_ref()
+                            .is_some_and(|feed| feed.ready() && !feed.ended()),
                 )?;
                 if audio.ended() {
                     let grace = Duration::from_millis(250);
@@ -358,10 +491,34 @@ impl Decoder {
                     if let Some(status) = self.wait_for_exit(grace)? {
                         return Ok(Outcome::Exited(status));
                     }
-                    if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
+                    if let Some(limit) =
+                        timeout.filter(|limit| !terminal && started.elapsed() >= *limit)
+                    {
                         return Ok(Outcome::TimedOut(limit));
                     }
                     return Err("decoder clear PCM pipe closed while receiving".into());
+                }
+            }
+            if terminal {
+                if shutdown::requested() {
+                    return Ok(Outcome::Interrupted);
+                }
+                if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
+                    if !feed
+                        .as_ref()
+                        .is_some_and(|feed| feed.ready() && !feed.ended())
+                    {
+                        return Err(
+                            "private decoder telemetry was not ready at the receive deadline"
+                                .into(),
+                        );
+                    }
+                    if !audio.as_ref().is_some_and(|audio| audio.ready()) {
+                        return Err(
+                            "decoder clear PCM pipe was not ready at the receive deadline".into(),
+                        );
+                    }
+                    return Ok(Outcome::TimedOut(limit));
                 }
             }
             thread::sleep(delay);
@@ -393,6 +550,25 @@ impl Decoder {
         }
     }
 
+    fn stop_at_deadline(&mut self) -> Result<Option<ExitStatus>, String> {
+        match self.poll() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => (),
+            Err(error) => return Err(stop_after_error(self, error)),
+        }
+        let child = self.0.as_mut().expect("decoder is still owned");
+        let terminate = deadline::terminate(child);
+        match self.wait_for_exit(REAP_TIMEOUT) {
+            Ok(Some(status)) if !deadline::terminated(status) => Ok(Some(status)),
+            Ok(Some(_)) => terminate.map(|()| None).map_err(termination_error),
+            Ok(None) => Err(terminate.err().map_or_else(
+                || "decoder did not exit within 2 seconds of termination".into(),
+                termination_error,
+            )),
+            Err(error) => Err(stop_after_error(self, error)),
+        }
+    }
+
     fn stop(&mut self, interrupted: bool) -> Result<(), String> {
         if interrupted {
             #[cfg(target_os = "linux")]
@@ -410,8 +586,54 @@ impl Decoder {
         }
         match kill {
             Ok(()) => Err("decoder did not exit within 2 seconds of termination".into()),
-            Err(err) => Err(format!("could not terminate decoder: {err}")),
+            Err(err) => Err(termination_error(err)),
         }
+    }
+}
+
+fn termination_error(error: std::io::Error) -> String {
+    format!("could not terminate decoder: {error}")
+}
+
+// Require the exit status of our termination as well as a successful kill and reap. Native
+// exit can race termination; Windows Child::kill uses the same code (1) as a native failure.
+#[cfg(target_os = "linux")]
+mod deadline {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Child, ExitStatus};
+
+    pub fn terminate(child: &mut Child) -> std::io::Result<()> {
+        child.kill()
+    }
+
+    pub fn terminated(status: ExitStatus) -> bool {
+        status.signal() == Some(9) // SIGKILL, sent by Child::kill
+    }
+}
+
+#[cfg(windows)]
+mod deadline {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    use std::process::{Child, ExitStatus};
+
+    const EXIT_CODE: i32 = 0x44534457;
+
+    pub fn terminate(child: &mut Child) -> io::Result<()> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn TerminateProcess(process: RawHandle, exit_code: u32) -> i32;
+        }
+
+        // This is the owned child handle, with the same access as Child::kill.
+        if unsafe { TerminateProcess(child.as_raw_handle(), EXIT_CODE as u32) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn terminated(status: ExitStatus) -> bool {
+        status.code() == Some(EXIT_CODE)
     }
 }
 
@@ -483,21 +705,209 @@ mod tests {
     fn session_deadline_also_limits_backoff() {
         let mut attempts = 0;
         let started = Instant::now();
-        let result = supervise(
+        let result = supervise_decoder(
             started,
             Some(Duration::from_secs(1)),
             &[Duration::from_secs(4)],
+            None,
+            true,
             || {
                 attempts += 1;
                 fixture_child(1)
                     .stdout(Stdio::null())
                     .spawn()
+                    .map(|child| (child, None, None))
                     .map_err(|err| err.to_string())
             },
         );
         assert_eq!(attempts, 1);
-        assert!(result.unwrap_err().contains("timed out after 1 seconds"));
+        assert!(
+            matches!(result, Err(SessionError::Failed(error)) if error.contains("timed out after 1 seconds"))
+        );
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn terminal_record_requires_a_live_ready_pipeline_and_a_reaped_deadline() {
+        let limit = Duration::from_secs(2);
+        for (scenario, outcome) in [
+            ("deadline", "deadline-reaped"),
+            ("native-exit", "native-exit"),
+            ("telemetry-closed", "failed"),
+            ("telemetry-late-invalid", "failed"),
+            ("pcm-closed", "failed"),
+            ("pcm-unready", "failed"),
+        ] {
+            let mut attempts = 0;
+            let result = supervise_decoder(
+                Instant::now(),
+                Some(limit),
+                receive_backoff(&Action::Receive, Output::ClearPcmWithTerminal.clear_pcm()),
+                Some("rtl-sdr"),
+                true,
+                || {
+                    attempts += 1;
+                    assert_eq!(
+                        attempts, 1,
+                        "scoped clear PCM must not restart the native process"
+                    );
+                    terminal_fixture(scenario)
+                },
+            );
+            assert_eq!(attempts, 1);
+            let record = serde_json::to_value(TerminalRecord::new(limit, &result)).unwrap();
+            assert_eq!(
+                record,
+                serde_json::json!({
+                    "type": "receiver-terminal", "version": 1, "timeoutSeconds": 2, "outcome": outcome
+                }),
+                "{scenario}: {result:?}",
+            );
+        }
+    }
+
+    fn terminal_fixture(scenario: &str) -> Result<Attempt, String> {
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let endpoint = telemetry::Endpoint::test(address);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "decoder::tests::fixture_receive"])
+            .env("HEADLESS_TEST_ADDR", address.to_string())
+            .env("HEADLESS_TEST_SCENARIO", scenario)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // libtest prints its own banner before invoking the fixture. Strip it from the test
+        // stream; real native stdout goes directly to Pipe.
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        let output = FixtureOutput {
+            output,
+            banner: true,
+        };
+        let audio = clear_pcm::Pipe::new(
+            output,
+            clear_pcm::Mode::Dmr(Some(crate::config::DmrScope { cc: 1, tg: 1 })),
+        );
+        Ok((child, Some(endpoint), Some(audio)))
+    }
+
+    struct FixtureOutput {
+        output: std::io::BufReader<std::process::ChildStdout>,
+        banner: bool,
+    }
+
+    impl std::io::Read for FixtureOutput {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            use std::io::BufRead;
+
+            if self.banner {
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    if self.output.read_until(b'\n', &mut line)? == 0 {
+                        return Ok(0);
+                    }
+                    if line == b"fixture-start\n" || line == b"fixture-start\r\n" {
+                        break;
+                    }
+                }
+                self.banner = false;
+            }
+            self.output.read(bytes)
+        }
+    }
+
+    #[test]
+    #[ignore = "child process for the terminal outcome test"]
+    fn fixture_receive() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{Shutdown, TcpListener};
+
+        let Ok(address) = std::env::var("HEADLESS_TEST_ADDR") else {
+            return;
+        };
+        let scenario = std::env::var("HEADLESS_TEST_SCENARIO").unwrap();
+        let listener = TcpListener::bind(address).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut socket = BufReader::new(socket);
+        writeln!(
+            socket.get_mut(),
+            r#"{{"type":"welcome","protocol":1,"auth_required":true}}"#
+        )
+        .unwrap();
+        let mut line = String::new();
+        socket.read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap()["params"]["token"],
+            "test"
+        );
+        writeln!(
+            socket.get_mut(),
+            r#"{{"id":1,"ok":true,"authenticated":true}}"#
+        )
+        .unwrap();
+        line.clear();
+        socket.read_line(&mut line).unwrap();
+        writeln!(
+            socket.get_mut(),
+            "{{\"id\":2,\"ok\":true}}\n{{\"type\":\"status\",\"available\":true,\"synctype\":-1}}"
+        )
+        .unwrap();
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "\nfixture-start").unwrap();
+        if scenario != "pcm-unready" {
+            writeln!(out, r#"{{"type":"clear-pcm-start","version":2}}"#).unwrap();
+        }
+        out.flush().unwrap();
+        match scenario.as_str() {
+            "native-exit" => {
+                thread::sleep(Duration::from_millis(1100));
+                // A final checked frame may be queued during a failing attempt. Its native
+                // epoch must never carry forward to a new listening attempt.
+                writeln!(out, r#"{{"type":"clear-pcm","verdict":"clear","protocol":"dmr","slot":0,"epoch":"1","samplePos":0,"tg":1,"src":2,"cc":1,"pcm":"{}"}}"#, "0000".repeat(160)).unwrap();
+                std::process::exit(1);
+            }
+            "telemetry-closed" => {
+                thread::sleep(Duration::from_millis(1775));
+                socket.get_mut().shutdown(Shutdown::Both).unwrap();
+            }
+            "telemetry-late-invalid" => {
+                socket.get_mut().write_all(b"{\"type\":\"").unwrap();
+            }
+            "pcm-closed" => {
+                thread::sleep(Duration::from_millis(1775));
+                fixture_close_stdout();
+            }
+            _ => (),
+        }
+        thread::sleep(Duration::from_secs(5));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn fixture_close_stdout() {
+        extern "C" {
+            fn close(fd: i32) -> i32;
+        }
+        assert_eq!(unsafe { close(1) }, 0);
+    }
+
+    #[cfg(windows)]
+    fn fixture_close_stdout() {
+        use std::os::windows::io::RawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetStdHandle(kind: u32) -> RawHandle;
+            fn CloseHandle(handle: RawHandle) -> i32;
+        }
+        assert_ne!(unsafe { CloseHandle(GetStdHandle(-11_i32 as u32)) }, 0);
     }
 
     fn fixture_child(exit: i32) -> Command {
@@ -539,7 +949,7 @@ mod tests {
         let started = Instant::now();
         let mut decoder = Decoder(Some(child));
         let limit = Duration::from_millis(100);
-        let result = decoder.wait(started, Some(limit), None, None);
+        let result = decoder.wait(started, Some(limit), None, None, false);
         if decoder.0.is_some() {
             decoder.stop(false).unwrap();
         }

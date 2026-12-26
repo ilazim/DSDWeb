@@ -202,9 +202,9 @@ async function acceptDmr(listener: Page, mode: 'live' | 'fixture') {
   }
   assert(counts && !counts.running);
   const result = await commandResult(action, 6000);
-  assert(result.ok);
   assert.deepEqual(result.receiver, counts);
   console.log(`Receiver elapsed ${(counts.elapsedMs / 1000).toFixed(1)} s; telemetry ready=${counts.ready}; exit=${counts.exitCode}; watchdog stop=${counts.forcedStop}.`);
+  if (live) console.log(`Programmed deadline reaped: ${counts.deadlineReaped === true}.`);
   console.log(`DMR checked frames: slot 1=${counts.checked[0]}, slot 2=${counts.checked[1]}; non-silent: slot 1=${counts.nonSilent[0]}, slot 2=${counts.nonSilent[1]}.`);
   console.log(`PCM resets=${counts.resets} (both slots=${counts.globalResets}); post-reset non-silent frames=${counts.afterResetNonSilent}; retrying health events=${counts.retries}; post-gap playback observed=${afterGap}.`);
   stage = 'receiver stop and queue drain';
@@ -229,9 +229,10 @@ async function acceptDmr(listener: Page, mode: 'live' | 'fixture') {
   assert.equal((await issueCommand('counts')).connected, 0);
   console.log('Receiver stopped and playback drained; revocation closed the audio peer and refused saved reconnect.');
   stage = 'acceptance criteria';
+  assert(result.ok);
   assert(counts.ready && counts.down && showedUp && !counts.forcedStop);
   assert.equal(counts.exitCode, live ? 1 : 0);
-  if (live) assert(counts.elapsedMs >= limit - 1000);
+  if (live) assert.equal(counts.deadlineReaped, true);
   if (!live) assert(gapSamples !== undefined && gapSamples > 0 && counts.afterResetNonSilent > 0 && afterGap);
   if (live && !counts.nonSilent.some(Boolean)) {
     console.log('Inconclusive: no non-silent checked CC1/TG1 frames during the receive window.');

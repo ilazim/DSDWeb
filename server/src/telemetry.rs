@@ -23,6 +23,14 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    #[cfg(test)]
+    pub(crate) fn test(address: SocketAddr) -> Self {
+        Self {
+            address,
+            token: "test".into(),
+        }
+    }
+
     pub fn new(command: &mut Command) -> Result<Self, String> {
         // The native CLI doesn't accept a pre-bound socket. Reserve an ephemeral port, then
         // release it immediately before spawn; readiness also requires per-attempt credentials.
@@ -190,6 +198,24 @@ impl Feed {
     pub fn ended(&self) -> bool {
         matches!(self.state, State::Ended)
     }
+
+    pub fn finish_at_deadline(&mut self) -> Result<(), String> {
+        let State::Connected(connection) = &mut self.state else {
+            return Err("private decoder telemetry was not connected at cleanup".into());
+        };
+        // Validate any buffered frames without publishing them after termination. Bound the
+        // drain as we do during reception; a final partial/invalid frame is ambiguous.
+        for _ in 0..8 {
+            match connection.read_frame(true)? {
+                Read::Message(frame) => {
+                    project(frame)?;
+                }
+                Read::Eof => return Ok(()),
+                Read::Pending => break,
+            }
+        }
+        Err("private decoder telemetry did not close cleanly after termination".into())
+    }
 }
 
 struct Connection {
@@ -241,6 +267,10 @@ impl Connection {
     }
 
     fn read(&mut self) -> Result<Read, String> {
+        self.read_frame(false)
+    }
+
+    fn read_frame(&mut self, terminated: bool) -> Result<Read, String> {
         let part = match self.reader.fill_buf() {
             Ok([]) if self.line.is_empty() => return Ok(Read::Eof),
             Ok([]) => return Err("truncated private decoder frame".into()),
@@ -254,6 +284,16 @@ impl Connection {
                 return Ok(Read::Pending);
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => return Ok(Read::Pending),
+            // Windows can reset the peer when the decoder is force-terminated. Accept that
+            // only after the supervisor has confirmed its own termination and an intact feed.
+            Err(err)
+                if cfg!(windows)
+                    && terminated
+                    && err.kind() == io::ErrorKind::ConnectionReset
+                    && self.line.is_empty() =>
+            {
+                return Ok(Read::Eof);
+            }
             Err(err) => return Err(format!("cannot read private decoder telemetry: {err}")),
         };
         let newline = part.iter().position(|byte| *byte == b'\n');
@@ -269,8 +309,13 @@ impl Connection {
             self.line.clear();
             return frame.map(Read::Message);
         }
-        // The line may be fragmented. Give the supervisor a chance to check shutdown.
-        Ok(Read::Pending)
+        // A partial frame during normal reception can be continued next turn; after termination
+        // there can only be already-buffered data or an ambiguous truncated frame.
+        if terminated {
+            Err("truncated private decoder frame".into())
+        } else {
+            Ok(Read::Pending)
+        }
     }
 }
 

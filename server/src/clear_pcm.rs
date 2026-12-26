@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::io::{BufRead, BufReader, Read};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,7 @@ const MAX_RECORD: u64 = 896;
 const MAX_PENDING: usize = 64;
 const FRAME_SAMPLES: u64 = 160;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+const PIPE_CLOSE_LIMIT: Duration = Duration::from_millis(100);
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", deny_unknown_fields)]
@@ -174,7 +175,7 @@ pub struct Pipe {
 }
 
 impl Pipe {
-    pub fn new(output: ChildStdout, mode: Mode) -> Self {
+    pub fn new(output: impl Read + Send + 'static, mode: Mode) -> Self {
         let (sender, records) = mpsc::sync_channel(MAX_PENDING);
         thread::spawn(move || {
             let mut reader = BufReader::new(output);
@@ -218,6 +219,16 @@ impl Pipe {
     }
 
     pub fn poll(&mut self, publish: bool) -> Result<(), String> {
+        for record in self.read_batch()? {
+            self.accept(record, publish && !self.ended)?;
+        }
+        if !self.started && std::time::Instant::now() >= self.startup_deadline {
+            return Err("decoder did not start the requested clear PCM pipe".into());
+        }
+        Ok(())
+    }
+
+    fn read_batch(&mut self) -> Result<Vec<Record>, String> {
         // Coalesce across resets already in this read batch: queued old-lane frames are stale.
         let mut batch = Vec::with_capacity(MAX_PENDING);
         for _ in 0..MAX_PENDING {
@@ -236,25 +247,32 @@ impl Pipe {
                 }
             }
         }
-        for record in batch {
-            self.accept(record, publish && !self.ended)?;
-        }
-        if !self.started && std::time::Instant::now() >= self.startup_deadline {
-            return Err("decoder did not start the requested clear PCM pipe".into());
-        }
-        Ok(())
+        Ok(batch)
     }
 
     pub fn ended(&self) -> bool {
         self.ended
     }
 
-    pub fn finish(&mut self) -> Result<(), String> {
+    pub fn ready(&self) -> bool {
+        self.started && !self.ended
+    }
+
+    pub fn finish(&mut self, bounded: bool) -> Result<(), String> {
         // Do not forward buffered audio after the decoder has exited. Still require its
         // versioned marker; an old, unpatched decoder may otherwise exit successfully.
         if !self.ended {
+            let started = Instant::now();
             loop {
-                match self.records.recv_timeout(Duration::from_millis(100)) {
+                let remaining = if bounded {
+                    PIPE_CLOSE_LIMIT.saturating_sub(started.elapsed())
+                } else {
+                    PIPE_CLOSE_LIMIT
+                };
+                if remaining.is_zero() {
+                    return Err("decoder PCM pipe did not close".into());
+                }
+                match self.records.recv_timeout(remaining) {
                     Ok(record) => self.accept(record?, false)?,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -332,5 +350,42 @@ mod tests {
         assert!(!parse(&mut gate, &frame));
         frame["slot"] = serde_json::json!(0);
         assert!(parse(&mut gate, &frame));
+        frame["epoch"] = serde_json::json!("3");
+        frame["samplePos"] = serde_json::json!(320);
+        assert!(!parse(&mut gate, &frame));
+        assert!(gate.parse(br#"{"type":"clear-pcm-reset"}"#).is_ok());
+        assert!(parse(&mut gate, &frame));
+        frame["samplePos"] = serde_json::json!(160);
+        assert!(!parse(&mut gate, &frame));
+    }
+
+    #[test]
+    fn dmr_reset_discards_queued_audio_from_the_previous_epoch() {
+        let (sender, records) = mpsc::sync_channel(MAX_PENDING);
+        let mut pipe = Pipe {
+            records,
+            started: true,
+            ended: false,
+            startup_deadline: Instant::now(),
+        };
+        let mut gate = Validator::new(Mode::Dmr(Some(DmrScope { cc: 1, tg: 1 })));
+        gate.parse(br#"{"type":"clear-pcm-start","version":2}"#)
+            .unwrap();
+        let mut frame = serde_json::json!({"type":"clear-pcm", "verdict":"clear", "protocol":"dmr",
+            "slot":0, "epoch":"1", "samplePos":0, "tg":1, "cc":1, "src":2, "pcm":"0000".repeat(160)});
+        sender
+            .send(gate.parse(frame.to_string().as_bytes()))
+            .unwrap();
+        sender
+            .send(gate.parse(br#"{"type":"clear-pcm-reset"}"#))
+            .unwrap();
+        frame["epoch"] = serde_json::json!("2");
+        frame["samplePos"] = serde_json::json!(160);
+        sender
+            .send(gate.parse(frame.to_string().as_bytes()))
+            .unwrap();
+        assert!(matches!(pipe.read_batch().unwrap().as_slice(), [
+            Record::Reset { slot: None }, Record::Pcm { epoch, sample_pos: 160, .. }
+        ] if epoch == "2"));
     }
 }

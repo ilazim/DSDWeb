@@ -25,18 +25,32 @@ export interface ReceiverCounts {
   afterResetNonSilent: number;
   forcedStop: boolean;
   exitCode: number | null;
+  deadlineReaped?: boolean;
 }
 
 export class ReceiverAcceptance {
   readonly #started = performance.now();
+  readonly scope: DmrAcceptance;
   readonly #counts: ReceiverCounts = { running: true, elapsedMs: 0, ready: false, down: false,
     resets: 0, globalResets: 0, retries: 0, checked: [0, 0], nonSilent: [0, 0], afterResetNonSilent: 0,
     forcedStop: false, exitCode: null };
   #up = false;
+  #terminal?: string;
 
-  constructor(readonly scope: DmrAcceptance) {}
+  constructor(scope: DmrAcceptance) { this.scope = scope; }
 
   observe(frame: Record<string, unknown>) {
+    if (this.#terminal !== undefined) throw new Error('Unexpected frame after the final receiver outcome.');
+    if (frame.type === 'receiver-terminal') {
+      const { version, timeoutSeconds, outcome } = frame;
+      if (this.scope.source !== 'rtl-sdr' || Object.keys(frame).length !== 4 || version !== 1
+        || timeoutSeconds !== this.scope.limitMs / 1000 || typeof outcome !== 'string'
+        || !['deadline-reaped', 'native-exit', 'failed', 'interrupted'].includes(outcome)) {
+        throw new Error('Invalid final receiver outcome.');
+      }
+      this.#terminal = outcome;
+      return false; // The terminal record is private to the local supervisor.
+    }
     const counts = this.#counts;
     if (frame.type === 'health') {
       this.#up = frame.input === this.scope.source && frame.up === true && !frame.recovery;
@@ -52,17 +66,22 @@ export class ReceiverAcceptance {
         || (slot !== 0 && slot !== 1) || typeof pcm !== 'string' || !/^[0-9a-f]{640}$/.test(pcm)) {
         throw new Error('Out-of-scope DMR audio.');
       }
-      if (!this.#up) return;
+      if (!this.#up) return true;
       counts.checked[slot]++;
       if (/[1-9a-f]/.test(pcm)) {
         counts.nonSilent[slot]++;
         if (counts.globalResets) counts.afterResetNonSilent++;
       }
     }
+    return true;
   }
 
-  finish(exitCode: number | null, forcedStop: boolean) {
+  finish(exitCode: number | null, forcedStop: boolean, cleaned: boolean) {
     Object.assign(this.#counts, { running: false, elapsedMs: Math.round(performance.now() - this.#started), exitCode, forcedStop });
+    if (this.scope.source === 'rtl-sdr') {
+      this.#counts.deadlineReaped = cleaned && this.#counts.down && !forcedStop && exitCode === 1 && this.#terminal === 'deadline-reaped';
+    }
+    return this.#counts.deadlineReaped;
   }
 
   snapshot(): ReceiverCounts {
