@@ -13,10 +13,13 @@ const require = createRequire(import.meta.url);
 const modules = join(repo, 'node_modules', '.pnpm');
 
 async function *files(directory) {
-  for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-    const path = join(directory, entry.name);
+  const entries = await readdir(directory);
+  for (const name of entries.sort()) {
+    const path = join(directory, name);
+    const entry = await lstat(path);
     if (entry.isDirectory()) yield* files(path);
     else if (entry.isFile()) yield path;
+    else throw new Error('Package output must contain only regular files and directories.');
   }
 }
 
@@ -71,9 +74,14 @@ await cp(web, join(out, 'web'), { recursive: true, filter: async (path) => {
 for (const name of ['dmr_voice_synth.iq.json', 'dmr_voice_synth.iq']) await copyFile(join(fixtures, name), join(out, 'fixtures', name));
 for (const name of ['receiver-host.mjs', 'host.html']) await copyFile(join(source, name), join(out, name));
 await copyFile(join(source, 'PACKAGE.md'), join(out, 'README.md'));
+await cp(join(source, 'service', windows ? 'windows' : 'linux'), join(out, 'service'), { recursive: true });
 await copyFile(join(repo, 'LICENSE'), join(out, 'licenses', 'DSDWeb.txt'));
 await copyFile(join(repo, 'LICENSES', 'gorilla-websocket-BSD-2-Clause.txt'), join(out, 'licenses', 'gorilla-websocket-BSD-2-Clause.txt'));
+await copyFile(join(repo, 'LICENSE'), join(out, 'licenses', 'LICENSE'));
+await copyFile(join(repo, 'THIRD_PARTY_NOTICES.md'), join(out, 'licenses', 'THIRD_PARTY_NOTICES.md'));
+await cp(join(repo, 'LICENSES'), join(out, 'licenses', 'LICENSES'), { recursive: true });
 await cp(nativeNotices, join(out, 'licenses', 'native'), { recursive: true, dereference: true });
+await cp(join(repo, 'server', 'patches', 'dsd-neo'), join(out, 'licenses', 'native-patches'), { recursive: true });
 
 const esbuild = require(join(modules, 'esbuild@0.27.7', 'node_modules', 'esbuild'));
 esbuild.buildSync({ entryPoints: [join(source, 'host-page.ts')], bundle: true, format: 'iife', outfile: join(out, 'host-page.js') });
@@ -86,6 +94,10 @@ await mkdir(join(out, 'node_modules', '@playwright'));
 await cp(join(modules, '@playwright+test@1.58.2', 'node_modules', '@playwright', 'test'),
   join(out, 'node_modules', '@playwright', 'test'), { recursive: true, dereference: true });
 const manifest = [];
-for await (const path of files(out)) manifest.push(`${await hash(path)}  ${relative(out, path).split('\\').join('/')}`);
+for await (const path of files(out)) {
+  const name = relative(out, path).split(sep).join('/');
+  if (/[\\\r\n]/.test(name)) throw new Error('Package paths must be representable in SHA256SUMS.');
+  manifest.push(`${await hash(path)}  ${name}`);
+}
 await writeFile(join(out, 'SHA256SUMS'), manifest.join('\n') + '\n', { flag: 'wx' });
 console.log(`Staged ${platform} headless host: ${basename(out)} (${manifest.length} files).`);

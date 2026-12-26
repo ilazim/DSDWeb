@@ -1,0 +1,5 @@
+decoder=/opt/dsdweb-receiver/package/bin/dsd-neo
+source=iq
+input=/opt/dsdweb-receiver/package/fixtures/dmr_voice_synth.iq.json
+mode=dmr
+timeout_seconds=15
