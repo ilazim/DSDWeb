@@ -133,9 +133,9 @@ checks that the direct pair uses no ICE servers. This is same-machine preview si
 it does not measure WAN paths, physical network isolation, media, relay playback, or SDR controls.
 
 The run is headless and bounded, with no traces, screenshots, or video. It revokes its fresh test
-invites and closes all browsers. The named `e2e-unified-…` receiver registration is retained; a
-rerun creates a new registration. If interrupted, record the new run name and stop the dedicated
-bridge. Test invites expire within one hour. Clear the shell variables afterward.
+invites, removes the disposable receiver using its own host credential, verifies absence, and closes
+all browsers. If interrupted before cleanup, record the `e2e-unified-…` run name and stop the
+dedicated bridge. Test invites expire within one hour. Clear the shell variables afterward.
 
 To rehearse without reaching preview or a Supabase project, use `DSDWEB_PREVIEW_TEST_MODE=isolated`,
 point `DSDWEB_PREVIEW_LOCAL_URL` and `DSDWEB_PREVIEW_BRIDGE_URL` at two `https://127.0.0.1` ports,
