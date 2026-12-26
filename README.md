@@ -4,7 +4,7 @@
 
 ![DSDWeb banner: the Eye D logo and DSDWeb wordmark with the tagline Browser-based digital voice decoder](docs/images/dsdweb-banner.svg)
 
-**[Open DSDWeb](https://dsdweb.inteser.xyz/)** · **[Documentation](https://dsdweb.inteser.xyz/docs/)** · [Wiki](https://github.com/ilazim/DSDWeb/wiki) · [Hosted preview](https://dsdweb-preview.lazim99.workers.dev/) · [Android preview APK](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.3.0-preview)
+**[Open DSDWeb](https://dsdweb.inteser.xyz/)** · **[Documentation](https://dsdweb.inteser.xyz/docs/)** · [Wiki](https://github.com/ilazim/DSDWeb/wiki) · [Hosted preview](https://dsdweb-preview.lazim99.workers.dev/) · [Android preview APK](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.5.0-preview)
 
 DSDWeb receives digital radio voice: it runs the [dsd-neo decoder](https://github.com/arancormonk/dsd-neo) on your device in WebAssembly. Watch system activity, listen to decoded calls, and follow compatible trunked systems. Use a desktop browser to run the decoder, or join someone else's receiver from a browser or the native Android preview.
 
@@ -24,7 +24,7 @@ Have a WAV of the original digital signal? Choose **WAV file** instead. For brow
 | **Decode presets** | Auto, P25 Phase 1/2, DMR, NXDN48/96, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA (requires I/Q). Preset availability does not imply trunk following or live verification for every protocol. |
 | **Monitor and logs** | Live calls, system and signal quality, spectrum, waterfall, constellation, eye diagram, event log and position map. Save decoded calls as local WAVs; use **Heard** on production to browse systems, talkgroups and radio IDs and export an Excel workbook. |
 | **Trunk following** | Configure channel maps and talkgroup lists in the app or use dsd-neo CSV. Compatible RTL-SDR modes offer fixed-span **Simultaneous trunking**. Fixed-span DMR has on-air evidence; live P25 in-span voice following remains unverified. |
-| **Platforms** | Desktop Chrome/Edge for local decode and hosting. Mobile web is a Remote client. The separately installed Android Remote **0.3.0** debug prerelease requires Android 8+; both mobile options use a browser host for decoding. |
+| **Platforms** | Desktop Chrome/Edge for local decode and hosting. Mobile web is a Remote client. The separately installed Android Remote **0.5.0** debug prerelease requires Android 8+; both mobile options use a browser host for decoding. |
 
 ## Share a receiver with one invite
 
@@ -39,7 +39,7 @@ See the [sharing walkthrough](https://github.com/ilazim/DSDWeb/wiki/Sharing-a-Re
 
 ## Production, preview and local data
 
-Use [production](https://dsdweb.inteser.xyz/) (`main`) for normal operation. It includes Heard and workbook export, the expanded themes, in-app group list creation and the redesigned mobile Remote view. Production sign-in is disabled. The [hosted preview](https://dsdweb-preview.lazim99.workers.dev/) (`remote-access`) tests optional email sign-in and limited TURN support for approved receivers. Routed/off-site browser relay acceptance is still open. Both public sites use separate internet and offline LAN invite types. See [release status and verification](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap).
+Use [production](https://dsdweb.inteser.xyz/) (`main`) for normal operation. It includes Heard and workbook export, the expanded themes, in-app group list creation and the redesigned mobile Remote view. Production sign-in is disabled. The [hosted preview](https://dsdweb-preview.lazim99.workers.dev/) (`remote-access`) tests unified invites, optional email sign-in and limited TURN support for approved receivers. Routed/off-site browser relay acceptance is still open. See [release status and verification](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap).
 
 The app works without sign-in. Where enabled, account sync covers channel maps, talkgroup lists and theme preference. Keys and WAV recordings never sync to an account; recordings can be downloaded or shared with permitted clients. See [Accounts, Keys and Privacy](https://github.com/ilazim/DSDWeb/wiki/Accounts-Keys-and-Privacy).
 
