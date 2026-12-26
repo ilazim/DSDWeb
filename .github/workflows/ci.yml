@@ -153,7 +153,31 @@ jobs:
         env:
           VITE_DSDWEB_INTERNET: 'on'
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
-        run: pnpm build
+          VITE_DSDWEB_RELAY: ${{ github.ref == 'refs/heads/remote-access' && 'on' || 'off' }}
+          # Change only in a separate production activation review after live web and Android acceptance.
+          DSDWEB_PRODUCTION_UNIFIED_INVITES: 'off'
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            export VITE_DSDWEB_UNIFIED_INVITES=off
+            if [ "$DSDWEB_PRODUCTION_UNIFIED_INVITES" = on ]; then
+              url=$(sed -n 's/^VITE_SUPABASE_URL=//p' apps/web/.env.production)
+              key=$(sed -n 's/^VITE_SUPABASE_ANON_KEY=//p' apps/web/.env.production)
+              if ! [[ "$url" =~ ^https://[a-z0-9]{20}\.supabase\.co$ && "$key" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]]; then
+                echo 'Configure the production Supabase origin and browser publishable key.' >&2
+                exit 1
+              fi
+              # These invalid parameters return before the mailbox can write anything.
+              if ! probe=$(curl --fail --silent --max-time 10 --write-out '\n%{http_code}' -H "apikey: $key" \
+                -H 'Content-Type: application/json' --data '{"receiver":"00000000-0000-0000-0000-000000000000","host_key":"","invite_token":"","credential":"","use_relay":false}' \
+                "$url/rest/v1/rpc/remote_receiver_open_attempt") || [ "$probe" != $'null\n200' ]; then
+                echo 'Production mailbox probe did not return HTTP 200 and JSON null.' >&2
+                exit 1
+              fi
+              export VITE_DSDWEB_UNIFIED_INVITES=on
+              export VITE_DSDWEB_PUBLIC_APP_URL=https://dsdweb.inteser.xyz/
+            fi
+          fi
+          pnpm build
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:

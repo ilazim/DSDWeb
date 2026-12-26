@@ -42,8 +42,7 @@ inputs. LAN invites and local features do not need hosted configuration.
 
 `VITE_DSDWEB_UNIFIED_INVITES=on` opts into issuing invites from the unified Share form. Existing
 hosted receiver invites still work when the issuer is off, as long as internet sharing is enabled
-and the configured project has the receiver mailbox migration. Treat #116 as separate routed/off-site
-acceptance evidence; the isolated checks below do not mark it passed.
+and the configured project has the receiver mailbox migration.
 To issue hosted or dual-route invites, set `VITE_DSDWEB_PUBLIC_APP_URL` at build time to the
 public HTTPS entry URL for the web app, with no query or fragment. It must serve the app for the
 same configured signaling project. Use this setting for the bridge-served build too: its hosted
@@ -52,21 +51,22 @@ A client with no internet must already have the web app available or open the br
 and paste the same invite key. Saved device identity and access are scoped to the browser profile
 and app origin; the bridge app and the hosted app use separate identities.
 
-### Unified invites: preview rollout and rollback
+### Unified invites: rollout and rollback
 
-1. In an authorized preview maintenance window, confirm that `supabase migration list` and
-   `supabase db push --dry-run` refer to the intended preview project and show only the reviewed
-   `20261222000100_receiver_mailbox.sql` pending for this rollout. Stop if an unexpected migration
-   is pending. Apply only the reviewed mailbox migration after that check. Leave the separate
-   legacy claim-proof migration out of this rollout.
-2. In the reviewed preview enablement change, pass `VITE_DSDWEB_UNIFIED_INVITES=on` and set
-   `VITE_DSDWEB_PUBLIC_APP_URL` to the preview app's HTTPS entry URL in the `Build the site for
-   deploy` step for `remote-access` only. Keep the main build unchanged. After preview deployment,
-   verify one public link, LAN/hosted reconnect, revocation, and the phone Owner flow.
-3. To roll back issuance, turn off `VITE_DSDWEB_UNIFIED_INVITES` and rebuild the same compatible
-   preview code. Leave the mailbox migration, project, and browser data in place so already-issued
-   unified invites can still connect and be revoked. A build predating unified support will not
-   redeem them. `VITE_DSDWEB_INTERNET=off` also disables existing hosted access and is not this rollback.
+1. Use the authorized shared project and verify the migration ledger before enabling issuance.
+   Keep `20261219000100_dark_themes.sql`; the mailbox requires `20261219000700_remote_relay.sql`
+   before `20261222000100_receiver_mailbox.sql`. The mailbox replaces a shared legacy relay
+   function even though the production browser remains direct-only. Review #142 separately:
+   its claim-proof API needs a compatible host and Android client. It is not needed for v2.
+2. Keep `DSDWEB_PRODUCTION_UNIFIED_INVITES: 'off'` in `.github/workflows/ci.yml` until live shared
+   backend acceptance for the web flow and the exact Android 0.5.0 candidate is approved. A
+   separate reviewed change may set it to `'on'`. Only a `main` deploy build uses that switch.
+   It requires HTTP `200` with JSON `null` from the no-write mailbox probe using the existing
+   browser publishable key, then builds links for `https://dsdweb.inteser.xyz/`. Production
+   internet sharing stays on and the account setting remains independent of issuance.
+3. To roll back issuance, restore `'off'` and deploy a unified-compatible build. Keep the same
+   project, mailbox migration and browser data to preserve redemption and revocation of issued
+   invites. This switch does not roll back any database API change.
 
 When enabling hosted sign-in, [configure the matching Supabase redirect URLs](../../supabase/README.md).
 If you use the local receiver bridge, set its `-origin` to the site's exact HTTPS origin, for example
