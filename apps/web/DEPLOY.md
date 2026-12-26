@@ -58,6 +58,9 @@ and app origin; the bridge app and the hosted app use separate identities.
    before `20261222000100_receiver_mailbox.sql`. The mailbox replaces a shared legacy relay
    function even though the production browser remains direct-only. Review #142 separately:
    its claim-proof API needs a compatible host and Android client. It is not needed for v2.
+   The merged Android 0.5.0 source baseline still uses the four-argument legacy claim. Do not
+   publish that baseline as compatible with #142's new-claim policy; rebuild from the final
+   approved source that was used for live verification.
 2. Keep `DSDWEB_PRODUCTION_UNIFIED_INVITES: 'off'` in `.github/workflows/ci.yml` until live shared
    backend acceptance for the web flow and the exact Android 0.5.0 candidate is approved. A
    separate reviewed change may set it to `'on'`. Only a `main` deploy build uses that switch.
