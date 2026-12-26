@@ -19,6 +19,7 @@ internal const val RELIABLE_BYTES = 128 * 1024
 internal const val SIGNAL_BYTES = 16 * 1024
 private const val MAX_SDP = 32 * 1024
 private const val INVITE_PREFIX = "dsdweb-invite1."
+private const val RECEIVER_INVITE_PREFIX = "dsdweb-invite2."
 private const val PAIR_PREFIX = "dsdweb-pair1."
 private const val ANSWER_PREFIX = "dsdweb1."
 internal const val DEVICE_NAME = "DSDWeb Android"
@@ -33,8 +34,11 @@ internal class RemoteFailure(val reason: Failure, message: String, cause: Throwa
 
 internal data class Receiver(val hostKey: String, val label: String, val endpoint: String, val origin: String)
 internal data class LanInvite(val receiver: Receiver, val id: String, val expires: Long?)
-internal enum class ConnectionMode(val display: String) { INTERNET("Internet"), LAN("LAN") }
+internal enum class ConnectionMode(val display: String) { RECEIVER("Receiver invite"), INTERNET("Internet"), LAN("LAN") }
 internal class InternetInvite(val token: String, val hostKey: String)
+internal class ReceiverInvite(val host: String, val id: String, val label: String, val endpoint: String?, val mailbox: String?, val expires: Long?) {
+    val lan get() = endpoint?.let { Receiver(host, label, it, it) }
+}
 
 private val base64Chars = Regex("[A-Za-z0-9_-]+")
 private val spaces = Regex("[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+")
@@ -52,14 +56,24 @@ internal fun unbase64(text: String): ByteArray {
 internal fun nonce(size: Int = 16): String = base64(ByteArray(size).also(random::nextBytes))
 
 private val hostedKey = Regex("[A-Za-z0-9_-]{22,64}\\.B[A-P][A-Za-z0-9_-]{84}[AEIMQUYcgkosw048]")
-private fun invitePayload(input: String): String = joinFragment.find(input.trim())?.groupValues?.get(1) ?: input.trim()
+internal const val MAX_INVITE_INPUT = 4096
+private fun invitePayload(input: String): String = (joinFragment.find(input.trim())?.groupValues?.get(1) ?: input).replace(spaces, "")
 
 internal fun inviteMode(input: String): ConnectionMode {
-    if (input.length > 4096) throw RemoteFailure(Failure.INVITE, "This invite is too long.")
+    if (input.length > MAX_INVITE_INPUT) throw RemoteFailure(Failure.INVITE, "This invite is too long.")
     val payload = invitePayload(input)
+    if (payload.startsWith(RECEIVER_INVITE_PREFIX)) return ConnectionMode.RECEIVER
     if (payload.startsWith(INVITE_PREFIX)) return ConnectionMode.LAN
     if (hostedKey.matches(payload)) return ConnectionMode.INTERNET
     throw RemoteFailure(Failure.INVITE, "Paste or scan a DSDWeb Internet or LAN invite. Internet invites must include the receiver key.")
+}
+
+/** Only a complete unified token triggers while pasting in the editable field. Verification is done by the service. */
+internal fun completeReceiverInvite(input: String): Boolean {
+    if (input.length > MAX_INVITE_INPUT) return false
+    val payload = invitePayload(input)
+    if (!payload.startsWith(RECEIVER_INVITE_PREFIX) || payload.length > 2048) return false
+    return runCatching { parseObject(unbase64(payload.removePrefix(RECEIVER_INVITE_PREFIX))).token("s", 86..86) }.isSuccess
 }
 
 internal fun parseInternetInvite(input: String): InternetInvite {
@@ -122,6 +136,38 @@ internal fun parseInvite(input: String, configuredOrigin: String, now: Long = Sy
     } ?: receiver.origin
     return LanInvite(receiver.copy(origin = origin), id, expires)
 }
+
+internal fun parseReceiverInvite(input: String, now: Long = System.currentTimeMillis()): ReceiverInvite {
+    if (inviteMode(input) != ConnectionMode.RECEIVER) throw RemoteFailure(Failure.INVITE, "Paste a DSDWeb receiver invite.")
+    try {
+        val text = invitePayload(input)
+        require(text.length <= 2048)
+        val wire = parseObject(unbase64(text.removePrefix(RECEIVER_INVITE_PREFIX)))
+        val keys = setOf("v", "h", "r", "l", "i", "e", "s")
+        require(wire.keys.containsAll(keys) && (wire.keys - keys).all { it == "a" || it == "m" } && wire.integer("v") == 2L)
+        val host = wire.token("h", 87..87)
+        val role = wire.text("r", 32).also { require(it.matches(Regex("[a-z][a-z0-9_-]{0,31}"))) }
+        val label = wire.text("l", 64).also { require(noControls.matches(it)) }
+        val id = wire.token("i", 16..43)
+        val expires = if (wire["e"] == JsonNull) null else wire.integer("e").also { require(it in 0..9_007_199_254_740_991L) }
+        val endpoint = if ("a" in wire) wire.text("a", 250) else null
+        val mailbox = if ("m" in wire) wire.text("m", 36).also { require(isWireUuid(it)) } else null
+        require(endpoint != null || mailbox != null)
+        if (!verifySignature(host, statement("dsdweb-remote/v2/invite", host, role, label, id, expires.toString(),
+                endpoint.orEmpty(), mailbox.orEmpty()), wire.token("s", 86..86))) {
+            throw RemoteFailure(Failure.INVITE, "The invite signature is invalid.")
+        }
+        if (expires != null && expires <= now) throw RemoteFailure(Failure.INVITE, "This invite has expired.")
+        if (endpoint != null) require(exactOrigin(endpoint) == endpoint)
+        return ReceiverInvite(host, id, label, endpoint, mailbox, expires)
+    } catch (error: RemoteFailure) { throw error }
+    catch (_: IllegalArgumentException) { throw RemoteFailure(Failure.INVITE, "This receiver invite is invalid.") }
+    catch (_: java.nio.charset.CharacterCodingException) { throw RemoteFailure(Failure.INVITE, "The invite text is invalid.") }
+}
+
+private val wireUuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", RegexOption.IGNORE_CASE)
+internal fun isWireUuid(value: String) = wireUuid.matches(value) || value == "00000000-0000-0000-0000-000000000000" ||
+    value.equals("ffffffff-ffff-ffff-ffff-ffffffffffff", ignoreCase = true)
 
 private fun exactOrigin(text: String): String {
     val url = text.toHttpUrl()

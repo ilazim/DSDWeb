@@ -54,6 +54,7 @@ internal data class ListeningState(
     val actionError: Boolean = false,
     val audibleCallIds: Set<String> = emptySet(),
     val playing: Boolean = false,
+    val inviteRoutes: InviteRoutes? = null,
 )
 
 class ListeningService : Service() {
@@ -133,6 +134,13 @@ class ListeningService : Service() {
         fun mode(target: ReceiverTarget, mode: String) = configureDecoder(target, "session.set_mode", mode = mode)
         fun simultaneous(target: ReceiverTarget, enabled: Boolean) = configureDecoder(target, "session.set_simultaneous", enabled = enabled)
         fun lock(action: String) = changeLock(action)
+        suspend fun issueInvite(options: GuestInviteOptions): IssuedGuestInvite {
+            val active = remote ?: throw RemoteFailure(Failure.NETWORK, "The receiver is no longer connected.")
+            if (stateValue.value.inviteRoutes == null) throw RemoteFailure(Failure.REFUSED, "This device cannot issue receiver invites.")
+            val result = active.request("request") { put("command", "receiver.issue_invite"); put("params", options.fields()) }
+            if (remote != active || stateValue.value.inviteRoutes == null) throw RemoteFailure(Failure.REFUSED, "Owner access has changed.")
+            return readIssuedInvite(result.obj("result"), connectedHostKey)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = ControlsBinder()
@@ -157,6 +165,8 @@ class ListeningService : Service() {
                     update(ListeningState(active = true, status = "Opening receiver access…"))
                     val invite = intent.getStringExtra(INVITE).orEmpty()
                     val origin = intent.getStringExtra(ORIGIN).orEmpty()
+                    val receiverScope = intent.getStringExtra(RECEIVER_SCOPE)
+                    intent.removeExtra(INVITE)
                     val savedMode = if (intent.getBooleanExtra(INTERNET, false)) ConnectionMode.INTERNET else ConnectionMode.LAN
                     val previous = job
                     job = scope.launch(start = CoroutineStart.LAZY) {
@@ -168,7 +178,7 @@ class ListeningService : Service() {
                                     delay(WAKE_LOCK_MS / 2)
                                 }
                             }
-                            try { runSession(invite, origin, savedMode) } finally { keepAwake.cancel() }
+                            try { runSession(invite, origin, savedMode, receiverScope) } finally { keepAwake.cancel() }
                         }
                     }
                     job?.start()
@@ -183,14 +193,15 @@ class ListeningService : Service() {
         return START_NOT_STICKY
     }
 
-    private suspend fun runSession(input: String, origin: String, savedMode: ConnectionMode) {
+    private suspend fun runSession(input: String, origin: String, savedMode: ConnectionMode, receiverScope: String?) {
         var factory: org.webrtc.PeerConnectionFactory? = null
         try {
             val store = secure { AccessStore(this@ListeningService) }
-            val mode = if (input.isBlank()) savedMode else inviteMode(input)
+            val mode = if (input.isNotBlank()) inviteMode(input) else if (receiverScope != null) ConnectionMode.RECEIVER else savedMode
             val target = when (mode) {
                 ConnectionMode.LAN -> lanTarget(store, input, origin)
                 ConnectionMode.INTERNET -> internetTarget(store, input)
+                ConnectionMode.RECEIVER -> receiverTarget(store, input, receiverScope)
             }
             val session = ++outputSession
             factory = rtcFactory(applicationContext, attributes, object : AudioTrackStateCallback {
@@ -211,7 +222,7 @@ class ListeningService : Service() {
                 val ended = expiry > 0 && withTimeoutOrNull(expiry) { connect(target, factory); true } == true
                 if (!ended) {
                     withContext(NonCancellable) { target.revoke() }
-                    throw RemoteFailure(Failure.REVOKED, "Saved Internet access has expired.")
+                    throw RemoteFailure(Failure.REVOKED, "Saved receiver access has expired.")
                 }
             }
         } catch (failure: RemoteFailure) {
@@ -227,9 +238,39 @@ class ListeningService : Service() {
         }
     }
 
-    private class PlaybackTarget(val mode: ConnectionMode, val hostKey: String, val label: String, val identity: DeviceIdentity,
-        val exchange: suspend (String) -> String, val revoke: suspend () -> Unit, val admit: (suspend () -> Unit)? = null,
-        val iceServers: suspend () -> List<PeerConnection.IceServer> = { emptyList() }, val expires: Long? = null)
+    private class PlaybackRoute(val label: String, val exchange: suspend (String) -> String,
+        val iceServers: suspend () -> List<PeerConnection.IceServer> = { emptyList() }, val lanTimeout: Long? = null,
+        val afterHostedIceFailure: Boolean = false, val relay: (suspend () -> Relay?)? = null)
+
+    private class PlaybackTarget(val hostKey: String, val label: String, val identity: DeviceIdentity,
+        val routes: List<PlaybackRoute>, val revoke: suspend () -> Unit, val admit: (suspend () -> Unit)? = null,
+        val expires: Long? = null, val release: suspend () -> Unit = {})
+
+    private suspend fun receiverTarget(store: AccessStore, input: String, savedScope: String?): PlaybackTarget {
+        val invite = if (input.isNotBlank()) withContext(Dispatchers.Default) { parseReceiverInvite(input) }
+            else savedScope?.let { secure { store.loadReceiver(it) } }
+            ?: throw RemoteFailure(Failure.INVITE, "This saved receiver is no longer available.")
+        val scope = savedReceiverScope(invite)
+        val known = if (input.isBlank()) true else secure { store.loadReceiver(scope) } != null
+        val identity = secure { store.receiverIdentity(scope, create = !known) }
+        val hosted = invite.mailbox?.let { ReceiverMailbox(internet, invite) }
+        var admitted = known
+        val routes = buildList {
+            invite.lan?.let { receiver ->
+                add(PlaybackRoute("Local network (LAN)", exchange = { offer ->
+                    mailbox.exchange(receiver, pairOffer(offer, invite.host, if (admitted) null else invite.id, identity))
+                }, lanTimeout = if (hosted != null) 6_000L else null))
+            }
+            if (hosted != null) {
+                add(PlaybackRoute("Internet", exchange = { hosted.exchange(it, identity, relay = false) }, iceServers = { internetIceServers(null) }))
+                add(PlaybackRoute("Internet relay", exchange = { hosted.exchange(it, identity, relay = true) },
+                    afterHostedIceFailure = true, relay = hosted::relay))
+            }
+        }
+        return PlaybackTarget(invite.host, invite.label, identity, routes, revoke = { secure { store.clearReceiver(scope) } },
+            admit = if (known) null else suspend { secure { store.saveReceiver(invite) }; admitted = true },
+            expires = invite.expires, release = { hosted?.release() })
+    }
 
     private suspend fun lanTarget(store: AccessStore, input: String, origin: String): PlaybackTarget {
         val invite = if (input.isBlank()) null else parseInvite(input, origin)
@@ -237,8 +278,8 @@ class ListeningService : Service() {
             ?: throw RemoteFailure(Failure.INVITE, "There is no saved LAN receiver. Paste or scan a LAN invite first.")
         val identity = secure { store.identity() }
         var inviteId = invite?.id
-        return PlaybackTarget(ConnectionMode.LAN, receiver.hostKey, receiver.label, identity,
-            exchange = { offer -> mailbox.exchange(receiver, pairOffer(offer, receiver.hostKey, inviteId, identity)) },
+        return PlaybackTarget(receiver.hostKey, receiver.label, identity,
+            listOf(PlaybackRoute("Local network (LAN)", exchange = { offer -> mailbox.exchange(receiver, pairOffer(offer, receiver.hostKey, inviteId, identity)) })),
             revoke = { secure { store.clear() } }, admit = if (invite == null) null else suspend {
                 secure { store.save(receiver) }
                 inviteId = null
@@ -263,10 +304,11 @@ class ListeningService : Service() {
             secure { store.saveInternet(project, grant) }
             grant
         }
-        return PlaybackTarget(ConnectionMode.INTERNET, joined.hostKey, joined.label, identity,
-            exchange = { offer -> internet.exchange(joined, offer, identity) },
+        return PlaybackTarget(joined.hostKey, joined.label, identity,
+            listOf(PlaybackRoute("Internet", exchange = { offer -> internet.exchange(joined, offer, identity) },
+                iceServers = { internetIceServers(internet.relay(joined)) })),
             revoke = { secure { store.clearInternetSelection(project) } },
-            iceServers = { internetIceServers(internet.relay(joined)) }, expires = joined.expires)
+            expires = joined.expires)
     }
 
     private suspend fun connect(target: PlaybackTarget, factory: org.webrtc.PeerConnectionFactory) {
@@ -274,118 +316,170 @@ class ListeningService : Service() {
         var failures = 0
         while (true) {
             try {
-                update(ListeningState(active = true, status = "Connecting to the ${target.mode.display} receiver…", receiver = target.label, reconnecting = failures > 0,
-                    muted = !wantsPlayback, choice = choice, bandwidth = bandwidth, volume = volume))
-                RtcPeer(factory, target.iceServers()).use { connection ->
-                    peer = connection
-                    val offer = connection.offer()
-                    val answer = target.exchange(offer)
-                    update(stateValue.value.copy(status = "Opening the WebRTC route…"))
-                    connection.complete(answer)
-                    update(stateValue.value.copy(status = "Verifying receiver access…"))
-                    var watchedControls: ReceiverTarget? = null
-                    val session = RemoteSession(connection, object : SessionListener {
-                        override suspend fun admitted(role: Role) {
+                var lastRouteError: RemoteFailure? = null
+                var hostedIceFailure = false
+                for (route in target.routes) {
+                    if (route.afterHostedIceFailure && !hostedIceFailure) continue
+                    val relay = route.relay?.invoke()
+                    if (route.afterHostedIceFailure && relay == null) continue
+                    update(ListeningState(active = true, status = "Connecting over ${route.label}…", receiver = target.label, reconnecting = failures > 0,
+                        muted = !wantsPlayback, choice = choice, bandwidth = bandwidth, volume = volume))
+                    val iceServers = if (relay == null) route.iceServers() else internetIceServers(relay)
+                    RtcPeer(factory, iceServers).use { connection ->
+                        peer = connection
+                        val offer = connection.offer()
+                        var openingPeer = false
+                        val answer = try {
+                            val next = if (route.lanTimeout == null) route.exchange(offer) else
+                                withTimeoutOrNull(route.lanTimeout) { route.exchange(offer) }
+                                    ?: throw RemoteFailure(Failure.NETWORK, "The local bridge did not answer in time.")
+                            openingPeer = true
+                            update(stateValue.value.copy(status = "Opening the ${route.label} WebRTC route…"))
+                            connection.complete(next, if (target.routes.size > 1) 8_000L else 20_000L)
+                            next
+                        } catch (error: RemoteFailure) {
+                            if (error.reason != Failure.NETWORK && error.reason != Failure.NO_ROUTE) throw error
+                            lastRouteError = error
+                            hostedIceFailure = openingPeer && route.relay == null && iceServers.isNotEmpty()
+                            return@use
+                        }
+                        listen(connection, target, offer, answer) {
                             admit?.invoke()
                             admit = null
                             failures = 0
-                            roleChanged(role)
                         }
-
-                        override fun roleChanged(role: Role) {
-                            val current = stateValue.value
-                            audioAuthorized = role.hasAudio
-                            calls = emptyList()
-                            syncPlayout()
-                            val samples = if (role.hasAudio) current.opusSamples else 0L
-                            val status = when {
-                                !role.hasAudio -> "Connected. This role cannot listen."
-                                bandwidth == Bandwidth.TEXT -> "Connected in text-only mode."
-                                samples > 0 -> "Receiving Opus audio"
-                                else -> "Waiting for Opus audio…"
-                            }
-                            val detail = if (current.role == null) current.detail else ReceiverData(
-                                target = current.detail.target, receivers = current.detail.receivers)
-                            if (current.role != null) actionJob?.cancel()
-                            update(current.copy(status = status, role = role, talkgroups = emptyList(), audibleCallIds = emptySet(), opusSamples = samples, settled = true, reconnecting = false,
-                                detail = detail, actionBusy = false, actionStatus = ""))
-                        }
-
-                        override fun audible(calls: List<CallLabel>) {
-                            if (bandwidth == Bandwidth.TEXT) return
-                            if (this@ListeningService.calls == calls) return
-                            this@ListeningService.calls = calls
-                            update(stateValue.value.copy(talkgroups = calls.map { it.group }.distinct(), audibleCallIds = calls.mapNotNull { it.callId }.toSet()))
-                        }
-
-                        override fun opusSamples(samples: Long) {
-                            if (bandwidth == Bandwidth.TEXT || samples <= 0 || samples == stateValue.value.opusSamples) return
-                            val firstAudio = stateValue.value.opusSamples == 0L
-                            val next = stateValue.value.copy(opusSamples = samples, status = "Receiving Opus audio")
-                            if (firstAudio) update(next) else stateValue.value = next
-                        }
-
-                        override fun negotiated(receivingAudio: Boolean) {
-                            audioNegotiated = receivingAudio
-                            if (!receivingAudio) {
-                                calls = emptyList()
-                                val current = stateValue.value
-                                if (current.role?.hasAudio == true) stateValue.value = current.copy(
-                                    opusSamples = 0, talkgroups = emptyList(), audibleCallIds = emptySet(), status = if (bandwidth == Bandwidth.TEXT)
-                                        "Connected in text-only mode." else "Waiting for Opus audio…")
-                            }
-                            else peer?.setVolume(volume)
-                            syncPlayout()
-                            updateMedia()
-                        }
-
-                        override fun frame(frame: JsonObject, role: Role) {
-                            val current = stateValue.value
-                            val detail = current.detail.update(frame, role, bandwidth)
-                            if (detail != current.detail) {
-                                val changedTarget = current.detail.controlTarget != null && current.detail.controlTarget != detail.controlTarget
-                                stateValue.value = current.copy(detail = detail, actionStatus = if (changedTarget) "" else current.actionStatus)
-                            }
-                            val selected = detail.controlTarget
-                            val liveSession = remote
-                            if (frame.label("type") == "health" && liveSession != null && selected != null && selected != watchedControls &&
-                                role.permissions.any { it.startsWith("control.") }) {
-                                watchedControls = selected
-                                scope.launch {
-                                    // Old hosts reply unknown_command. Keep their original health and control behavior.
-                                    try { liveSession.request("request") { put("command", "receiver.watch_controls"); put("target", selected.json()) } }
-                                    catch (_: RemoteFailure) { }
-                                }
-                            }
-                        }
-
-                        override fun spectrum(frame: ByteArray) {
-                            val current = stateValue.value
-                            if (bandwidth != Bandwidth.FULL || current.role?.allows("live.spectrum") != true) return
-                            val plot = parsePlot(frame, current.detail.target) ?: return
-                            if ((current.detail.plots[plot.kind]?.seq ?: -1) >= plot.seq) return
-                            stateValue.value = current.copy(detail = current.detail.copy(plots = current.detail.plots + (plot.kind to plot)))
-                        }
-                    })
-                    remote = session
-                    session.authenticate(target.hostKey, target.identity, offer, answer, bandwidth, choice)
-                    session.listen(answer)
+                    }
+                    peer = null
                 }
+                throw lastRouteError ?: RemoteFailure(Failure.NETWORK, "No receiver route is available.")
             } catch (failure: RemoteFailure) {
                 Log.d("DSDWebRemote", "Session ended: ${failure.reason}; ${failure.cause?.javaClass?.simpleName.orEmpty()}")
                 peer = null
+                remote = null
+                actionJob?.cancel()
                 resetOutput()
                 if (failure.reason == Failure.REVOKED) withContext(NonCancellable) { target.revoke() }
                 if (!failure.retryable || admit != null || failures >= RETRY_DELAYS.size) throw failure
                 update(ListeningState(active = true, status = "${failure.message} Reconnecting…", receiver = target.label, reconnecting = true,
                     muted = !wantsPlayback, choice = choice, bandwidth = bandwidth, volume = volume))
                 val backoff = RETRY_DELAYS[failures++]
-                delay(if (failure.reason == Failure.BUSY && target.mode == ConnectionMode.INTERNET) maxOf(backoff, 8_000) else backoff)
+                delay(if (failure.reason == Failure.BUSY) maxOf(backoff, 8_000) else backoff)
             } finally {
                 peer = null
                 remote = null
                 actionJob?.cancel()
+                inviteProbe?.cancel()
+                target.release()
             }
+        }
+    }
+
+    private suspend fun listen(connection: RtcPeer, target: PlaybackTarget, offer: String, answer: String, admit: suspend () -> Unit) {
+        update(stateValue.value.copy(status = "Verifying receiver access…"))
+        connectedHostKey = target.hostKey
+        var watchedControls: ReceiverTarget? = null
+        val session = RemoteSession(connection, object : SessionListener {
+            override suspend fun admitted(role: Role) {
+                admit()
+                roleChanged(role)
+                target.release()
+            }
+
+            override fun roleChanged(role: Role) {
+                val current = stateValue.value
+                audioAuthorized = role.hasAudio
+                calls = emptyList()
+                syncPlayout()
+                val samples = if (role.hasAudio) current.opusSamples else 0L
+                val status = when {
+                    !role.hasAudio -> "Connected. This role cannot listen."
+                    bandwidth == Bandwidth.TEXT -> "Connected in text-only mode."
+                    samples > 0 -> "Receiving Opus audio"
+                    else -> "Waiting for Opus audio…"
+                }
+                val detail = if (current.role == null) current.detail else ReceiverData(
+                    target = current.detail.target, receivers = current.detail.receivers)
+                if (current.role != null) actionJob?.cancel()
+                update(current.copy(status = status, role = role, talkgroups = emptyList(), audibleCallIds = emptySet(), opusSamples = samples, settled = true, reconnecting = false,
+                    detail = detail, actionBusy = false, actionStatus = "", inviteRoutes = null))
+                probeInviteIssuer(role)
+            }
+
+            override fun audible(calls: List<CallLabel>) {
+                if (bandwidth == Bandwidth.TEXT) return
+                if (this@ListeningService.calls == calls) return
+                this@ListeningService.calls = calls
+                update(stateValue.value.copy(talkgroups = calls.map { it.group }.distinct(), audibleCallIds = calls.mapNotNull { it.callId }.toSet()))
+            }
+
+            override fun opusSamples(samples: Long) {
+                if (bandwidth == Bandwidth.TEXT || samples <= 0 || samples == stateValue.value.opusSamples) return
+                val firstAudio = stateValue.value.opusSamples == 0L
+                val next = stateValue.value.copy(opusSamples = samples, status = "Receiving Opus audio")
+                if (firstAudio) update(next) else stateValue.value = next
+            }
+
+            override fun negotiated(receivingAudio: Boolean) {
+                audioNegotiated = receivingAudio
+                if (!receivingAudio) {
+                    calls = emptyList()
+                    val current = stateValue.value
+                    if (current.role?.hasAudio == true) stateValue.value = current.copy(
+                        opusSamples = 0, talkgroups = emptyList(), audibleCallIds = emptySet(), status = if (bandwidth == Bandwidth.TEXT)
+                            "Connected in text-only mode." else "Waiting for Opus audio…")
+                }
+                else peer?.setVolume(volume)
+                syncPlayout()
+                updateMedia()
+            }
+
+            override fun frame(frame: JsonObject, role: Role) {
+                val current = stateValue.value
+                val detail = current.detail.update(frame, role, bandwidth)
+                if (detail != current.detail) {
+                    val changedTarget = current.detail.controlTarget != null && current.detail.controlTarget != detail.controlTarget
+                    stateValue.value = current.copy(detail = detail, actionStatus = if (changedTarget) "" else current.actionStatus)
+                }
+                val selected = detail.controlTarget
+                val liveSession = remote
+                if (frame.label("type") == "health" && liveSession != null && selected != null && selected != watchedControls &&
+                    role.permissions.any { it.startsWith("control.") }) {
+                    watchedControls = selected
+                    scope.launch {
+                        // Old hosts reply unknown_command. Keep their original health and control behavior.
+                        try { liveSession.request("request") { put("command", "receiver.watch_controls"); put("target", selected.json()) } }
+                        catch (_: RemoteFailure) { }
+                    }
+                }
+            }
+
+            override fun spectrum(frame: ByteArray) {
+                val current = stateValue.value
+                if (bandwidth != Bandwidth.FULL || current.role?.allows("live.spectrum") != true) return
+                val plot = parsePlot(frame, current.detail.target) ?: return
+                if ((current.detail.plots[plot.kind]?.seq ?: -1) >= plot.seq) return
+                stateValue.value = current.copy(detail = current.detail.copy(plots = current.detail.plots + (plot.kind to plot)))
+            }
+        })
+        remote = session
+        session.authenticate(target.hostKey, target.identity, offer, answer, bandwidth, choice)
+        session.listen(answer)
+    }
+
+    private var connectedHostKey = ""
+    private var inviteProbe: Job? = null
+
+    private fun probeInviteIssuer(role: Role) {
+        inviteProbe?.cancel()
+        val active = remote ?: return
+        // The visible role string can only suppress a probe. Only the authenticated host reply enables issuance.
+        if (role.name != "Owner" || !role.allows("members.manage")) return
+        inviteProbe = scope.launch {
+            try {
+                val result = active.request("request") { put("command", "receiver.invite_options") }
+                val routes = result.obj("result")?.let(::readInviteRoutes)
+                if (remote == active && stateValue.value.role == role) stateValue.value = stateValue.value.copy(inviteRoutes = routes)
+            } catch (_: RemoteFailure) { /* Older hosts or non-owners do not surface the action. */ }
         }
     }
 
@@ -694,6 +788,7 @@ class ListeningService : Service() {
         const val INVITE = "invite"
         const val ORIGIN = "origin"
         const val INTERNET = "internet"
+        const val RECEIVER_SCOPE = "receiver_scope"
         private const val CHANNEL = "receiver-playback"
         private val genericLabels = MediaLabels("DSDWeb Remote", "Receiver playback")
         private const val NOTIFICATION = 1

@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun ConnectionPage(state: ListeningState, saved: SavedAuthorizations?, invite: String, origin: String, theme: AppTheme, onTheme: (AppTheme) -> Unit,
-    inputError: String, mode: ConnectionMode?, onInvite: (String) -> Unit, onOrigin: (String) -> Unit,
-    onStart: () -> Unit, onScan: () -> Unit, onSaved: (ConnectionMode) -> Unit, onCancel: () -> Unit) {
+    inputError: String, mode: ConnectionMode?, onInvite: (String) -> Unit, onPaste: (String) -> Unit, onOrigin: (String) -> Unit,
+    onStart: () -> Unit, onScan: () -> Unit, onSaved: (SavedReceiver) -> Unit, onCancel: () -> Unit) {
     val context = LocalContext.current
     val feedback = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -49,18 +49,18 @@ internal fun ConnectionPage(state: ListeningState, saved: SavedAuthorizations?, 
                         if (saved?.storageUnavailable == true) FieldNote("Some saved access could not be read.", Modifier.padding(12.dp), error = true)
                         saved?.receivers?.forEachIndexed { index, receiver ->
                             if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = androidx.compose.ui.semantics.Role.Button) { onSaved(receiver.mode) }.padding(12.dp),
+                            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = androidx.compose.ui.semantics.Role.Button) { onSaved(receiver) }.padding(12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                FieldIcon(if (receiver.mode == ConnectionMode.INTERNET) Glyph.Globe else Glyph.Wifi)
+                                FieldIcon(if (receiver.mode == ConnectionMode.LAN) Glyph.Wifi else Glyph.Globe)
                                 Column(Modifier.weight(1f)) {
                                     Text(receiver.name, style = MaterialTheme.typography.titleMedium)
-                                    FieldLabel(if (receiver.mode == ConnectionMode.LAN) "Local network (LAN)" else receiver.mode.display)
+                                    FieldLabel(receiver.routeLabel)
                                 }
                                 FieldIcon(Glyph.Chevron)
                             }
                         }
                     }
-                    if (saved?.pendingInternet == true) FieldKey("Resume pending Internet invite") { onSaved(ConnectionMode.INTERNET) }
+                    if (saved?.pendingInternet == true) FieldKey("Resume pending Internet invite") { onSaved(SavedReceiver(ConnectionMode.INTERNET, "")) }
                     FieldPanel {
                         PanelBar("Add a receiver")
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -68,14 +68,14 @@ internal fun ConnectionPage(state: ListeningState, saved: SavedAuthorizations?, 
                                 FieldLabel("Invite key or link", Modifier.weight(1f))
                                 FieldKey("Paste") {
                                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                    clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-                                        ?.let { it.text?.toString() ?: it.uri?.toString() }?.let(onInvite)
+                                    val item = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                                    onPaste(item?.text?.toString() ?: item?.uri?.toString().orEmpty())
                                 }
                             }
-                            OutlinedTextField(invite, onInvite, Modifier.fillMaxWidth(), label = { Text("Internet or LAN invite") },
+                            OutlinedTextField(invite, onInvite, Modifier.fillMaxWidth(), label = { Text("Invite key or link") },
                                 minLines = 2, maxLines = 4, isError = inputError.isNotBlank())
-                            if (mode == null) FieldNote("Paste here or scan the invite’s QR code.")
-                            else FieldLabel("${mode.display} invite")
+                            if (mode == null) FieldNote("Paste or scan to connect automatically.")
+                            else if (mode != ConnectionMode.RECEIVER) FieldLabel("${mode.display} invite")
                             if (mode == ConnectionMode.LAN) OutlinedTextField(origin, onOrigin, Modifier.fillMaxWidth(),
                                 label = { Text("Browser origin (optional)") }, singleLine = true,
                                 supportingText = { Text("Enter the configured origin if the receiver uses a separately hosted browser app.") })
