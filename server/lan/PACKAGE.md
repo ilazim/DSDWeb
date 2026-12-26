@@ -76,7 +76,7 @@ node receiver-host.mjs revoke /private/state
 node receiver-host.mjs stop /private/state
 ```
 
-Read `state/invite.key` into the clipboard without displaying it; paste it into the unchanged web or Android client's **Invite key or link** field. For a short synthetic replay, connect and enable browser audio before starting `replay`. The source operation waits for completion; run `stop` from a different shell if needed. A service manager can send SIGTERM on Linux; use the local `stop` command on Windows. Allow at least 15 seconds for cleanup. The launcher removes the invite, command files and lock on exit; it does not delete certificates supplied by the operator. Use a new private state directory after an ungraceful system shutdown. The CLI never prints media, private identifiers, or credentials.
+Read `state/invite.key` into the clipboard without displaying it; paste it into the unchanged web or Android client's **Invite key or link** field. For a short synthetic replay, connect and enable browser audio before starting `replay`. The source operation waits for completion; run `stop` from a different shell if needed. A service manager can send SIGTERM on Linux; use the local `stop` command on Windows. Allow at least 20 seconds for cleanup. The launcher removes the invite, command files and lock on exit; it does not delete certificates supplied by the operator. Use a new private state directory after an ungraceful system shutdown. The CLI never prints media, private identifiers, or credentials.
 
 ## Check a separate browser network stack
 

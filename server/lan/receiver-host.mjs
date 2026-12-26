@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { spawn, spawnSync } from 'node:child_process';
-import { access, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { watch } from 'node:fs';
+import { access, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { createHash, X509Certificate } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +17,9 @@ const paths = {
 const verbs = ['issue', 'issue-audio', 'counts', 'replay', 'receive', 'revoke', 'stop'];
 const stateFiles = ['ready', 'invite.key', ...verbs.flatMap((verb) =>
   ['request', 'pending', 'done', 'lock'].map((suffix) => `${verb}.${suffix}`))];
-const shutdownTimeout = 15_000;
+const shutdownGrace = 12_000;
+const forceStopTimeout = 4000;
+const shutdownTimeout = shutdownGrace + forceStopTimeout + 2000;
 const usage = `Usage:
   node receiver-host.mjs serve <host.json>
   node receiver-host.mjs <${verbs.join('|')}> <state-directory>
@@ -38,15 +41,9 @@ async function waitFor(check, ms, signal) {
 }
 
 async function command(verb, state) {
+  if (verb === 'stop') return requestStop(state);
   const ready = join(state, 'ready');
   const request = join(state, `${verb}.request`);
-  if (verb === 'stop') {
-    if (await exists(join(state, 'host.lock'))) {
-      await writeFile(request, '', { mode: 0o600 });
-      await waitFor(async () => await exists(join(state, 'host.lock')) ? undefined : true, shutdownTimeout);
-    }
-    return;
-  }
   const action = (await readFile(ready, 'utf8')).trim();
   const receiverAction = verb === 'replay' || verb === 'receive';
   if (receiverAction && verb !== action) throw new Error('This host is configured for a different receiver action.');
@@ -74,6 +71,27 @@ async function command(verb, state) {
     if (verb === 'issue' || verb === 'issue-audio') console.log('Private invite ready in the state directory.');
   } finally {
     await unlink(lock).catch(() => undefined);
+  }
+}
+
+async function requestStop(state) {
+  const path = join(state, 'host.lock');
+  const lock = await open(path, 'r+').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!lock) return;
+  try {
+    // Mark this service's lock; the worker can consume stop.request before its parent sees it.
+    await lock.write('1');
+    const owner = await lock.stat({ bigint: true });
+    await waitFor(async () => {
+      const current = await stat(path, { bigint: true }).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!current || current.dev !== owner.dev || current.ino !== owner.ino) return true;
+    }, shutdownTimeout);
+  } finally {
+    await lock.close();
   }
 }
 
@@ -117,59 +135,116 @@ async function serve(file) {
   const env = { ...process.env, DSDWEB_PACKAGED_HOST: '1' };
   if (process.platform === 'linux') env.LD_LIBRARY_PATH = [join(root, 'lib'), env.LD_LIBRARY_PATH].filter(Boolean).join(':');
   for (const name of ['DEBUG', 'DEBUG_FILE', 'NODE_DEBUG', 'PWDEBUG', 'SSLKEYLOGFILE']) delete env[name];
-  const lock = join(state, 'host.lock');
-  await writeFile(lock, '', { flag: 'wx', mode: 0o600 });
-  try {
-    for (const name of stateFiles) {
-      if (await exists(join(state, name))) throw new Error('Use a fresh private state directory.');
-    }
-  } catch (error) {
-    await unlink(lock);
-    throw error;
-  }
-  const child = spawn(process.execPath, args, { cwd: state, env, windowsHide: true,
-    detached: process.platform === 'linux', stdio: ['ignore', 'ignore', 'inherit'] });
+  await supervise(args, env, state);
+}
+
+async function supervise(args, env, state) {
+  const lockPath = join(state, 'host.lock');
+  const stopRequest = join(state, 'stop.request');
+  let lock;
+  let mailbox;
+  let child;
   let stopRequested = false;
   let watchdog;
-  const stop = () => {
-    if (stopRequested || child.exitCode !== null) return;
+  let forceStop;
+  let relayStop;
+  const killGroup = () => {
+    // Bridge and native receiver inherit this Linux process group. Chromium exits when its pipe closes.
+    try { process.kill(-child.pid, 'SIGKILL'); }
+    catch (error) {
+      if (error.code !== 'ESRCH') console.error('Could not terminate the scoped host process group.');
+    }
+  };
+  const armStop = () => {
+    if (stopRequested) return false;
     stopRequested = true;
-    void writeFile(join(state, 'stop.request'), '', { mode: 0o600 }).catch(() => child.kill('SIGTERM'));
+    if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return false;
     watchdog = setTimeout(() => {
-      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-      if (process.platform === 'win32') {
-        spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
-      } else {
-        // The Linux bridge and native receiver inherit the host's private process group.
-        // The Playwright browser has its own group and exits when its control pipe closes.
-        try { process.kill(-child.pid, 'SIGKILL'); }
-        catch (error) { if (error.code !== 'ESRCH') child.kill('SIGKILL'); }
+      if (process.platform === 'linux') {
+        killGroup();
+      } else if (child.exitCode === null && child.signalCode === null) {
+        const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'],
+          { windowsHide: true, stdio: 'ignore' });
+        forceStop = new Promise((done) => {
+          const timeout = setTimeout(() => killer.kill('SIGKILL'), forceStopTimeout);
+          const collect = (code) => {
+            clearTimeout(timeout);
+            if (code !== 0) console.error('Could not terminate the scoped host process tree.');
+            done();
+          };
+          killer.once('exit', collect);
+          killer.once('error', () => collect(1));
+        });
       }
-    }, 12_000);
+    }, shutdownGrace);
+    return true;
+  };
+  const stop = () => {
+    // If the mailbox is unavailable, let the watchdog stop the entire tree.
+    if (armStop()) relayStop = writeFile(stopRequest, '', { mode: 0o600 }).catch(() => undefined);
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
-  const ended = new Promise((done) => {
-    child.once('exit', (code) => done(code ?? 1));
-    child.once('error', () => done(1));
-  });
-  const startup = new AbortController();
   try {
-    const ready = join(state, 'ready');
-    const running = await Promise.race([waitFor(async () => await exists(ready) ? true : undefined, 25_000, startup.signal), ended.then(() => false)]);
-    if (!running) throw new Error('The HTTPS host did not start.');
-    console.log('Headless HTTPS host ready.');
-    process.exitCode = await ended;
-  } finally {
-    startup.abort();
-    stop();
-    await ended;
-    clearTimeout(watchdog);
-    for (const name of [...stateFiles, 'host.lock']) {
-      await unlink(join(state, name)).catch(() => undefined);
+    // A stop already present before the lock was published belongs to a stale directory.
+    if (await exists(stopRequest)) throw new Error('Use a fresh private state directory.');
+    lock = await open(lockPath, 'wx+', 0o600);
+    for (const name of stateFiles) {
+      if (name !== 'stop.request' && await exists(join(state, name))) throw new Error('Use a fresh private state directory.');
     }
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
+    if ((await lock.stat()).size || await exists(stopRequest) || stopRequested) {
+      await unlink(stopRequest).catch(() => undefined);
+      return;
+    }
+
+    // Watch direct mailbox stops too; a change or removal still counts if the worker took it.
+    mailbox = watch(state, { persistent: false }, (_event, name) => {
+      if (name === 'stop.request') armStop();
+    });
+    mailbox.on('error', stop);
+    child = spawn(process.execPath, args, { cwd: state, env, windowsHide: true,
+      detached: process.platform === 'linux', stdio: ['ignore', 'ignore', 'inherit'] });
+    const ended = new Promise((done) => {
+      child.once('exit', (code) => done(code ?? 1));
+      child.once('error', () => done(1));
+    });
+    const lifetime = new AbortController();
+    const localStop = waitFor(async () => {
+      if ((await lock.stat()).size) stop();
+      else if (await exists(stopRequest)) armStop();
+      return stopRequested ? true : undefined;
+    }, Infinity, lifetime.signal).catch(() => { if (!lifetime.signal.aborted) stop(); });
+    try {
+      const ready = join(state, 'ready');
+      const running = await Promise.race([
+        waitFor(async () => await exists(ready) ? true : undefined, 25_000, lifetime.signal), ended.then(() => false),
+      ]);
+      if (!running && !stopRequested) throw new Error('The HTTPS host did not start.');
+      if (running && !stopRequested) console.log('Headless HTTPS host ready.');
+      process.exitCode = await ended;
+    } finally {
+      lifetime.abort();
+      stop();
+      await Promise.all([ended, localStop, relayStop]);
+      clearTimeout(watchdog);
+      await forceStop;
+      if (process.platform === 'linux' && child.pid) {
+        // An exited worker can still have descendants in its private group.
+        killGroup();
+      }
+      for (const name of stateFiles) await unlink(join(state, name)).catch(() => undefined);
+    }
+  } finally {
+    mailbox?.close();
+    try {
+      if (lock) {
+        await lock.close();
+        await unlink(lockPath);
+      }
+    } finally {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+    }
   }
 }
 
