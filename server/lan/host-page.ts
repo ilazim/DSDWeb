@@ -7,14 +7,18 @@ import { createReceiverInvite } from '../../packages/remote/src/invite';
 import { serveLanMailbox } from '../../packages/remote/src/lan-signaling';
 import { defaultReceiverId } from '../../packages/remote/src/permissions';
 import { decodeHostMessage, type InputKind, type Topic } from '../../packages/remote/src/protocol';
+import { HostAudio } from '../../packages/remote/src/audio/host-audio';
 
 const role = 'headless-view';
+const audioRole = 'headless-clear-audio';
 const profile = 'dsdweb-headless-lan';
 
-async function start(endpoint: string, token: string, name: string) {
+async function start(endpoint: string, token: string, name: string, clearPcm: boolean) {
   const [identity, db] = await Promise.all([openIdentity('host', profile + '-identity'), openHostDb(profile + '-host')]);
   const snapshot = new Map<Topic, unknown>();
+  const audio = clearPcm ? new HostAudio() : undefined;
   const service = new HostService({ identity, db, snapshot: () => [...snapshot],
+    audio,
     peer: { rtcConfig: { iceServers: [] }, createPeer: (config) => {
       const peer = new RTCPeerConnection(config);
       peer.addEventListener('datachannel', ({ channel }) => {
@@ -28,6 +32,7 @@ async function start(endpoint: string, token: string, name: string) {
     healthMs: 1000,
   });
   await service.roles.put(role, { name: 'Headless live view', permissions: ['live.view'] });
+  if (audio) await service.roles.put(audioRole, { name: 'Headless clear audio', permissions: ['live.view', 'audio.listen'] });
   service.setReceiver({ id: defaultReceiverId, name, input: 'none', up: false });
   service.setEnabled(true);
   let mailboxReady = false;
@@ -39,21 +44,58 @@ async function start(endpoint: string, token: string, name: string) {
   let input: InputKind = 'none';
   let up = false;
   let recovery: 'retrying' | 'failed' | null = null;
+  let source: string | undefined;
+  let generation = 0;
+  let listenGranted = false;
+  const resetAudio = () => {
+    source = undefined;
+    audio?.resetInput(defaultReceiverId);
+    generation++;
+  };
   return {
     ready: () => mailboxReady,
-    async issue() {
+    async issue(listen: boolean) {
       if (!mailboxReady) throw new Error('LAN mailbox is not ready.');
-      const { invite, text } = await createReceiverInvite(identity, { role, label: name, endpoint });
-      await service.invites.add({ id: invite.id, role, label: invite.label, expires: invite.expires, maxUses: 1,
+      if (listen && !audio) throw new Error('Clear PCM is disabled.');
+      const grant = listen ? audioRole : role;
+      const { invite, text } = await createReceiverInvite(identity, { role: grant, label: name, endpoint });
+      await service.invites.add({ id: invite.id, role: grant, label: invite.label, expires: invite.expires, maxUses: 1,
         boundAccess: true, routes: { lan: true } });
+      listenGranted = listen;
       return { id: invite.id, key: text };
     },
-    revoke: (id: string) => service.revokeReceiverInvite(id),
+    async revoke(id: string) {
+      listenGranted = false;
+      resetAudio();
+      await service.revokeReceiverInvite(id);
+    },
     async counts() {
       return { connected: service.clientDetails().length, members: (await service.members.list()).length,
         invites: (await service.invites.list()).length };
     },
     ingest(line: string) {
+      const local = JSON.parse(line);
+      if (audio && local.type === 'clear-pcm-reset') {
+        resetAudio();
+        return;
+      }
+      if (audio && local.type === 'clear-pcm') {
+        // Rust already checked this private child pipe. Decode the exact little-endian 8 kHz block.
+        if (!up || recovery || !listenGranted) return;
+        if (local.verdict !== 'clear' || local.slot !== 0 || typeof local.pcm !== 'string' || !/^[0-9a-f]{640}$/.test(local.pcm)) {
+          throw new Error('Invalid clear PCM block.');
+        }
+        const callId = `p25p1:${local.epoch}`;
+        if (source !== callId) resetAudio();
+        source = callId;
+        const tag = { callId, generation, lane: 'p25-phase1', slot: null };
+        const pcm = new DataView(new ArrayBuffer(320));
+        for (let i = 0; i < pcm.byteLength; i++) pcm.setUint8(i, Number.parseInt(local.pcm.slice(i * 2, i * 2 + 2), 16));
+        const samples = Int16Array.from({ length: 160 }, (_, i) => pcm.getInt16(i * 2, true));
+        audio.setTaggedSource({ ...tag, tg: local.tg, src: local.src, enc: false, kind: 'group', streamAllowed: true });
+        audio.pushTaggedPcm({ ...tag, samples, samplePos: local.samplePos });
+        return;
+      }
       const decoded = decodeHostMessage(line);
       if (!decoded.ok) throw new Error('Invalid local receiver frame.');
       const frame = decoded.message;
@@ -62,6 +104,7 @@ async function start(endpoint: string, token: string, name: string) {
           input = frame.input;
           up = frame.up;
           recovery = frame.recovery ?? null;
+          if (!up || recovery) resetAudio();
           service.receiverState(defaultReceiverId, { input, up, recovery, resetDecode: !up });
         }
       } else if (frame.type === 'live' && ['status', 'system', 'call'].includes(frame.topic)) {
@@ -72,6 +115,7 @@ async function start(endpoint: string, token: string, name: string) {
       }
     },
     receiverEnded() {
+      resetAudio();
       for (const topic of snapshot.keys()) {
         const empty = topic === 'call' ? { slots: [] } : {};
         service.publish(topic, empty);
@@ -80,7 +124,7 @@ async function start(endpoint: string, token: string, name: string) {
       up = false;
       service.receiverState(defaultReceiverId, { up, resetDecode: true });
     },
-    close() { stopMailbox(); service.setEnabled(false); db.close(); },
+    close() { stopMailbox(); service.setEnabled(false); audio?.close(); db.close(); },
   };
 }
 

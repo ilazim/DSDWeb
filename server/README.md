@@ -77,7 +77,25 @@ node build/headless-smoke-telemetry.cjs server/target/release/dsdweb-headless \
   /opt/dsd-neo/dsd-neo third_party/dsd-neo/tests/fixtures/iq
 ```
 
-The [local LAN compatibility host](lan/README.md) consumes this feed using the existing invite admission, LAN bridge, and signed WebRTC session. The Rust CLI itself opens no Remote listener. Audio requires a native per-frame boundary that identifies a call and distinguishes explicitly clear audio from unknown audio before applying the role policy and sending Opus. The mixed local PCM file is not that boundary.
+The [local LAN compatibility host](lan/README.md) consumes this feed using the existing invite admission, LAN bridge, and signed WebRTC session. The Rust CLI itself opens no Remote listener.
+
+## Opt-in clear audio for P25 Phase 1 I/Q replay
+
+The desktop build uses [a separate native patch](patches/dsd-neo/0001-native-add-checked-p25-phase-1-clear-pcm-pipe.patch) based directly on the same dsd-neo commit. Apply it to a development clone, leaving the source submodule and browser patch series alone:
+
+```sh
+git clone --no-hardlinks third_party/dsd-neo build/dsd-neo-native-dev
+git -C build/dsd-neo-native-dev switch -c dsdweb/native-clear-pcm da2d7fdfbd1d994d9ad3a364a18a981f1afe95b6
+git -C build/dsd-neo-native-dev am "$(pwd)/server/patches/dsd-neo/0001-native-add-checked-p25-phase-1-clear-pcm-pipe.patch"
+cmake -S build/dsd-neo-native-dev -B build/dsd-neo-native -DCMAKE_BUILD_TYPE=Release \
+  -DDSD_ENABLE_NATIVE_CLEAR_PCM=ON -DDSD_ENABLE_API=ON -DBUILD_TESTING=OFF \
+  -DDSD_FORCE_RADIO_PIPELINE=ON -DDSD_AUDIO_BACKEND=none -DDSD_ENABLE_TERMINAL_UI=OFF \
+  -DDSD_ENABLE_RTLSDR=OFF -DDSD_ENABLE_AIRSPY=OFF -DDSD_ENABLE_SOAPYSDR=OFF
+cmake --build build/dsd-neo-native --target dsd-neo
+python3 server/smoke-clear-pcm.py build/dsd-neo-native/apps/dsd-cli/dsd-neo third_party/dsd-neo/tests/fixtures/iq
+```
+
+Use the native pin's build prerequisites and dependency pins (`tools/ci-dependency-pins.env` in the native clone). Set `decoder` in the replay config to this executable, then use `replay --config replay.conf --clear-pcm`. Run it only with a trusted reader on stdout: this adds private `clear-pcm` and `clear-pcm-reset` records alongside the usual Remote v3 telemetry. Each audio record carries a call epoch, the native slot (`0`, FDMA), group, source, 8 kHz sample position, explicit `clear` verdict and exactly 160 little-endian signed PCM samples encoded as hex. These records never enter the Remote data channels. The decoder buffers at most one 180 ms voice unit until its signaling checks complete. It waits for a verified group voice user and a preceding checked clear LDU2, so the beginning of a call can be silent. Rust validates and relays the bounded private pipe. A recovery, identity change, unsupported frame or missing clear evidence cannot fall back to the mixed output or call telemetry.
 
 ## Stop and verify
 

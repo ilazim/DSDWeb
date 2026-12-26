@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type BrowserContext } from '@playwright/test';
 import type {} from './host-page';
 
-const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile] = process.argv.slice(2);
+const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode, distro] = process.argv.slice(2);
 if (![bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile].every(Boolean)) {
   throw new Error('See server/lan/README.md for the launcher arguments.');
 }
@@ -29,7 +29,8 @@ if (bridgeUrl.port === adminUrl.port || !/^[A-Za-z0-9+/]{43}=$/.test(fingerprint
 }
 
 const state = resolve(stateDir!);
-const commands = ['issue', 'revoke', 'counts', 'replay', 'stop'] as const;
+const clearPcm = audioMode === '--clear-pcm';
+const commands = ['issue', 'issue-audio', 'revoke', 'counts', 'replay', 'stop'] as const;
 const commandPath = (command: typeof commands[number], suffix: string) => join(state, `${command}.${suffix}`);
 const inviteFile = join(state, 'invite.key');
 await access(state, constants.R_OK | constants.W_OK);
@@ -115,7 +116,9 @@ try {
   });
 
   hostBrowser = await chromium.launchPersistentContext(resolve(profile!), {
-    channel: 'chrome', headless: true, args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking'],
+    // The dedicated unattended sender may need the Web Audio fallback sink.
+    channel: 'chrome', headless: true, args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
+      ...(clearPcm ? ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling'] : [])],
   });
   await hostBrowser.route('**/*', (route) => {
     const origin = new URL(route.request().url()).origin;
@@ -125,7 +128,9 @@ try {
   await page.goto(adminUrl.origin);
   await page.waitForFunction(() => Boolean(window.startHeadlessLan));
   const hostToken = token;
-  await page.evaluate(async ({ endpoint, token }) => { window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver'); }, { endpoint: endpoint!, token: hostToken });
+  await page.evaluate(async ({ endpoint, token, clearPcm }) => {
+    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm);
+  }, { endpoint: endpoint!, token: hostToken, clearPcm });
   await page.waitForFunction(() => window.headlessLan?.ready());
 
   async function take(command: typeof commands[number]) {
@@ -141,7 +146,9 @@ try {
 
   async function replay() {
     if (decoder) throw new Error('Receiver is already running.');
-    const child = spawn(runner!, ['replay', '--config', config!, '--telemetry'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const args = ['replay', '--config', config!, clearPcm ? '--clear-pcm' : '--telemetry'];
+    const child = spawn(distro ? 'wsl.exe' : runner!, distro ? ['-d', distro, '--exec', runner!, ...args] : args,
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     decoder = child;
     const out = createInterface({ input: child.stdout! });
     const outputClosed = new Promise<void>((done) => out.once('close', done));
@@ -157,10 +164,12 @@ try {
         return;
       }
       pending++;
-      tail = tail.then(() => page.evaluate((line) => window.headlessLan.ingest(line), line).catch(() => {
+      tail = tail.then(() => {
+        if (!rejected && !stopping) return page.evaluate((line) => window.headlessLan.ingest(line), line);
+      }).catch(() => {
         rejected = true;
         void stopProcess(child, true);
-      })).finally(() => { pending--; });
+      }).finally(() => { pending--; });
     });
     decoderDone = (async () => {
       await whenExit(child);
@@ -175,12 +184,13 @@ try {
   await writeFile(join(state, 'ready'), '', { flag: 'wx', mode: 0o600 });
   while (!stopping) {
     if (await take('stop')) break;
-    if (await take('issue')) {
+    for (const command of ['issue', 'issue-audio'] as const) {
+      if (!await take(command)) continue;
       if (inviteId) throw new Error('Revoke the previous invite before issuing another.');
-      const invite = await page.evaluate(() => window.headlessLan.issue());
+      const invite = await page.evaluate((listen) => window.headlessLan.issue(listen), command === 'issue-audio');
       inviteId = invite.id;
       await writeFile(inviteFile, invite.key, { flag: 'wx', mode: 0o600 });
-      await acknowledge('issue');
+      await acknowledge(command);
     }
     if (await take('revoke')) {
       if (inviteId) {

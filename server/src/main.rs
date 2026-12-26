@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod clear_pcm;
 mod config;
 mod decoder;
 mod shutdown;
@@ -13,12 +14,14 @@ use config::{Config, Input};
 const USAGE: &str = "Usage: dsdweb-headless check --config <file>
        dsdweb-headless <replay|receive> --config <file> [--pcm <new-file>]
        dsdweb-headless <replay|receive> --config <file> --telemetry
+       dsdweb-headless replay --config <file> --clear-pcm
 
   check    Validate the source and ask the decoder to parse its options, without starting reception.
   replay   Run one local WAV or I/Q capture and exit at EOF.
   receive  Run one foreground RTL-SDR session; retry native receiver failures on the same serial.
   --pcm    Write raw decoded audio to a new file; audio is discarded by default.
   --telemetry  Pipe receiver health, status and call state as Remote v3 JSON lines (no audio).
+  --clear-pcm  Also pipe checked clear blocks (patched P25 Phase 1 I/Q replay only).
 
 Configuration: UTF-8 text, one key=value per line; # starts a comment line.
   decoder          Path to a trusted native dsd-neo executable from the pinned submodule.
@@ -60,7 +63,12 @@ fn run() -> Result<ExitCode, String> {
                 && output_flag == "--telemetry"
                 && (verb == "replay" || verb == "receive") =>
         {
-            (verb, path, decoder::Output::Telemetry)
+            (verb, path, decoder::Output::Telemetry { clear_pcm: false })
+        }
+        [verb, flag, path, output_flag]
+            if verb == "replay" && flag == "--config" && output_flag == "--clear-pcm" =>
+        {
+            (verb, path, decoder::Output::Telemetry { clear_pcm: true })
         }
         _ => {
             eprintln!("{USAGE}");
@@ -69,6 +77,11 @@ fn run() -> Result<ExitCode, String> {
     };
 
     let config = Config::load(Path::new(path))?;
+    if matches!(output, decoder::Output::Telemetry { clear_pcm: true })
+        && !(matches!(config.input, Input::Iq(_)) && matches!(config.mode, config::Mode::P25Phase1))
+    {
+        return Err("--clear-pcm requires source=iq and mode=p25-phase1".into());
+    }
     let action = match (verb.to_str(), &config.input) {
         (Some("check"), _) => decoder::Action::Check,
         (Some("replay"), Input::Wav(_) | Input::Iq(_)) => decoder::Action::Replay,

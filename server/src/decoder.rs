@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::{
+    clear_pcm,
     config::{Config, Input},
     shutdown, telemetry,
 };
@@ -32,7 +33,7 @@ pub enum Action {
 pub enum Output {
     Quiet,
     Pcm(PathBuf),
-    Telemetry,
+    Telemetry { clear_pcm: bool },
 }
 
 pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, String> {
@@ -45,11 +46,13 @@ pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, 
         return Ok(ExitCode::from(130));
     }
     let started = Instant::now();
-    let telemetry_input = matches!(output, Output::Telemetry).then_some(match config.input {
-        Input::Iq(_) => "iq",
-        Input::Rtl(_) => "rtl-sdr",
-        Input::Wav(_) => "wav",
-    });
+    let telemetry_input =
+        matches!(output, Output::Telemetry { .. }).then_some(match config.input {
+            Input::Iq(_) => "iq",
+            Input::Rtl(_) => "rtl-sdr",
+            Input::Wav(_) => "wav",
+        });
+    let tagged = matches!(output, Output::Telemetry { clear_pcm: true });
     let pcm = match output {
         Output::Pcm(path) => Some(open_pcm(&path)?),
         _ => None,
@@ -79,6 +82,9 @@ pub fn run(config: &Config, action: Action, output: Output) -> Result<ExitCode, 
             // Unlike normal CLI runs, do not forward any native text to the local host adapter.
             command.stderr(Stdio::null());
             endpoint = Some(telemetry::Endpoint::new(&mut command)?);
+            if tagged {
+                clear_pcm::enable(&mut command);
+            }
         } else {
             command.args(["--api", "0"]);
         }
@@ -153,14 +159,18 @@ fn supervise_decoder(
         if let Some(limit) = timeout.filter(|limit| started.elapsed() >= *limit) {
             return Err(timeout_error(limit));
         }
-        let (child, endpoint) = spawn()?;
+        let (mut child, endpoint) = spawn()?;
+        let mut audio = child.stdout.take().map(clear_pcm::Pipe::new);
         let mut decoder = Decoder(Some(child));
         let mut feed = endpoint
             .zip(telemetry_input)
             .map(|(endpoint, input)| telemetry::Feed::new(endpoint, input));
-        let wait = decoder.wait(started, timeout, feed.as_mut());
+        let wait = decoder.wait(started, timeout, feed.as_mut(), audio.as_mut());
         match wait {
             Ok(Outcome::Exited(status)) if status.success() => {
+                if let Some(audio) = &mut audio {
+                    audio.finish()?;
+                }
                 if let Some(feed) = &mut feed {
                     // Drain any last frames already delivered to the socket before the native exit.
                     feed.poll()?;
@@ -280,6 +290,7 @@ impl Decoder {
         started: Instant,
         timeout: Option<Duration>,
         mut feed: Option<&mut telemetry::Feed>,
+        mut audio: Option<&mut clear_pcm::Pipe>,
     ) -> Result<Outcome, String> {
         loop {
             if shutdown::requested() {
@@ -319,6 +330,12 @@ impl Decoder {
                             .into(),
                     );
                 }
+            }
+            if let Some(audio) = &mut audio {
+                audio.poll(
+                    feed.as_ref()
+                        .is_some_and(|feed| feed.ready() && !feed.ended()),
+                )?;
             }
             thread::sleep(delay);
         }
@@ -495,7 +512,7 @@ mod tests {
         let started = Instant::now();
         let mut decoder = Decoder(Some(child));
         let limit = Duration::from_millis(100);
-        let result = decoder.wait(started, Some(limit), None);
+        let result = decoder.wait(started, Some(limit), None, None);
         if decoder.0.is_some() {
             decoder.stop(false).unwrap();
         }

@@ -7,6 +7,8 @@ param(
     [Parameter(Mandatory)][string]$App,
     [int]$BridgePort = 18876,
     [int]$HostPort = 18877,
+    [switch]$ClearAudio,
+    [string]$ReceiverDistro,
     [switch]$Interactive
 )
 
@@ -44,11 +46,25 @@ $key = Join-Path $work 'key.pem'
 $pin = & $node -e "const {X509Certificate,createHash}=require('node:crypto'); console.log(createHash('sha256').update(new X509Certificate(require('node:fs').readFileSync(process.argv[1])).publicKey.export({type:'spki',format:'der'})).digest('base64'))" $cert
 if ($LASTEXITCODE) { throw 'Cannot get the certificate SPKI pin.' }
 $config = Join-Path $work 'replay.conf'
-@("decoder=$decoder", 'source=iq', ('input=' + (Join-Path $fixtures 'p25p1_c4fm_vc.iq.json')), 'mode=p25-phase1', 'timeout_seconds=15') | Set-Content -Encoding UTF8 $config
+$fixture = Join-Path $fixtures 'p25p1_c4fm_vc.iq.json'
+if ($ReceiverDistro) {
+    function LinuxPath([string]$Path) {
+        $translated = wsl.exe -d $ReceiverDistro --exec wslpath -a $Path
+        if ($LASTEXITCODE) { throw 'Cannot translate the receiver path for WSL.' }
+        return $translated
+    }
+    $runner = LinuxPath $runner
+    $decoder = LinuxPath $decoder
+    $fixture = LinuxPath $fixture
+}
+@("decoder=$decoder", 'source=iq', "input=$fixture", 'mode=p25-phase1', 'timeout_seconds=15') | Set-Content -Encoding UTF8 $config
+if ($ReceiverDistro) { $config = LinuxPath $config }
 $endpoint = "https://127.0.0.1:$BridgePort"
 $admin = "https://127.0.0.1:$HostPort"
 $profile = Join-Path $work 'host-profile'
 $args = @((Join-Path $work 'host-runner.mjs'), $bridge, $runner, $config, $app, $work, $state, $cert, $key, $pin, $endpoint, $admin, $profile)
+if ($ClearAudio) { $args += '--clear-pcm' } else { $args += '--telemetry' }
+if ($ReceiverDistro) { $args += $ReceiverDistro }
 $process = Start-Process -FilePath $node -ArgumentList (($args | ForEach-Object { '"' + $_ + '"' }) -join ' ') -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $work 'host.stdout') -RedirectStandardError (Join-Path $work 'host.stderr')
 try {
     "Logs: $work" | Tee-Object -FilePath $log
@@ -59,7 +75,9 @@ try {
     }
     if (!$Interactive) {
         $ErrorActionPreference = 'Continue'
-        & $node (Join-Path $work 'smoke.mjs') $endpoint $state $pin (Join-Path $work 'probe.js') 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
+        $smokeArgs = @((Join-Path $work 'smoke.mjs'), $endpoint, $state, $pin, (Join-Path $work 'probe.js'))
+        if ($ClearAudio) { $smokeArgs += '--clear-pcm' }
+        & $node @smokeArgs 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
         exit $LASTEXITCODE
     }
     "Client URL: $endpoint"
@@ -78,14 +96,28 @@ try {
         Remove-Item -LiteralPath $done
         return $response
     }
+    $replaying = $false
+    $replayDone = Join-Path $state 'replay.done'
     while (!$process.HasExited) {
-        switch ((Read-Host 'issue, replay, counts, revoke or stop').Trim().ToLowerInvariant()) {
-            'issue' {
+        $prompt = if ($ClearAudio) { 'issue, issue-audio, replay, counts, revoke or stop' } else { 'issue, replay, counts, revoke or stop' }
+        $command = ([string](Read-Host $prompt)).Trim().ToLowerInvariant()
+        if ($replaying -and (Test-Path -LiteralPath $replayDone)) {
+            Get-Content -LiteralPath $replayDone -Raw
+            Remove-Item -LiteralPath $replayDone
+            $replaying = $false
+        }
+        switch ($command) {
+            { $_ -eq 'issue' -or ($ClearAudio -and $_ -eq 'issue-audio') } {
                 if (Test-Path (Join-Path $state 'invite.key')) { 'Revoke the current invite before issuing another.'; break }
-                Request 'issue' | Out-Null
+                Request $_ | Out-Null
                 "Private invite file: $(Join-Path $state 'invite.key')"
             }
-            'replay' { Request 'replay' }
+            'replay' {
+                if ($replaying) { 'Replay is already running.'; break }
+                New-Item -Path (Join-Path $state 'replay.request') -ItemType File | Out-Null
+                $replaying = $true
+                'Replay requested.'
+            }
             'counts' { Request 'counts' }
             'revoke' { Request 'revoke' | Out-Null; 'Invite revoked.' }
             'stop' { return }

@@ -359,7 +359,7 @@ fn emit(frame: Frame) -> Result<(), String> {
         Frame::System { data } => ("system", data.map_or_else(|| json!({}), |data| json!(data))),
         Frame::Call { data } => ("call", json!(data)),
     };
-    write_line(json!({"v": REMOTE_PROTOCOL, "type": "live", "topic": topic, "data": data}))
+    write_line(&json!({"v": REMOTE_PROTOCOL, "type": "live", "topic": topic, "data": data}))
 }
 
 pub fn health(input: &'static str, up: bool, recovery: Option<&str>) -> Result<(), String> {
@@ -370,7 +370,7 @@ pub fn health(input: &'static str, up: bool, recovery: Option<&str>) -> Result<(
     if let Some(state) = recovery {
         frame["recovery"] = json!(state);
     }
-    write_line(frame)
+    write_line(&frame)
 }
 
 pub fn clear(input: &'static str, recovery: Option<&str>) -> Result<(), String> {
@@ -389,10 +389,12 @@ pub fn clear(input: &'static str, recovery: Option<&str>) -> Result<(), String> 
     })
 }
 
-fn write_line(frame: Value) -> Result<(), String> {
+pub fn write_line(frame: &impl Serialize) -> Result<(), String> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    writeln!(out, "{frame}")
+    serde_json::to_writer(&mut out, frame)
+        .map_err(|err| format!("cannot write headless output: {err}"))?;
+    writeln!(out)
         .and_then(|_| out.flush())
         .map_err(|err| format!("cannot write headless telemetry: {err}"))
 }
