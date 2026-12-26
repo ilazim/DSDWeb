@@ -3,32 +3,29 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { createServer, request } from 'node:https';
+import { createServer, request, type RequestOptions } from 'node:https';
+import { isIP } from 'node:net';
+import { checkServerIdentity } from 'node:tls';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Browser, type BrowserContext } from '@playwright/test';
 import type {} from './host-page';
 import { liveWindowMs, ReceiverAcceptance, type DmrAcceptance } from './receiver-acceptance';
+import { bridgeAddress, checkCertificate, httpsOrigin } from './host-network';
 
-const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode, receiverAction, receiverDistro, acceptanceMode, liveSeconds] = process.argv.slice(2);
+const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode,
+  receiverAction, receiverDistro, acceptanceMode, liveSeconds, lanAddress, lanCert, lanKey, lanCa] = process.argv.slice(2);
 const distro = receiverDistro === '-' ? undefined : receiverDistro;
+const packaged = process.env.DSDWEB_PACKAGED_HOST === '1';
 if (![bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile].every(Boolean)) {
   throw new Error('See server/lan/README.md for the launcher arguments.');
 }
 
-function loopback(value: string) {
-  const url = new URL(value);
-  if (url.origin !== value || url.protocol !== 'https:' || url.hostname !== '127.0.0.1' || !url.port) {
-    throw new Error('This LAN host launcher requires explicit HTTPS loopback origins.');
-  }
-  return url;
-}
-
-const bridgeUrl = loopback(endpoint!), adminUrl = loopback(admin!);
-if (bridgeUrl.port === adminUrl.port || !/^[A-Za-z0-9+/]{43}=$/.test(fingerprint!)) {
-  throw new Error('Use distinct ports and the test certificate’s SHA-256 SPKI pin.');
-}
+const bridgeUrl = httpsOrigin(endpoint!), adminUrl = httpsOrigin(admin!, true);
+const bind = bridgeAddress(bridgeUrl, lanAddress, adminUrl);
+if (!!lanAddress !== !!lanCert || !!lanAddress !== !!lanKey || (lanCa && !lanAddress)
+  || !/^[A-Za-z0-9+/]{43}=$/.test(fingerprint!)) throw new Error('Supply complete LAN TLS inputs and the admin SPKI pin.');
 
 const state = resolve(stateDir!);
 const clearPcm = audioMode === '--clear-pcm';
@@ -55,16 +52,43 @@ for (const path of [inviteFile, join(state, 'ready'), ...commands.flatMap((comma
   if (await access(path).then(() => true, () => false)) throw new Error('Use a fresh private command directory.');
 }
 
-const [cert, key, hostHtml, hostScript] = await Promise.all([
+const [cert, key, hostHtml, hostScript, lanCertificate, lanPrivateKey, lanTrust] = await Promise.all([
   readFile(certFile!), readFile(keyFile!), readFile(join(pageFiles!, 'host.html')), readFile(join(pageFiles!, 'host-page.js')),
+  lanCert ? readFile(lanCert) : undefined, lanKey ? readFile(lanKey) : undefined, lanCa ? readFile(lanCa) : undefined,
 ]);
+checkCertificate(cert, key, adminUrl.hostname);
+if (lanCertificate && lanPrivateKey) checkCertificate(lanCertificate, lanPrivateKey, bridgeUrl.hostname);
+const bridgeRequest = (path: string, options: RequestOptions, callback: Parameters<typeof request>[2]) => {
+  const url = new URL(path, bridgeUrl);
+  return request(url, { ...options, ca: lanAddress ? lanTrust || undefined : cert,
+    // Use the explicit bind address locally while TLS still checks the advertised hostname.
+    ...(lanAddress && { hostname: lanAddress, servername: isIP(bridgeUrl.hostname) ? '' : bridgeUrl.hostname,
+      checkServerIdentity: (_, peer) => checkServerIdentity(bridgeUrl.hostname, peer) }),
+  }, callback);
+};
+let hostToken: string | undefined;
 const adminServer = createServer({ cert, key }, (req, res) => {
-  if (req.headers.host !== adminUrl.host || req.method !== 'GET') { res.writeHead(404).end(); return; }
+  if (req.headers.host !== adminUrl.host) { res.writeHead(404).end(); return; }
+  if (lanAddress && req.method === 'POST' && req.headers.origin === adminUrl.origin && hostToken
+    && req.headers.authorization === `Bearer ${hostToken}`
+    && /^\/lan-pair\/(?:offers|answer\/[A-Za-z0-9_-]{22})$/.test(req.url ?? '')) {
+    const upstream = bridgeRequest(req.url!, { method: 'POST', headers: { Origin: adminUrl.origin,
+      Authorization: req.headers.authorization, 'Content-Type': 'text/plain; charset=utf-8' }, timeout: 4000 }, (response) => {
+      res.writeHead(response.statusCode ?? 502, { 'Cache-Control': 'no-store' });
+      response.pipe(res);
+    });
+    upstream.once('timeout', () => upstream.destroy());
+    upstream.once('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+    res.once('close', () => upstream.destroy());
+    req.pipe(upstream);
+    return;
+  }
+  if (req.method !== 'GET') { res.writeHead(404).end(); return; }
   const page = req.url === '/';
   if (!page && req.url !== '/host-page.js') { res.writeHead(404).end(); return; }
   res.writeHead(200, { 'Content-Type': page ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8',
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
-    'Content-Security-Policy': `default-src 'none'; script-src 'self'; connect-src ${bridgeUrl.origin}; frame-ancestors 'none'; form-action 'none'`,
+    'Content-Security-Policy': `default-src 'none'; script-src 'self'; connect-src ${lanAddress ? "'self'" : bridgeUrl.origin}; frame-ancestors 'none'; form-action 'none'`,
   }).end(page ? hostHtml : hostScript);
 });
 
@@ -97,6 +121,7 @@ async function stopProcess(child: ChildProcess | undefined, tree = false) {
 }
 
 let exitCode = 0;
+let stage = 'opening loopback admin';
 process.on('SIGINT', () => { stopping = true; });
 process.on('SIGTERM', () => { stopping = true; });
 
@@ -105,12 +130,13 @@ try {
     adminServer.once('error', fail);
     adminServer.listen(Number(adminUrl.port), '127.0.0.1', ok);
   });
-  bridgeProcess = spawn(bridge!, ['-lan-listen', bridgeUrl.host, '-lan-cert', certFile!, '-lan-key', keyFile!,
+  stage = 'starting HTTPS bridge';
+  bridgeProcess = spawn(bridge!, ['-lan-listen', bind, '-lan-cert', lanAddress ? lanCert! : certFile!, '-lan-key', lanAddress ? lanKey! : keyFile!,
     '-origin', bridgeUrl.origin, '-lan-app', appDir!, '-lan-app-origin', adminUrl.origin],
     { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   // The bridge emits its host token on stdout. Use it in memory, never inherit or log that stream.
   const bridgeLines = createInterface({ input: bridgeProcess.stdout! });
-  const token = await Promise.race([
+  hostToken = await Promise.race([
     new Promise<string>((ok, fail) => {
       bridgeProcess!.once('error', fail);
       bridgeLines.on('line', (line) => {
@@ -121,10 +147,15 @@ try {
     }),
     sleep(5000, undefined, { ref: false }).then(() => { throw new Error('LAN bridge did not start.'); }),
   ]);
+  stage = 'checking HTTPS bridge certificate and listener';
   await new Promise<void>((ok, fail) => {
     // Validate HTTPS using the supplied local certificate and check the bridge is actually listening.
     const attempt = () => {
-      const probe = request(bridgeUrl, { ca: cert, timeout: 1000 }, (response) => { response.resume(); ok(); });
+      const probe = bridgeRequest('/', { timeout: 1000 }, (response) => {
+        response.resume();
+        if (response.statusCode === 200) ok();
+        else fail(new Error('LAN bridge did not serve the web app.'));
+      });
       probe.once('error', (error: NodeJS.ErrnoException) => {
         if (error.code === 'ECONNREFUSED' && bridgeProcess?.exitCode === null && Date.now() < deadline) setTimeout(attempt, 50);
         else fail(error);
@@ -135,12 +166,13 @@ try {
     attempt();
   });
 
+  stage = 'launching headless Chromium';
   const browserOptions = {
     // The dedicated unattended sender may need the Web Audio fallback sink.
-    channel: 'chrome', headless: true, args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
+    ...(process.platform === 'win32' && { channel: 'chrome' }), headless: true, args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
       ...(clearPcm ? ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling'] : [])],
   };
-  if (acceptance) {
+  if (acceptance || packaged) {
     browser = await chromium.launch(browserOptions);
     hostBrowser = await browser.newContext({ acceptDownloads: false });
   } else {
@@ -148,15 +180,15 @@ try {
   }
   await hostBrowser.route('**/*', (route) => {
     const origin = new URL(route.request().url()).origin;
-    return origin === adminUrl.origin || origin === bridgeUrl.origin ? route.continue() : route.abort();
+    return origin === adminUrl.origin || (!lanAddress && origin === bridgeUrl.origin) ? route.continue() : route.abort();
   });
   const page = hostBrowser.pages()[0] ?? await hostBrowser.newPage();
+  stage = 'loading signed LAN mailbox host';
   await page.goto(adminUrl.origin);
   await page.waitForFunction(() => Boolean(window.startHeadlessLan));
-  const hostToken = token;
-  await page.evaluate(async ({ endpoint, token, clearPcm, acceptance }) => {
-    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm, acceptance);
-  }, { endpoint: endpoint!, token: hostToken, clearPcm, acceptance });
+  await page.evaluate(async ({ endpoint, token, clearPcm, acceptance, mailbox }) => {
+    window.headlessLan = await window.startHeadlessLan(endpoint, token, 'Headless receiver', clearPcm, acceptance, mailbox);
+  }, { endpoint: endpoint!, token: hostToken!, clearPcm, acceptance, mailbox: lanAddress ? adminUrl.origin : bridgeUrl.origin });
   await page.waitForFunction(() => window.headlessLan?.ready());
 
   async function take(command: typeof commands[number]) {
@@ -241,16 +273,25 @@ try {
       observed?.finish(child.exitCode, stopRequested);
       if (!stopping) await acknowledge(action, observed ? { ok: !rejected, receiver: observed.snapshot() }
         : { ok: child.exitCode === 0 && !rejected });
-      decoder = undefined;
-    })();
+    })().catch(() => {
+      exitCode = 1;
+      stopping = true;
+    }).finally(() => { decoder = undefined; });
   }
 
-  await writeFile(join(state, 'ready'), '', { flag: 'wx', mode: 0o600 });
+  await writeFile(join(state, 'ready'), action, { flag: 'wx', mode: 0o600 });
+  stage = 'serving local commands';
   while (!stopping) {
     if (await take('stop')) break;
     for (const command of acceptance ? ['issue-audio'] as const : ['issue', 'issue-audio'] as const) {
       if (!await take(command)) continue;
-      if (inviteId) throw new Error('Revoke the previous invite before issuing another.');
+      if (inviteId || (command === 'issue-audio' && !clearPcm)) {
+        if (packaged) {
+          await acknowledge(command, false);
+          continue;
+        }
+        throw new Error('An active invite or audio configuration prevents issuing this invite.');
+      }
       const invite = await page.evaluate((listen) => window.headlessLan.issue(listen), command === 'issue-audio');
       inviteId = invite.id;
       await writeFile(inviteFile, invite.key, { flag: 'wx', mode: 0o600 });
@@ -266,7 +307,7 @@ try {
     }
     if (await take('counts')) await acknowledge('counts', await page.evaluate(() => window.headlessLan.counts()));
     if (acceptance && await take('receiver-counts')) await acknowledge('receiver-counts', receiver?.snapshot() ?? null);
-    if (await take(action)) {
+    if ((!packaged || !decoder) && await take(action)) {
       if (acceptance && (!inviteId || (await page.evaluate(() => window.headlessLan.counts())).connected !== 1)) {
         throw new Error('Pair the clear audio listener before starting reception.');
       }
@@ -284,16 +325,18 @@ try {
   await page.evaluate(() => window.headlessLan.close());
 } catch {
   // Do not let Playwright or an SDP error put private launch arguments or invites in a log.
-  console.error('Local LAN host stopped before completing an operation. Check the bridge, certificate, app build and command directory.');
+  console.error(`Local LAN host stopped at: ${stage}. Check the bridge, certificate, app build and command directory.`);
   exitCode = 1;
 } finally {
   stopping = true;
   if (decoder) await terminateReceiver?.();
-  await decoderDone?.catch(() => undefined);
-  await hostBrowser?.close();
-  await browser?.close();
+  await Promise.race([decoderDone?.catch(() => undefined), sleep(2000, undefined, { ref: false })]);
+  await hostBrowser?.close().catch(() => undefined);
+  await browser?.close().catch(() => undefined);
   await stopProcess(bridgeProcess);
   adminServer.close();
+  adminServer.closeAllConnections();
+  if (packaged) await unlink(join(state, 'ready')).catch(() => undefined);
   await unlink(inviteFile).catch(() => undefined);
   process.exitCode = exitCode;
 }

@@ -77,7 +77,7 @@ node build/headless-smoke-telemetry.cjs server/target/release/dsdweb-headless \
   /opt/dsd-neo/dsd-neo third_party/dsd-neo/tests/fixtures/iq
 ```
 
-The [local LAN compatibility host](lan/README.md) consumes this feed using the existing invite admission, LAN bridge, and signed WebRTC session. The Rust CLI itself opens no Remote listener.
+The [portable LAN host](lan/PACKAGE.md) and [loopback compatibility test](lan/README.md) consume this feed using the existing invite admission, LAN bridge, and signed WebRTC session. The Rust CLI itself opens no Remote listener.
 
 ## Opt-in clear audio
 

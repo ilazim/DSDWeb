@@ -14,7 +14,7 @@ const role = 'headless-view';
 const audioRole = 'headless-clear-audio';
 const profile = 'dsdweb-headless-lan';
 
-async function start(endpoint: string, token: string, name: string, clearPcm: boolean, acceptance?: DmrAcceptance) {
+async function start(endpoint: string, token: string, name: string, clearPcm: boolean, acceptance?: DmrAcceptance, mailbox = endpoint) {
   const [identity, db] = await Promise.all([openIdentity('host', profile + '-identity'), openHostDb(profile + '-host')]);
   const snapshot = new Map<Topic, unknown>();
   const audio = clearPcm ? new HostAudio() : undefined;
@@ -37,9 +37,9 @@ async function start(endpoint: string, token: string, name: string, clearPcm: bo
   service.setReceiver({ id: defaultReceiverId, name, input: 'none', up: false });
   service.setEnabled(true);
   let mailboxReady = false;
-  // The host page stays on a separate loopback origin from the bridge-served client. The
-  // shared adapter otherwise supplies Origin automatically on a cross-origin POST.
-  const stopMailbox = serveLanMailbox(endpoint, token, (code) => service.answerLanInvite(code), (error) => {
+  // The LAN launcher proxies authenticated mailbox requests through the loopback host page.
+  // The compatibility launcher can reach the bridge directly.
+  const stopMailbox = serveLanMailbox(mailbox, token, (code) => service.answerLanInvite(code), (error) => {
     mailboxReady = !error;
   });
   let input: InputKind = 'none';

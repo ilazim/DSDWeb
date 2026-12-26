@@ -1,5 +1,7 @@
 # Local LAN compatibility host
 
+For a reusable Windows or Linux install, see the [portable host package](PACKAGE.md). The following smoke launcher still provides a separate loopback test with disposable TLS and browser state.
+
 This test launcher connects the Rust receiver to DSDWeb's existing `HostService` and LAN mailbox adapter. A dedicated headless Chrome profile provides WebRTC and uses the existing browser identity and membership stores. The Go bridge serves the unchanged web application and exchanges signed offers and answers over HTTPS. The client then uses the normal signed Remote v3 session on ordered `live` and unordered `spectrum` data channels. The Rust CLI still starts, supervises, and reaps the decoder.
 
 The test launcher only binds loopback and by default issues an expiring one-device unified invite with `live.view` only. It forwards receiver health and the decoder's system readout through the existing role filter. Unknown call identities remain withheld.

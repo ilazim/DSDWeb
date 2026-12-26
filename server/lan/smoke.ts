@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { chromium, type Page } from '@playwright/test';
 import type {} from './probe';
 import { liveWindowMs, type ReceiverCounts } from './receiver-acceptance';
 
-const [endpoint, directory, fingerprint, probeFile, audioMode, replayMode, liveSeconds] = process.argv.slice(2);
-if (![endpoint, directory, fingerprint, probeFile].every(Boolean)) throw new Error('Missing smoke arguments.');
+const [endpoint, directory, fingerprint, probeOrCli, audioMode, replayMode, liveSeconds] = process.argv.slice(2);
+if (![endpoint, directory, fingerprint, probeOrCli].every(Boolean)) throw new Error('Missing smoke arguments.');
 const stateDir = directory!;
+const packaged = audioMode === '--packaged-dmr';
+const runFile = promisify(execFile);
+const packageCommand = async (verb: string) => (await runFile(process.execPath, [probeOrCli!, verb, stateDir],
+  { windowsHide: true, timeout: 22_000 })).stdout.trim();
 let stage = 'starting smoke';
 
 async function waitFor<T>(callback: () => Promise<T | undefined>, timeout = 15_000): Promise<T> {
@@ -50,8 +56,21 @@ async function joined(page: Page, role = 'Headless live view') {
 function observeAudio() {
   // Observe the real browser's peer and built-in RTP stats. The app and its SDP are unmodified.
   const peers: RTCPeerConnection[] = [];
+  const ice: { state: RTCIceConnectionState; localCount: number; remoteCount: number }[] = [];
   window.RTCPeerConnection = class extends RTCPeerConnection {
-    constructor(config?: RTCConfiguration) { super(config); peers.push(this); }
+    constructor(config?: RTCConfiguration) {
+      super(config);
+      peers.push(this);
+      const stats = { state: this.iceConnectionState, localCount: 0, remoteCount: 0 };
+      ice.push(stats);
+      this.addEventListener('icecandidate', ({ candidate }) => { if (candidate) stats.localCount++; });
+      this.addEventListener('iceconnectionstatechange', () => {
+        if (this.iceConnectionState !== 'closed') stats.state = this.iceConnectionState;
+      });
+      this.addEventListener('signalingstatechange', () => {
+        stats.remoteCount = Math.max(stats.remoteCount, this.remoteDescription?.sdp.match(/^a=candidate:.+$/gm)?.length ?? 0);
+      });
+    }
   };
   let packets = 0;
   let energy = 0;
@@ -92,13 +111,14 @@ function observeAudio() {
       }
     }
     return { packets, energy, opus, rms, nonSilent, tracks: peers.flatMap((peer) => peer.getReceivers()).filter((rx) => rx.track.kind === 'audio').length,
-      open: peers.some((peer) => peer.connectionState === 'connected') };
+      open: peers.some((peer) => peer.connectionState === 'connected'), ice };
   } });
 }
 
 declare global { interface Window {
   headlessStartAudioMonitor(): void;
-  headlessAudioStats(): Promise<{ packets: number; energy: number; opus: boolean; rms: number; nonSilent: number; tracks: number; open: boolean }>;
+  headlessAudioStats(): Promise<{ packets: number; energy: number; opus: boolean; rms: number; nonSilent: number; tracks: number; open: boolean;
+    ice: { state: RTCIceConnectionState; localCount: number; remoteCount: number }[] }>;
 } }
 
 const audioStats = (page: Page) => page.evaluate(() => window.headlessAudioStats());
@@ -222,10 +242,63 @@ async function acceptDmr(listener: Page, mode: 'live' | 'fixture') {
   }
 }
 
-const bundle = await readFile(probeFile!);
-const browser = await chromium.launch({ channel: 'chrome', headless: true,
-  args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
+const bundle = packaged ? undefined : await readFile(probeOrCli!);
+const browser = await chromium.launch({ ...(process.platform === 'win32' && { channel: 'chrome' }), headless: true,
+  args: [...(fingerprint !== '-' ? [`--ignore-certificate-errors-spki-list=${fingerprint}`] : []), '--disable-background-networking',
     '--disable-background-timer-throttling'] });
+
+async function packagedReplay(page: Page) {
+  stage = 'packaged host issue-audio';
+  await packageCommand('issue-audio');
+  const invite = await readFile(join(stateDir, 'invite.key'), 'utf8');
+  assert(invite.startsWith('dsdweb-invite2.'));
+  stage = 'packaged guest HTTPS navigation';
+  const offerStatuses: number[] = [];
+  page.on('response', (response) => {
+    if (response.url() === `${endpoint}/lan-pair/offer`) offerStatuses.push(response.status());
+  });
+  await page.goto(`${endpoint}/#join=${invite}`);
+  stage = 'packaged guest signed one-use pairing';
+  await joined(page, 'Headless clear audio').catch(async (error) => {
+    console.error(`Guest offer status: ${offerStatuses.join(', ') || 'no response'}; ICE: ${JSON.stringify((await audioStats(page)).ice)}.`);
+    throw error;
+  });
+  assert.equal(new URL(page.url()).hash, '');
+  const saved = await savedMembership(page);
+  stage = 'packaged guest saved reconnect';
+  await page.reload();
+  await joined(page, 'Headless clear audio');
+  assert.equal(await savedMembership(page), saved);
+  assert.deepEqual(JSON.parse(await packageCommand('counts')), { connected: 1, members: 1, invites: 1 });
+  console.log('Signed one-use LAN invite accepted; the saved device reconnected without a second use.');
+  stage = 'packaged host non-silent Opus';
+  await page.getByRole('button', { name: 'Enable audio', exact: true }).click({ timeout: 1500 }).catch(() => undefined);
+  await waitFor(async () => (await audioStats(page)).tracks === 1 ? true : undefined, 10_000);
+  await page.evaluate(() => window.headlessStartAudioMonitor());
+  const before = await audioStats(page);
+  const replay = packageCommand('replay');
+  void replay.catch(() => undefined);
+  const playing = await waitFor(async () => {
+    const stats = await audioStats(page);
+    return stats.opus && stats.packets > before.packets && stats.nonSilent > before.nonSilent ? stats : undefined;
+  }, 6500);
+  assert.equal(await replay, 'Receiver operation finished.');
+  await page.getByLabel('Receiver health').getByText('Headless receiver · Down', { exact: true }).waitFor({ timeout: 6000 });
+  console.log(`Non-silent decoded DMR Opus: ${playing.packets - before.packets} additional RTP packets, playback RMS ${playing.rms.toFixed(4)}.`);
+  stage = 'packaged host revocation';
+  await packageCommand('revoke');
+  await page.getByRole('alert').getByText('This device no longer has access.').waitFor({ timeout: 6000 });
+  await waitFor(async () => !(await audioStats(page)).open ? true : undefined, 6000);
+  const revoked = await audioStats(page);
+  await page.getByRole('button', { name: 'Reconnect to Headless receiver' }).click();
+  await page.getByRole('alert').getByText('The receiver refused this invite or device.').waitFor({ timeout: 15_000 });
+  const after = await audioStats(page);
+  assert.equal(after.open, false);
+  assert.equal(after.packets, revoked.packets);
+  assert.equal(after.nonSilent, revoked.nonSilent);
+  assert.deepEqual(JSON.parse(await packageCommand('counts')), { connected: 0, members: 0, invites: 0 });
+  console.log('Revocation closed playback and refused the saved device.');
+}
 async function smokeReplay() {
   // One context stands in for an unchanged persistent browser profile. Reload does not re-use the invite.
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -275,7 +348,7 @@ async function smokeReplay() {
   // its own page on the client origin, without changing the built app or any of its client pages.
   const probe = await browser.newContext();
   await probe.route(`${endpoint}/__headless-probe`, (route) => route.fulfill({ contentType: 'text/html', body: '<script defer src="/__headless-probe.js"></script>' }));
-  await probe.route(`${endpoint}/__headless-probe.js`, (route) => route.fulfill({ contentType: 'text/javascript', body: bundle }));
+  await probe.route(`${endpoint}/__headless-probe.js`, (route) => route.fulfill({ contentType: 'text/javascript', body: bundle! }));
   await probe.route('**/*', (route) => new URL(route.request().url()).origin === endpoint ? route.fallback() : route.abort());
   const probePage = await probe.newPage();
   await probePage.goto(`${endpoint}/__headless-probe`);
@@ -343,13 +416,14 @@ async function smokeReplay() {
 
 const acceptanceMode = audioMode === '--accept-live' ? 'live' : audioMode === '--accept-fixture' ? 'fixture' : undefined;
 try {
-  if (acceptanceMode) {
+  if (acceptanceMode || packaged) {
     const isolated = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: false });
     await isolated.addInitScript(observeAudio);
     await isolated.route('**/*', (route) => new URL(route.request().url()).origin === endpoint ? route.continue() : route.abort());
     const page = await isolated.newPage();
     page.setDefaultTimeout(5000);
-    await acceptDmr(page, acceptanceMode);
+    if (acceptanceMode) await acceptDmr(page, acceptanceMode);
+    else await packagedReplay(page);
     await isolated.close();
   } else {
     await smokeReplay();
@@ -360,5 +434,9 @@ try {
   process.exitCode = 1;
 } finally {
   if (acceptanceMode) await issueCommand('stop', false).catch(() => undefined);
+  if (packaged) {
+    try { await packageCommand('stop'); }
+    catch { console.error('Packaged host did not acknowledge stop.'); process.exitCode = 1; }
+  }
   await browser.close();
 }
