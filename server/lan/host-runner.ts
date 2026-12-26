@@ -24,6 +24,8 @@ if (![bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fi
 
 const bridgeUrl = httpsOrigin(endpoint!), adminUrl = httpsOrigin(admin!, true);
 const bind = bridgeAddress(bridgeUrl, lanAddress, adminUrl);
+// Some private virtual LANs route UDP but not multicast DNS between peers.
+const numericIce = packaged && !!lanAddress && process.env.DSDWEB_LAN_NUMERIC_ICE === '1';
 if (!!lanAddress !== !!lanCert || !!lanAddress !== !!lanKey || (lanCa && !lanAddress)
   || !/^[A-Za-z0-9+/]{43}=$/.test(fingerprint!)) throw new Error('Supply complete LAN TLS inputs and the admin SPKI pin.');
 
@@ -169,7 +171,9 @@ try {
   stage = 'launching headless Chromium';
   const browserOptions = {
     // The dedicated unattended sender may need the Web Audio fallback sink.
-    ...(process.platform === 'win32' && { channel: 'chrome' }), headless: true, args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
+    ...(process.platform === 'win32' && { channel: 'chrome' }), headless: true,
+    args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
+      ...(numericIce ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
       ...(clearPcm ? ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling'] : [])],
   };
   if (acceptance || packaged) {
