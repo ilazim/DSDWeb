@@ -1,4 +1,4 @@
-# Heard
+# Heard, recordings and Excel export
 
 The Heard tab lists what was heard in the current decode.
 
@@ -11,3 +11,9 @@ Actions: select a system, add a talkgroup to a group list, **Export to Excel**, 
 **Export to Excel** downloads one `dsdweb-heard.xlsx` workbook from the current Heard data without clearing or changing it. The first two sheets are **System Details** and **Observed Talkgroup Details**; each observed system and talkgroup pair then has a sheet listing its radio IDs, aliases and call counts (radio call counts are system totals). Identically numbered talkgroups on different systems stay separate.
 
 Adding a talkgroup to a list uses the group lists described in [Trunking and lists](TRUNKING_AND_LISTS.md).
+
+## Play saved calls
+
+When recording is enabled in Monitor, open **Recordings** to review the WAV files stored by this browser. Select **Play** on a row to open the dock at the bottom of the list. Pause or seek there without moving back to the start of the list. Available host recordings are also visible to remote listeners whose role permits recording access.
+
+The Heard workbook is a snapshot of the systems, talkgroups, and radio IDs in the Heard view. It does not contain recording audio. Download an individual recording if you need its WAV file.

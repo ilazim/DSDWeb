@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -157,8 +159,16 @@ func lanHandler(origin, token, appDirectory string) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Directory listings are not needed to run the app.
 		if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
-			http.NotFound(w, r)
-			return
+			if !strings.HasPrefix(r.URL.Path, "/docs/") {
+				http.NotFound(w, r)
+				return
+			}
+			// Serve generated guide directories only when an actual index exists.
+			index := filepath.Join(appDirectory, strings.TrimPrefix(r.URL.Path, "/"), "index.html")
+			if info, err := os.Stat(index); err != nil || !info.Mode().IsRegular() {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		files.ServeHTTP(w, r)
 	})

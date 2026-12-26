@@ -153,6 +153,7 @@ jobs:
         env:
           VITE_DSDWEB_INTERNET: 'on'
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
+          DSDWEB_PUBLIC_INDEXING: ${{ github.ref == 'refs/heads/main' && 'on' || 'off' }}
         run: pnpm build
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'

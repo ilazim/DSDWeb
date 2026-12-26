@@ -1,30 +1,25 @@
-# Quick start
+# Decode P25 in a browser without radio hardware
 
-The app is a static web app served by the deployment described in [Deployment and hosting](../../apps/web/DEPLOY.md). The decoder needs cross-origin isolation (COOP and COEP headers); without them nothing decodes. Chrome and Edge are the supported browsers for live input.
+Decode a short P25 radio sample in your browser. You don't need an account, an antenna, or USB or microphone permission.
 
-## Start a decode
+## Replay your first call
 
-1. Open the app. The Monitor is the default tab.
-2. In the Source panel, pick an input source: **WAV file**, **I/Q replay**, **Microphone**, **RTL-SDR**, or **Network bridge**.
-3. Pick a decode mode in the Decode section: Auto, P25 Phase 1, P25 Phase 2, DMR, NXDN48, NXDN96, D-STAR, YSF, dPMR, M17, EDACS, ProVoice. TETRA requires an I/Q source.
-4. Start the decode: **Start decode** for files, **Connect** for live inputs (microphone, RTL-SDR, network bridge). **Stop** or **Space** stops.
+1. Open [DSDWeb](https://dsdweb.inteser.xyz/) in desktop Chrome or Edge. Windows 10/11 is the primary target. On a phone, the web app opens the Remote client for an existing receiver.
+2. Save the P25 Phase 1 [I/Q data file](https://raw.githubusercontent.com/arancormonk/dsd-neo/da2d7fdfbd1d994d9ad3a364a18a981f1afe95b6/tests/fixtures/iq/p25p1_c4fm_vc.iq) and [matching JSON sidecar](https://raw.githubusercontent.com/arancormonk/dsd-neo/da2d7fdfbd1d994d9ad3a364a18a981f1afe95b6/tests/fixtures/iq/p25p1_c4fm_vc.iq.json) linked from the project README. Use **Save link as** if the browser displays the JSON instead of downloading it.
+3. In **Monitor → Source**, set **Input** to **I/Q replay**. Load the `.iq` file under **Data** and the `.iq.json` file under **Sidecar**. Under **Decode → Mode**, choose **P25 Phase 1**.
+4. Select **Start decode**. Look for the call in **Calls** or **Event log**. If you need to adjust playback, check volume and mute in **Audio**. The sample is short; start it again after **Replay complete** to hear another pass.
 
-## Sources
+![DSDWeb Monitor in Graphite showing a Phase 1 replay, the signal plots and a decoded call](../screenshots/gallery/web-monitor-graphite.png)
 
-- **WAV file** - choose a `.wav` file. WAV input is decoded as fast as possible; a long WAV can overrun the playback ring (see [Worker API and audio playback](../../packages/engine/AUDIO.md)).
-- **I/Q replay** - choose an I/Q data file and a sidecar JSON file. The sidecar must be a JSON object. Use paced I/Q replay for realtime playback (see [Worker API and audio playback](../../packages/engine/AUDIO.md)).
-- **Microphone** - choose a device. The page must be secure and cross-origin-isolated; polarity invert and input level are available.
-- **RTL-SDR** - choose a device (Chrome/Edge with WebUSB required). Set frequency, gain (Auto or dB), PPM (with the AUTO toggle), sample rate and bias tee before start.
-- **Network bridge** - set the bridge URL (default `ws://127.0.0.1:8765/bridge`) and the pairing token from the bridge console. See [Local bridge](../../bridge/README.md).
+## Pick your next step
 
-## Accounts
+- [Set up RTL-SDR, a microphone or line-in, or a network source](RTL_SDR.md).
+- [Decode conventional DMR or follow a Tier III site](DMR.md).
+- [Understand P25 Phase 1, Phase 2 and trunk following](P25.md).
+- [Share a receiver with a browser or phone](RECEIVER_SHARING.md) or [join with native Android Remote](ANDROID.md).
+- [See the other decode presets and input requirements](PROTOCOLS.md).
+- [Troubleshoot replay, reception and pairing](TROUBLESHOOTING.md).
 
-The app works without an account; data stays in the browser. Account sign-in is optional and not enabled on the live site; setup is described in [supabase/README.md](../../supabase/README.md).
+For a WAV recording of the original digital signal, choose **WAV file** instead. DSDWeb needs discriminator audio or I/Q samples; a recording of speech that has already been decoded is playback audio. Use clear test signals or traffic you are allowed to receive, and check local rules before recording or sharing it.
 
-## Remote access
-
-To share a receiver, open **Share** and create an invite. The other device opens the link, scans the
-QR code, or pastes the invite key in **Remote**. On phones and tablets the app opens in the **Remote
-client** with **Live** as the default tab; only tabs allowed by the role and bandwidth mode are
-shown. Use the [HTTPS bridge](../../bridge/README.md#one-step-lan-invites) for a LAN without
-internet. See [receiver sharing](../../README.md#share-a-receiver-with-one-invite).
+[Repository operating guide](README.md) · [Source and supported features](../../README.md) · [Upstream fixture provenance](https://github.com/arancormonk/dsd-neo/blob/da2d7fdfbd1d994d9ad3a364a18a981f1afe95b6/THIRD_PARTY.md#test-fixtures)
