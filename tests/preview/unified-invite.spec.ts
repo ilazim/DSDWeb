@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test, type BrowserContext, type Page, type Request } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { enterInvite, openApp } from '../e2e/remote-helpers';
 import { hostedTestBackend } from '../e2e/remote-hosted-backend';
 import { PROTOCOL_VERSION } from '../../packages/remote/src/protocol';
 import { issueInviteCommand } from '../../packages/remote/src/invite-issuance';
 
-const deployed = 'https://dsdweb-preview.lazim99.workers.dev';
+const deployed = 'https://dsdweb-unified-preview.lazim99.workers.dev';
 const fixtureRpc = 'https://dsdweb-rpc.test';
 const lanOffer = '/lan-pair/offer';
 const rpc = (name: string) => `/rest/v1/rpc/remote_${name}`;
@@ -95,6 +97,12 @@ test('one unified invite spans LAN, hosted direct and offline bridge access', as
   const isolated = mode === 'isolated';
   const site = isolated ? origin(process.env.DSDWEB_PREVIEW_LOCAL_URL, 'DSDWEB_PREVIEW_LOCAL_URL') : deployed;
   const api = isolated ? fixtureRpc : origin(process.env.DSDWEB_PREVIEW_RPC_ORIGIN, 'DSDWEB_PREVIEW_RPC_ORIGIN');
+  if (!isolated) {
+    const shared = parseEnv(readFileSync(new URL('../../apps/web/.env.production', import.meta.url), 'utf8')).VITE_SUPABASE_URL;
+    if (!/^https:\/\/[a-z0-9]{20}\.supabase\.co$/.test(api) || api === origin(shared, 'shared Supabase URL')) {
+      throw new Error('Deployed acceptance requires a distinct, canonical Supabase project URL.');
+    }
+  }
   const bridge = origin(process.env.DSDWEB_PREVIEW_BRIDGE_URL, 'DSDWEB_PREVIEW_BRIDGE_URL');
   const token = process.env.DSDWEB_PREVIEW_BRIDGE_TOKEN;
   if (!token || site === bridge || bridge === api || site === api || (isolated &&

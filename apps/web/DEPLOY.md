@@ -40,42 +40,57 @@ and app origin; the bridge app and the hosted app use separate identities.
 
 ### Unified invites: preview rollout and rollback
 
+Production and the existing `remote-access` Worker use the same Supabase project. The receiver
+mailbox migration also replaces the legacy `remote_mint_relay` function. Applying it there affects
+both sites, so use a separate, long-lived Supabase project or an approved persistent branch with its
+own API origin and database. Use versioned migrations only, without importing production accounts,
+receivers, grants, auth material, or relay configuration. Do not connect the pilot to automatic
+Supabase promotion into the shared project.
+
 1. Keep issuance off and follow the [migration-only checklist](#preview-migration-only-checklist).
-2. The deploy build reads the repository Actions variable `DSDWEB_PREVIEW_UNIFIED_INVITES` only
-   on `remote-access`. Leave it unset or `off` until the migration is verified and the preview
-   owner authorizes activation. Set it to exactly `on` under **Settings → Secrets and variables →
-   Actions → Variables**. The workflow then uses `https://dsdweb-preview.lazim99.workers.dev/`
-   for public invite links. Changing the variable alone does not deploy anything: use a fresh,
-   reviewed push to `remote-access` and wait for the normal verify and deploy jobs. PR checks,
-   routine test builds, `main` and the radio QA Worker do not use this switch. Then run the
-   [no-RF preview acceptance](#no-rf-preview-acceptance).
-3. To roll back issuance, set the variable to `off` (or remove it) and deploy the same compatible
-   preview code through a fresh reviewed push. Leave the mailbox migration, project, and browser
-   data in place so already-issued unified invites can still connect and be revoked. A build
-   predating unified support will not redeem them. Keep internet sharing enabled for hosted access.
+2. The repository maintainer sets these **Actions variables** for the pilot. They are read only in
+   the deploy build for a push to `preview/unified-invites-pilot`:
+
+   | Variable | Value |
+   | --- | --- |
+   | `DSDWEB_PREVIEW_SUPABASE_URL` | Isolated project's canonical `https://<project-ref>.supabase.co` origin (no trailing slash) |
+   | `DSDWEB_PREVIEW_SUPABASE_PUBLISHABLE_KEY` | Same project's `sb_publishable_…` browser key |
+   | `DSDWEB_PREVIEW_UNIFIED_INVITES` | Unset or `off` until explicit activation; then `on` |
+
+   Vite embeds the URL and browser key in the static assets, including the downloadable `site`
+   artifact. Keep DB passwords, management tokens, secret/service-role keys and relay credentials out
+   of CI and browser configuration. Cloudflare runtime variables cannot alter a built site's backend.
+   The build rejects missing, malformed or shared settings, checks the isolated mailbox RPC, and
+   checks the bundle for the configured pair and absence of the shared project reference.
+3. After the database check and explicit approval, use a fresh reviewed push to the pilot branch.
+   Normal CI verifies the commit and deploys its artifact to the separate `dsdweb-unified-preview`
+   Worker at `https://dsdweb-unified-preview.lazim99.workers.dev/`. Confirm this URL and that the
+   existing CI Cloudflare credential may deploy that Worker before the first push. The pilot is
+   signed-out and uses this URL for public links. Neither `main`, `remote-access`, radio QA, PR
+   builds nor ordinary tests consume these settings. If rehearsing the cutover, first deploy with
+   issuance off and check the deployed asset graph against the approved pilot origin. Then enable
+   issuance in a fresh reviewed pilot push and run the [no-RF preview acceptance](#no-rf-preview-acceptance).
+4. For issuance rollback, set the switch to `off` (or remove it) and deploy a compatible build to
+   the **same pilot Worker with the same isolated project**. Keep the mailbox migration and saved
+   browser data so already-issued unified grants can still connect and be revoked. Removing the
+   pilot backend settings blocks deployment; pointing the app at another project does not preserve
+   the pilot's grants.
 
 #### Preview migration-only checklist
 
-- Confirm the intended preview project reference matches the deployed bundle's Supabase origin
-  and the preview build's `VITE_SUPABASE_URL`. The checked-in deploy configuration currently uses
-  `https://rqfuruxwqrfryevxzghx.supabase.co` for hosted builds on both `remote-access` and `main`.
-  If both deployed bundles still point there, this additive SQL step affects the shared project
-  even though production issuance stays off. Get the database owner's approval for that scope.
-  Use private operator credentials outside the repo and test logs.
-- Record the deployed Worker revision, the migration list and a known-good legacy pairing or
-  saved reconnect baseline in disposable profiles. PR #143 leaves the legacy endpoint in place.
-  The earlier #116 checks used legacy issuance on `337de8e`. Keep that evidence and any pinned
-  legacy runner separate: after activation the unified Share UI manages existing legacy access but
-  no longer issues legacy links. For another legacy issuance run, use an authorized flag-off build.
-- From a clean checkout with only the reviewed migrations, run `supabase migration list --linked`
-  and `supabase db push --linked --dry-run`. Earlier remote-access and relay migrations must
-  already be applied. The only pending change should be `20261222000100_receiver_mailbox.sql`,
-  or none if it is already installed. Stop if any other migration is pending, especially #142's
-  `20261226000100_invite_claim_proof.sql`: it changes new legacy claims for older Android APKs.
-  If the mailbox is pending, the authorized operator runs `supabase db push --linked`, then
-  repeats the migration list and dry run to verify that specific version is applied with nothing pending.
-- With the Worker still on the previous revision or an issuer-off build, verify the new RPC through
-  PostgREST using the browser publishable key, never a service key. POST the following body to
+- The database owner identifies an authorized isolated project, confirms that its reference is
+  different from **both** deployed shared-site bundles, and holds its migration access. Use a
+  clean checkout of the reviewed pilot revision, run `supabase init` if needed and link only that
+  isolated target with `supabase link --project-ref <isolated-project-ref>`. Verify the linked
+  target before running `supabase migration list --linked` and `supabase db push --linked --dry-run`.
+- On a fresh project, the dry run should list the checked-in migrations in order through
+  `20261222000100_receiver_mailbox.sql`. On a prepared project, it should show only the reviewed
+  missing suffix of those migrations. Stop on drift, an unapproved version, or the presence of
+  #142's `20261226000100_invite_claim_proof.sql`. The owner applies the reviewed set with
+  `supabase db push --linked`, then repeats the list and dry run. Registry history and the API
+  check below are both required. Leave TURN approvals/configuration empty for direct acceptance.
+- Before configuring or activating the Worker, verify the new RPC through PostgREST using the
+  isolated browser publishable key. POST the following body to
   `/rest/v1/rpc/remote_receiver_open_attempt` with `apikey` and `Content-Type: application/json`.
   Expect HTTP `200` and JSON `null`. A `404` or `PGRST202` means the API does not see the function;
   `401` or `403` means the key or grants need checking. This probe creates no receiver or offer.
@@ -84,16 +99,33 @@ and app origin; the bridge app and the hosted app use separate identities.
   {"receiver":"00000000-0000-0000-0000-000000000000","host_key":"","invite_token":"","credential":"","use_relay":false}
   ```
 
-- Repeat the same legacy saved-reconnect baseline; in a disposable context confirm a fresh legacy
-  claim still works with the current APK, then revoke the test grant. Confirm unified issuance is
-  still off. Record the migration version and sanitized results before authorizing the switch.
+- Record the migration revision and sanitized probe result before authorizing the switch.
+
+#### Legacy and Android compatibility
+
+The original preview and production keep their project, app origins, receiver registrations,
+accounts and saved grants. Earlier #116 runs can still use the legacy preview. The pilot has no
+copy of those rows. Start with a disposable browser receiver, register it on the pilot and issue
+new pilot grants. Host credentials are scoped to the backend and host key; browser profiles and
+app origins also scope the local identity and saved access. Switching the existing preview in
+place would interrupt those links and account access even with issuance off.
+
+The published Android 0.3.0 APK is compiled for the original backend and understands legacy
+invites. It cannot join pilot hosted invites through a link, and changing a web build does not
+retarget it. A canary APK needs a rebuild with the existing `-PdsdwebInternetUrl` and
+`-PdsdwebInternetPublishableKey` overrides, native v2 recipient support and a newly issued pilot
+invite. Native builds that require #142's five-argument legacy claim proof cannot make fresh
+**legacy** claims on this pilot's migration set. Verify the older four-argument claim with an
+issuer-off web build or a matching legacy APK build. Keep #142 separate from the unified rollout.
+The pilot remains signed out. A later account rollout would need its own Auth redirect, private
+Realtime and mail configuration, and an explicit plan for existing account data.
 
 #### No-RF preview acceptance
 
 After authorized activation, use a dedicated LAN pairing-only bridge. Download the `site` artifact
 from the same verified push run that deployed the preview. Run the current bridge with
 `-lan-listen`, `-lan-cert`, `-lan-key`, and `-lan-app` pointing at those extracted static files.
-Set `-origin https://dsdweb-preview.lazim99.workers.dev`
+Set `-origin https://dsdweb-unified-preview.lazim99.workers.dev`
 and `-lan-app-origin` to the exact bridge HTTPS origin. Use an address reachable from the test machine
 and a certificate trusted by Chrome. No decoder input, SDR, microphone or TURN approval is required.
 
@@ -102,12 +134,12 @@ Set these environment variables in the invoking shell (keep the bridge host toke
 | Variable | Value |
 | --- | --- |
 | `DSDWEB_PREVIEW_TEST_MODE` | `preview` |
-| `DSDWEB_PREVIEW_RPC_ORIGIN` | Exact HTTPS Supabase origin confirmed above |
+| `DSDWEB_PREVIEW_RPC_ORIGIN` | Exact isolated Supabase origin confirmed above |
 | `DSDWEB_PREVIEW_BRIDGE_URL` | Exact HTTPS LAN bridge origin |
 | `DSDWEB_PREVIEW_BRIDGE_TOKEN` | Host token printed by that bridge process |
 
 Under the Windows heavy-job lease, run `corepack pnpm exec playwright test --config playwright.preview.config.ts`.
-The browser target is fixed to the preview Worker; the fixture permits hosted RPCs only to the
+The browser target is fixed to the pilot Worker; the fixture permits hosted RPCs only to the
 confirmed project. It uses fresh contexts, one disposable receiver, and a single Operator key
 minted by the authenticated Owner phone. It verifies LAN admission, host-side Operator refusal,
 same-device saved reconnect through hosted direct and back to LAN without another use, the same
