@@ -335,6 +335,7 @@ input[type='range'] { width: 100%; height: calc(14 * var(--ui-unit)); accent-col
 
 /* Plots */
 .plot-strip { position: relative; border-bottom: 1px solid var(--rule); }
+.plot-controls { display: flex; justify-content: flex-end; padding: calc(4 * var(--ui-unit)) calc(8 * var(--ui-unit)); color: var(--muted); }
 .plot-strip canvas, .scope { display: block; width: 100%; background: var(--field); }
 .plot-strip .spectrum { height: calc(112 * var(--ui-unit)); }
 .plot-strip .waterfall { height: calc(132 * var(--ui-unit)); }

@@ -45,6 +45,26 @@ const topDb = 30;
 const bottomDb = -100;
 const powerLevel = (db: number) => Math.max(0, Math.min(1, (db - bottomDb) / (topDb - bottomDb)));
 
+/** Dampen the center FFT bin and its nearest neighbors without changing the source frame. */
+export function hideCenterSpike(bins: Float32Array) {
+  if (bins.length < 5) return bins;
+  const center = Math.floor(bins.length / 2);
+  const left = bins[center - 2];
+  const right = bins[center + 2];
+  const display = bins.slice();
+  // A windowed FFT can spread DC into the bins next to the center.
+  for (let offset = -1; offset <= 1; offset++) {
+    const floor = left + (right - left) * (offset + 2) / 4;
+    display[center + offset] = Math.min(bins[center + offset], floor);
+  }
+  return display;
+}
+
+const dcSpikeKey = 'dsdweb.plots.hideDcSpike';
+function loadHideDcSpike() {
+  try { return localStorage.getItem(dcSpikeKey) === 'on'; } catch { return false; }
+}
+
 /** Control- and voice-channel frequencies drawn as dashed markers when they fall inside the span. */
 export interface ChannelMarker { hz: number; label: string; kind: 'cc' | 'vc' }
 
@@ -161,15 +181,17 @@ export interface PlotCanvases {
 /** Draws the decoder's visual snapshots into canvases that live in different parts of the layout. */
 export function usePlots(reader: VisualReader | undefined, active: boolean, theme: string, visible: boolean,
   centerHz?: number, markers: readonly ChannelMarker[] = []) {
-  const view = useRef({ centerHz, markers });
-  view.current = { centerHz, markers };
+  const [hideDcSpike, setHideDcSpike] = useState(loadHideDcSpike);
+  const view = useRef({ centerHz, markers, hideDcSpike });
+  view.current = { centerHz, markers, hideDcSpike };
   const spectrum = useRef<HTMLCanvasElement>(null);
   const waterfall = useRef<HTMLCanvasElement>(null);
   const constellation = useRef<HTMLCanvasElement>(null);
   const eye = useRef<HTMLCanvasElement>(null);
   const [rate, setRate] = useState(0);
   const [samplesPerSymbol, setSamplesPerSymbol] = useState(0);
-  useEffect(() => { setRate(0); setSamplesPerSymbol(0); }, [reader]);
+  const lastSpectrum = useRef<{ bins: Float32Array; rate: number } | undefined>(undefined);
+  useEffect(() => { lastSpectrum.current = undefined; setRate(0); setSamplesPerSymbol(0); }, [reader]);
 
   useEffect(() => {
     const spectrumCtx = spectrum.current?.getContext('2d');
@@ -205,8 +227,11 @@ export function usePlots(reader: VisualReader | undefined, active: boolean, them
           setSamplesPerSymbol(lastSps);
         }
         if (frame.spectrum.length > 1) {
-          drawSpectrum(spectrumCtx, frame.spectrum, frame.rate, view.current.centerHz, view.current.markers);
-          pushWaterfall(waterfallCtx, row, frame.spectrum);
+          lastSpectrum.current = { bins: frame.spectrum, rate: frame.rate };
+          const { centerHz, markers, hideDcSpike } = view.current;
+          const display = hideDcSpike ? hideCenterSpike(frame.spectrum) : frame.spectrum;
+          drawSpectrum(spectrumCtx, display, frame.rate, centerHz, markers);
+          pushWaterfall(waterfallCtx, row, display);
         }
         if (frame.constellation.some((value) => value !== 0)) drawConstellation(constellationCtx, frame.constellation);
         if (lastSps > 0 && frame.eye.length > 2 * lastSps && frame.eye.some((value) => value !== 0)) {
@@ -219,7 +244,20 @@ export function usePlots(reader: VisualReader | undefined, active: boolean, them
     return () => cancelAnimationFrame(animation);
   }, [reader, active, theme, visible]);
 
-  return { canvases: { spectrum, waterfall, constellation, eye } as PlotCanvases, rate, samplesPerSymbol };
+  useEffect(() => {
+    try { localStorage.setItem(dcSpikeKey, hideDcSpike ? 'on' : 'off'); } catch { /* Storage may be disabled. */ }
+    const frame = lastSpectrum.current;
+    const spectrumCtx = spectrum.current?.getContext('2d');
+    const waterfallCtx = waterfall.current?.getContext('2d');
+    if (!frame || !spectrumCtx || !waterfallCtx) return;
+    const display = hideDcSpike ? hideCenterSpike(frame.bins) : frame.bins;
+    drawSpectrum(spectrumCtx, display, frame.rate, view.current.centerHz, view.current.markers);
+    // Old rows used the previous setting. Start a clean waterfall with the current frame.
+    grid(waterfallCtx, 1, 1);
+    pushWaterfall(waterfallCtx, waterfallCtx.createImageData(waterfallCtx.canvas.width, 1), display);
+  }, [hideDcSpike]);
+
+  return { canvases: { spectrum, waterfall, constellation, eye } as PlotCanvases, rate, samplesPerSymbol, hideDcSpike, setHideDcSpike };
 }
 
 function axisLabels(rate: number, centerHz?: number) {
@@ -234,12 +272,18 @@ function axisLabels(rate: number, centerHz?: number) {
 export function SpectrumPlots({ plots, visible, live, centerHz }: {
   plots: ReturnType<typeof usePlots>; visible: boolean; live: boolean; centerHz?: number;
 }) {
-  const { canvases, rate } = plots;
+  const { canvases, rate, hideDcSpike, setHideDcSpike } = plots;
   if (!visible) return <div className="plot-off">Plots off</div>;
   return (
     <section className="plot-strip" aria-labelledby="signal-plots-title">
       <h2 id="signal-plots-title" className="sr-only">Signal plots</h2>
       <span className="sr-only">{rate ? (live ? 'Replay running' : 'Last frame') : (live ? 'Waiting for samples' : 'No samples')}</span>
+      <div className="plot-controls">
+        <label className="check" title="Hides a narrow spike at the plot center. Real signals at the center can also be hidden.">
+          <input type="checkbox" checked={hideDcSpike} onChange={(event) => setHideDcSpike(event.currentTarget.checked)} />
+          Hide DC spike
+        </label>
+      </div>
       <canvas ref={canvases.spectrum} className="spectrum" role="img" aria-label="Spectrum" width={1024} height={112}
         title={`${bottomDb} to +${topDb} dB relative`} />
       <div className="axis" aria-hidden="true">
