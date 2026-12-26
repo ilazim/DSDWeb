@@ -72,6 +72,7 @@ for (const name of ['dmr_voice_synth.iq.json', 'dmr_voice_synth.iq']) await copy
 for (const name of ['receiver-host.mjs', 'host.html']) await copyFile(join(source, name), join(out, name));
 await copyFile(join(source, 'PACKAGE.md'), join(out, 'README.md'));
 await copyFile(join(repo, 'LICENSE'), join(out, 'licenses', 'DSDWeb.txt'));
+await copyFile(join(repo, 'LICENSES', 'gorilla-websocket-BSD-2-Clause.txt'), join(out, 'licenses', 'gorilla-websocket-BSD-2-Clause.txt'));
 await cp(nativeNotices, join(out, 'licenses', 'native'), { recursive: true, dereference: true });
 
 const esbuild = require(join(modules, 'esbuild@0.27.7', 'node_modules', 'esbuild'));
