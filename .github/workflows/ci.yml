@@ -151,6 +151,7 @@ jobs:
       - name: Build the site for deploy
         if: github.event_name == 'push'
         env:
+          DSDWEB_PUBLIC_INDEXING: ${{ github.ref == 'refs/heads/main' && 'on' || 'off' }}
           VITE_DSDWEB_INTERNET: 'on'
           VITE_DSDWEB_ACCOUNTS: ${{ (vars.DSDWEB_ACCOUNTS == 'on' || (github.ref == 'refs/heads/remote-access' && vars.DSDWEB_ACCOUNTS != 'off')) && 'on' || 'off' }}
           VITE_DSDWEB_RELAY: ${{ github.ref == 'refs/heads/remote-access' && 'on' || 'off' }}

@@ -6,10 +6,37 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestLanAppServesGuideWithoutDirectoryListings(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"docs", "docs/media", "assets"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"index.html", "docs/index.html"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := lanAppFiles(dir)
+	for url, status := range map[string]int{
+		"/?remote=1": http.StatusOK, "/docs/": http.StatusOK, "/docs/missing/": http.StatusNotFound,
+		"/docs/media/": http.StatusNotFound, "/assets/": http.StatusNotFound,
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, url, nil))
+		if response.Code != status {
+			t.Errorf("%s: got %d, want %d", url, response.Code, status)
+		}
+	}
+}
 
 func TestLanMailbox(t *testing.T) {
 	const origin, appOrigin, token = "https://app.example.test", "https://receiver.example.test:8766", "host-token"

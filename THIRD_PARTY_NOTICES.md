@@ -17,6 +17,7 @@ this summary does not replace upstream per-file notices or resolve the caveats b
 | Cascadia Mono | [Cascadia Mono](https://github.com/microsoft/cascadia-code) Latin WOFF2 subsets (400, 700) from [@fontsource/cascadia-mono](https://fontsource.org/fonts/cascadia-mono) 5.3.1, [OFL-1.1](LICENSES/CascadiaMono-OFL-1.1.txt). Served from the app's own origin. |
 | QR Code Generator | [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4, [MIT](LICENSES/qrcode-generator-MIT.txt), copyright Kazuhiko Arase. Draws receiver invite QR codes in the browser. |
 | xlsx-format | [xlsx-format](https://github.com/sebastian-software/xlsx-format) 2.5.0, [Apache-2.0](LICENSES/Apache-2.0.txt), [copyright notices](LICENSES/xlsx-format-NOTICE.txt). Writes the Heard workbook in the browser. |
+| Marked | [Marked](https://github.com/markedjs/marked/tree/v18.4.4) 18.4.4, [MIT](https://github.com/markedjs/marked/blob/v18.4.4/LICENSE.md). Renders project Markdown at build time; not shipped to the browser. |
 
 ## Open licensing questions
 

@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, normalizePath } from 'vite';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
+import { docsSite } from './docs-site/build.mjs';
 
 const headers = {
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -12,7 +13,7 @@ const headers = {
 
 export default defineConfig({
   define: { __E2E__: JSON.stringify(process.env.DSDWEB_E2E === '1') },
-  plugins: [react(), tailwind(), viteStaticCopy({
+  plugins: [react(), tailwind(), docsSite(process.env.DSDWEB_PUBLIC_INDEXING === 'on'), viteStaticCopy({
     targets: [
       ...['@dsdweb/engine/browser', '@dsdweb/engine/browser/wasm',
         '@dsdweb/engine/browser/voice', '@dsdweb/engine/browser/voice/wasm'].map((artifact) => ({
