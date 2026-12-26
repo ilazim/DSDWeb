@@ -16,9 +16,11 @@ import { bridgeAddress, checkCertificate, httpsOrigin } from './host-network';
 import { fromAdminPage, hostedControl, readHostedConfig } from './hosted-control';
 
 const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode,
-  receiverAction, receiverDistro, acceptanceMode, liveSeconds, lanAddress, lanCert, lanKey, lanCa, run, hostConfig] = process.argv.slice(2);
+  receiverAction, receiverDistro, acceptanceMode, liveSeconds, lanAddress, lanCert, lanKey, lanCa, run, hostConfig,
+  browserChannel] = process.argv.slice(2);
 const distro = receiverDistro === '-' ? undefined : receiverDistro;
 const packaged = process.env.DSDWEB_PACKAGED_HOST === '1';
+const fullChromium = packaged && process.platform === 'linux' && browserChannel === 'chromium';
 if (packaged && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(run ?? '')) throw new Error('Missing command mailbox session.');
 if (![bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile].every(Boolean)) {
   throw new Error('See server/lan/README.md for the launcher arguments.');
@@ -226,6 +228,7 @@ try {
   const browserOptions = {
     // The dedicated unattended sender may need the Web Audio fallback sink.
     ...(process.platform === 'win32' && { channel: 'chrome' }), headless: true,
+    ...(fullChromium && { channel: 'chromium' }),
     ...(packaged && { chromiumSandbox: true }),
     args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
       ...(numericIce ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
@@ -417,9 +420,11 @@ try {
   await page.evaluate(() => window.headlessLan.close());
 } catch {
   // Do not let Playwright or an SDP error put private launch arguments or invites in a log.
-  const hint = stage === 'launching sandboxed Chromium'
-    ? 'Packaged hosts require a working Chromium sandbox. Check the browser installation and sandbox support for the host account.'
-    : 'Check the bridge, certificate, app build and command directory.';
+  let hint = 'Check the bridge, certificate, app build and command directory.';
+  if (stage === 'launching sandboxed Chromium') {
+    hint = 'Packaged hosts require a working Chromium sandbox. Check the browser installation and sandbox support for the host account.';
+    if (fullChromium) hint += ' Install the full pinned browser with the bundled Playwright CLI: install chromium --no-shell.';
+  }
   console.error(`Local LAN host stopped at: ${stage}. ${hint}`);
   exitCode = 1;
 } finally {

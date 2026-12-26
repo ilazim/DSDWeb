@@ -227,6 +227,12 @@ async function openHostLock(path, owner, run) {
 async function serve(file) {
   const hostConfig = await realpath(file);
   const settings = JSON.parse((await readFile(hostConfig, 'utf8')).replace(/^\uFEFF/, ''));
+  const { browserChannel } = settings;
+  if (browserChannel !== undefined && (process.platform !== 'linux' || browserChannel !== 'chromium')) {
+    console.error('browserChannel may only be set to "chromium" on Linux.');
+    process.exitCode = 1;
+    return;
+  }
   if (settings.hosted !== undefined && (settings.hosted === null || typeof settings.hosted !== 'object' || Array.isArray(settings.hosted))) {
     throw new Error('Invalid hosted receiver configuration.');
   }
@@ -258,7 +264,8 @@ async function serve(file) {
   const run = randomUUID();
   const args = [paths.host, paths.bridge, paths.runner, config, app, root, state, cert, key, pin,
     settings.endpoint, settings.admin, join(state, 'chromium-profile'), clearAudio ? '--clear-pcm' : '--telemetry', settings.action,
-    '-', '', '', settings.bind ?? '', lanCert ?? '', lanKey ?? '', ca ?? '', run, settings.hosted === undefined ? '' : hostConfig];
+    '-', '', '', settings.bind ?? '', lanCert ?? '', lanKey ?? '', ca ?? '', run, settings.hosted === undefined ? '' : hostConfig,
+    browserChannel ?? ''];
   const env = { ...process.env, DSDWEB_PACKAGED_HOST: '1' };
   if (process.platform === 'linux') env.LD_LIBRARY_PATH = [join(root, 'lib'), env.LD_LIBRARY_PATH].filter(Boolean).join(':');
   for (const name of ['DEBUG', 'DEBUG_FILE', 'NODE_DEBUG', 'PWDEBUG', 'SSLKEYLOGFILE']) delete env[name];

@@ -26,6 +26,7 @@ const mockWorker = `
     await once(child, 'spawn');
     children.push(child);
   }
+  await writeFile('browser-channel', process.argv.at(-1));
   await writeFile('pids', [process.pid, ...children.map((child) => child.pid)].join(' ') + '\\n');
   if (!process.env.TEST_STOP_DURING_STARTUP) await writeFile('ready', 'replay');
   for (;;) {
@@ -128,6 +129,29 @@ async function fixture(t, { stuck = false, duringStartup = false, rootDir } = {}
 }
 
 // Each case has its own directory and mock process tree; no network, browser or receiver is used.
+test('the packaged launcher forwards only the supported browser channel', { timeout: 6000 }, async (t) => {
+  const { state, run, serve, config, entry } = await fixture(t);
+  const settings = JSON.parse(await readFile(config, 'utf8'));
+  const supported = process.platform === 'linux';
+  const invalidChannels = supported ? ['chrome', '/tmp/chrome', null] : ['chromium'];
+  const exec = promisify(execFile);
+  for (const browserChannel of invalidChannels) {
+    await writeFile(config, JSON.stringify({ ...settings, browserChannel }));
+    await assert.rejects(exec(process.execPath, [entry, 'serve', config], { windowsHide: true }),
+      { code: 1, stderr: /browserChannel may only be set to "chromium" on Linux/ });
+  }
+  await assert.rejects(access(join(state, 'pids')), { code: 'ENOENT' });
+  const validChannels = supported ? [undefined, 'chromium'] : [undefined];
+  for (const browserChannel of validChannels) {
+    await writeFile(config, JSON.stringify({ ...settings, browserChannel }));
+    const service = await serve();
+    assert.equal(await readFile(join(state, 'browser-channel'), 'utf8'), browserChannel ?? '');
+    assert.equal(await run('stop', state).exited, 0);
+    assert.equal(await service.exited, 0);
+    await rm(join(state, 'pids'));
+  }
+});
+
 test('packaged stop permits graceful shutdown before readiness', { timeout: 6000 }, async (t) => {
   const { state, run, serve } = await fixture(t, { duringStartup: true });
   const service = await serve();

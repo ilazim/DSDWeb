@@ -1,6 +1,6 @@
 # Portable DSDWeb headless host
 
-The package contains a foreground Node launcher, the signed Remote v3 browser host shim, the HTTPS bridge, and separate Rust receiver and patched native decoder executables. Use Node 24 x64. Windows uses machine-wide Google Chrome; Linux uses the Chromium headless shell pinned by the bundled Playwright version. For a foreground Linux run, provision the browser and its OS libraries before going offline:
+The package contains a foreground Node launcher, the signed Remote v3 browser host shim, the HTTPS bridge, and separate Rust receiver and patched native decoder executables. Use Node 24 x64. Windows uses machine-wide Google Chrome; Linux defaults to the Chromium headless shell pinned by the bundled Playwright version. For a foreground Linux run, provision the browser and its OS libraries before going offline:
 
 ```sh
 node node_modules/playwright/cli.js install chromium --only-shell
@@ -9,6 +9,20 @@ node node_modules/playwright/cli.js install chromium --only-shell
 The reference Linux target is Ubuntu 24.04 x86-64 with the standard Playwright Chromium shared libraries. For Windows use a supported x64 version of Windows 11 with current Chrome installed for all users. Use [Windows after sign-in](#windows-after-sign-in) or [Linux systemd](#linux-systemd). Keep `bin`, `lib` (Linux), `web`, `fixtures`, `node_modules` and the top-level launcher files together. `fixtures` contains generated clear DMR I/Q and its sidecar. Start reception or replay with its local command after the host is ready.
 
 The packaged host requires Chromium's sandbox and stops before readiness if the browser cannot launch with it. Run Linux hosts as a dedicated unprivileged account on a system whose kernel and security policy allow the browser's namespace sandbox under the same account and service restrictions. Use the Windows Chrome sandbox on a supported Windows installation. The launcher does not retry with the sandbox disabled. If the first launch fails and leaves a Chromium directory without a profile binding, retry with a fresh private state directory; keep any existing bound profile intact.
+
+### Linux full browser for managed WebRTC ports
+
+Set `"browserChannel": "chromium"` in the Linux `host.json` to run the full pinned browser in headless mode. Install it with the package's own Playwright CLI before starting the host:
+
+```sh
+node node_modules/playwright/cli.js install chromium --no-shell
+```
+
+For systemd, use the same `PLAYWRIGHT_BROWSERS_PATH` and staging procedure described below, with `--no-shell` for the full browser. The setting keeps the same receiver profile and requires the sandbox. A missing full browser fails startup. Omit `browserChannel` to use the headless shell.
+
+On the reference Linux x64 target, Playwright's `chromium` channel installs **Google Chrome for Testing**. It reads managed JSON policies from [`/etc/opt/chrome_for_testing/policies/managed/`](https://github.com/chromium/chromium/blob/145.0.7632.6/components/policy/core/common/policy_paths.cc#L14-L22); the headless shell does not apply `WebRtcUdpPortRange`. On a dedicated host, an administrator can set `{"WebRtcUdpPortRange":"55000-55000"}` there to restrict WebRTC to one free local UDP port. The policy affects full Chrome for Testing on the machine. Restart the receiver after policy changes. The launcher does not install browser policies.
+
+To diagnose a direct hosted connection, verify the policy in `chrome://policy` and the renderer sandbox in `chrome://sandbox` using the same full browser build and account. Confirm the actual receiver's local UDP port and the public address and port advertised in its ICE candidate; STUN reports the address and port assigned by NAT, which may differ from the local bind. Use the selected UDP pair and successful signed guest playback to verify the path.
 
 ## Build from the repository
 
@@ -168,7 +182,7 @@ sudo cp -a --no-preserve=ownership "$BrowserTree" /opt/dsdweb-receiver/browsers
 sudo chmod -R a+rX,go-w /opt/dsdweb-receiver
 ```
 
-`$NodeTree` is a verified Node 24 x64 distribution tree containing `bin/node`. Prepare `$BrowserTree` on a connected build/provisioning machine with `PLAYWRIGHT_BROWSERS_PATH="$BrowserTree" "$NodeTree/bin/node" "$Package/node_modules/playwright/cli.js" install chromium --only-shell`, using absolute paths and the Playwright bundled with this package. The destination also needs Chromium's Ubuntu 24.04 runtime libraries. No `sudo npm install` or globally installed Playwright is required.
+`$NodeTree` is a verified Node 24 x64 distribution tree containing `bin/node`. Prepare `$BrowserTree` on a connected build/provisioning machine with `PLAYWRIGHT_BROWSERS_PATH="$BrowserTree" "$NodeTree/bin/node" "$Package/node_modules/playwright/cli.js" install chromium --only-shell`, using absolute paths and the Playwright bundled with this package. For `"browserChannel": "chromium"`, use `--no-shell` instead. The destination also needs Chromium's Ubuntu 24.04 runtime libraries. No `sudo npm install` or globally installed Playwright is required.
 
 Install the supplied loopback-only templates and your loopback certificate and key from [Local configuration](#local-configuration). The following never copies private files into the package:
 
