@@ -221,11 +221,12 @@ try {
     attempt();
   });
 
-  stage = 'launching headless Chromium';
   if (durable && durable.key === null) await mkdir(durable.directory, { mode: 0o700 });
+  stage = packaged ? 'launching sandboxed Chromium' : 'launching headless Chromium';
   const browserOptions = {
     // The dedicated unattended sender may need the Web Audio fallback sink.
     ...(process.platform === 'win32' && { channel: 'chrome' }), headless: true,
+    ...(packaged && { chromiumSandbox: true }),
     args: [`--ignore-certificate-errors-spki-list=${fingerprint}`, '--disable-background-networking',
       ...(numericIce ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
       ...(clearPcm ? ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling'] : [])],
@@ -416,7 +417,10 @@ try {
   await page.evaluate(() => window.headlessLan.close());
 } catch {
   // Do not let Playwright or an SDP error put private launch arguments or invites in a log.
-  console.error(`Local LAN host stopped at: ${stage}. Check the bridge, certificate, app build and command directory.`);
+  const hint = stage === 'launching sandboxed Chromium'
+    ? 'Packaged hosts require a working Chromium sandbox. Check the browser installation and sandbox support for the host account.'
+    : 'Check the bridge, certificate, app build and command directory.';
+  console.error(`Local LAN host stopped at: ${stage}. ${hint}`);
   exitCode = 1;
 } finally {
   stopping = true;
