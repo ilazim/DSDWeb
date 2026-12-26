@@ -12,6 +12,21 @@ import { setTimeout as delay } from 'node:timers/promises';
 const packagePath = process.env.DSDWEB_CHANNELIZER_PACKAGE;
 const endpoint = 'https://127.0.0.1:18966';
 
+function fetchLocal(path, ca) {
+  return new Promise((resolve, reject) => {
+    const req = request(new URL(path, endpoint), { ca, timeout: 1000 }, async (res) => {
+      try {
+        const chunks = [];
+        for await (const chunk of res) chunks.push(chunk);
+        resolve({ status: res.statusCode, type: res.headers['content-type'], body: Buffer.concat(chunks) });
+      } catch (error) { reject(error); }
+    });
+    req.once('error', reject);
+    req.once('timeout', () => req.destroy(new Error('Local HTTPS request timed out.')));
+    req.end();
+  });
+}
+
 test('the archived app bridge serves the channelizer worker and its working kernel', { skip: !packagePath, timeout: 30_000 }, async () => {
   const cert = process.env.DSDWEB_CHANNELIZER_CERT;
   const key = process.env.DSDWEB_CHANNELIZER_KEY;
@@ -33,12 +48,7 @@ test('the archived app bridge serves the channelizer worker and its working kern
   try {
     let ready = false;
     for (let attempt = 0; attempt < 40 && !ready && bridge.exitCode === null; attempt++) {
-      ready = await new Promise((resolve) => {
-        const probe = request(endpoint, { ca: certificate, timeout: 1000 }, (res) => { res.resume(); resolve(res.statusCode === 200); });
-        probe.once('error', () => resolve(false));
-        probe.once('timeout', () => probe.destroy());
-        probe.end();
-      });
+      ready = await fetchLocal('/', certificate).then(({ status }) => status === 200, () => false);
       if (!ready) await delay(100);
     }
     assert(ready && bridge.exitCode === null, 'The package HTTPS bridge did not start.');
@@ -60,7 +70,11 @@ test('the archived app bridge serves the channelizer worker and its working kern
     const wasm = responses.find((response) => response.url() === `${endpoint}/assets/${kernel}`);
     assert.equal(wasm?.status(), 200);
     assert.equal(wasm.headers()['content-type'], 'application/wasm');
-    assert.deepEqual(await wasm.body(), await readFile(join(packagePath, 'web', 'assets', kernel)));
+    // The probe has terminated the worker after it emitted samples; Chromium
+    // no longer exposes that worker's response body to Playwright.
+    const served = await fetchLocal(`/assets/${kernel}`, certificate);
+    assert.equal(served.status, 200);
+    assert.deepEqual(served.body, await readFile(join(packagePath, 'web', 'assets', kernel)));
     console.log(`Archived channelizer worker fetched its Wasm and emitted ${block.count} complex samples at ${block.rateHz} Hz.`);
   } finally {
     try { await browser?.close(); } finally {
