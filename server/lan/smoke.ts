@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Page } from '@playwright/test';
 import type {} from './probe';
-import type { ReceiverCounts } from './receiver-acceptance';
+import { liveWindowMs, type ReceiverCounts } from './receiver-acceptance';
 
-const [endpoint, directory, fingerprint, probeFile, audioMode, replayMode] = process.argv.slice(2);
+const [endpoint, directory, fingerprint, probeFile, audioMode, replayMode, liveSeconds] = process.argv.slice(2);
 if (![endpoint, directory, fingerprint, probeFile].every(Boolean)) throw new Error('Missing smoke arguments.');
 const stateDir = directory!;
 let stage = 'starting smoke';
@@ -136,6 +136,7 @@ async function showReplay(page: Page) {
 
 async function acceptDmr(listener: Page, mode: 'live' | 'fixture') {
   const live = mode === 'live';
+  const limit = live ? liveWindowMs(liveSeconds) : 15_000;
   const action = live ? 'receive' : 'replay';
   const health = listener.getByLabel('Receiver health');
   const down = health.getByText('Headless receiver · Down', { exact: true });
@@ -161,7 +162,7 @@ async function acceptDmr(listener: Page, mode: 'live' | 'fixture') {
   stage = 'bounded receiver session';
   await issueCommand(action, false);
   // The child has its own deadline; sample recovery counters while the peer is actually connected.
-  const end = Date.now() + (live ? 66_000 : 19_000);
+  const end = Date.now() + limit + (live ? 6000 : 4000);
   let counts: ReceiverCounts | null = null;
   let heard = false;
   let afterGap = false;
@@ -210,7 +211,7 @@ async function acceptDmr(listener: Page, mode: 'live' | 'fixture') {
   stage = 'acceptance criteria';
   assert(counts.ready && counts.down && showedUp && !counts.forcedStop);
   assert.equal(counts.exitCode, live ? 1 : 0);
-  if (live) assert(counts.elapsedMs >= 59_000);
+  if (live) assert(counts.elapsedMs >= limit - 1000);
   if (!live) assert(gapSamples !== undefined && gapSamples > 0 && counts.afterResetNonSilent > 0 && afterGap);
   if (live && !counts.nonSilent.some(Boolean)) {
     console.log('Inconclusive: no non-silent checked CC1/TG1 frames during the receive window.');

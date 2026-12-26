@@ -13,6 +13,7 @@ param(
     [string]$ReceiverDistro,
     [switch]$DmrAcceptance,
     [switch]$OwnerReleased,
+    [ValidateSet(60,180)][int]$LiveSeconds = 60,
     [switch]$Interactive
 )
 
@@ -25,6 +26,7 @@ if ($DmrAcceptance -and ($Interactive -or $ReceiverDistro -or $ReceiveConfig)) {
     throw '-DmrAcceptance uses the Windows receiver and its own bounded source configuration.'
 }
 if ($OwnerReleased -and !$DmrAcceptance) { throw '-OwnerReleased is only for -DmrAcceptance.' }
+if (!$OwnerReleased -and $PSBoundParameters.ContainsKey('LiveSeconds')) { throw '-LiveSeconds requires -DmrAcceptance -OwnerReleased.' }
 if ($ReceiveConfig -and (!$Interactive -or $ReceiverDistro)) { throw '-ReceiveConfig requires -Interactive and a Windows receiver.' }
 if (!$ReceiveConfig -and (!$Decoder -or (!$OwnerReleased -and !$Fixtures))) { throw 'Supply -Decoder and, for replay, -Fixtures.' }
 if ($DmrAcceptance) {
@@ -86,7 +88,7 @@ try {
     }
     if ($OwnerReleased) {
         @("decoder=$decoder", 'source=rtl', 'rtl_serial=00000001', 'frequency_hz=460500000', 'gain_db=20', 'ppm=+44',
-            'mode=dmr', 'dmr_cc=1', 'dmr_tg=1', 'timeout_seconds=60') | Set-Content -Encoding UTF8 $config
+            'mode=dmr', 'dmr_cc=1', 'dmr_tg=1', "timeout_seconds=$LiveSeconds") | Set-Content -Encoding UTF8 $config
     } elseif ($DmrAcceptance) {
         # Interrupt the first call mid-stream, then replay a fresh copy with its own checked header.
     @'
@@ -118,6 +120,7 @@ fs.writeFileSync(path.join(work, 'acceptance.iq.json'), JSON.stringify(meta));
     $args += $action
     if ($ReceiverDistro) { $args += $ReceiverDistro }
     if ($acceptance) { $args += '-', $acceptance }
+    if ($OwnerReleased) { $args += [string]$LiveSeconds }
     if ($DmrAcceptance) {
         # Avoid debug output and NetLog inherited from a developer shell. The app is served from scratch trust only.
         Remove-Item Env:DEBUG,Env:DEBUG_FILE,Env:PWDEBUG,Env:NODE_DEBUG,Env:SSLKEYLOGFILE -ErrorAction SilentlyContinue
@@ -140,6 +143,7 @@ fs.writeFileSync(path.join(work, 'acceptance.iq.json'), JSON.stringify(meta));
         $smokeArgs = @((Join-Path $work 'smoke.mjs'), $endpoint, $state, $pin, (Join-Path $work 'probe.js'))
         $smokeArgs += $(if ($acceptance) { "--accept-$acceptance" } elseif ($ClearAudio) { '--clear-pcm' } else { '--telemetry' })
         $smokeArgs += $ReplayMode
+        if ($OwnerReleased) { $smokeArgs += [string]$LiveSeconds }
         & $node @smokeArgs 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
         exit $LASTEXITCODE
     }

@@ -9,9 +9,9 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Browser, type BrowserContext } from '@playwright/test';
 import type {} from './host-page';
-import { ReceiverAcceptance, type DmrAcceptance } from './receiver-acceptance';
+import { liveWindowMs, ReceiverAcceptance, type DmrAcceptance } from './receiver-acceptance';
 
-const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode, receiverAction, receiverDistro, acceptanceMode] = process.argv.slice(2);
+const [bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile, audioMode, receiverAction, receiverDistro, acceptanceMode, liveSeconds] = process.argv.slice(2);
 const distro = receiverDistro === '-' ? undefined : receiverDistro;
 if (![bridge, runner, config, appDir, pageFiles, stateDir, certFile, keyFile, fingerprint, endpoint, admin, profile].every(Boolean)) {
   throw new Error('See server/lan/README.md for the launcher arguments.');
@@ -35,10 +35,17 @@ const clearPcm = audioMode === '--clear-pcm';
 if (receiverAction !== 'replay' && receiverAction !== 'receive') throw new Error('Select replay or receive.');
 const action = receiverAction;
 const acceptance: DmrAcceptance | undefined = acceptanceMode === 'live'
-  ? { source: 'rtl-sdr', cc: 1, tg: 1, limitMs: 60_000 }
+  ? { source: 'rtl-sdr', cc: 1, tg: 1, limitMs: liveWindowMs(liveSeconds) }
   : acceptanceMode === 'fixture' ? { source: 'iq', cc: 2, tg: 100, limitMs: 15_000 } : undefined;
 if ((acceptanceMode && !acceptance) || (acceptance && (!clearPcm || distro || (action === 'receive') !== (acceptanceMode === 'live')))) {
   throw new Error('Acceptance requires the matching Windows receiver and clear audio.');
+}
+if (acceptance?.source === 'rtl-sdr') {
+  const text = await readFile(config!, 'utf8');
+  const settings = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((line) => line.startsWith('timeout_seconds='));
+  if (settings.length !== 1 || settings[0] !== `timeout_seconds=${acceptance.limitMs / 1000}`) {
+    throw new Error('The receiver timeout must match the live acceptance window.');
+  }
 }
 const commands = ['issue', 'issue-audio', 'revoke', 'counts', 'receiver-counts', action, 'stop'] as const;
 const commandPath = (command: typeof commands[number], suffix: string) => join(state, `${command}.${suffix}`);

@@ -7,6 +7,11 @@ export interface DmrAcceptance {
   limitMs: number;
 }
 
+export function liveWindowMs(value: string | undefined): number {
+  if (value !== '60' && value !== '180') throw new Error('Live DMR acceptance requires a 60- or 180-second window.');
+  return Number(value) * 1000;
+}
+
 export interface ReceiverCounts {
   running: boolean;
   elapsedMs: number;
