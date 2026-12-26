@@ -47,7 +47,10 @@ test('the archived app bridge serves the channelizer worker and its working kern
     const context = await browser.newContext({ serviceWorkers: 'block' });
     await context.route('**/*', (route) => new URL(route.request().url()).origin === endpoint ? route.continue() : route.abort());
     const page = await context.newPage();
-    await page.goto(endpoint);
+    await page.goto(`${endpoint}/?remote=1`);
+    // The same rebuilt app must still load its normal remote guest entry.
+    await page.getByRole('heading', { name: 'Connect with an invite', exact: true }).waitFor({ timeout: 8000 });
+    await page.getByLabel('Invite key or link').waitFor({ timeout: 5000 });
     await page.addScriptTag({ path: probe });
     const responses = [];
     context.on('response', (response) => { responses.push(response); });
