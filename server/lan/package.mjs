@@ -74,6 +74,9 @@ await cp(web, join(out, 'web'), { recursive: true, filter: async (path) => {
 for (const name of ['dmr_voice_synth.iq.json', 'dmr_voice_synth.iq']) await copyFile(join(fixtures, name), join(out, 'fixtures', name));
 for (const name of ['receiver-host.mjs', 'host.html']) await copyFile(join(source, name), join(out, name));
 await copyFile(join(source, 'PACKAGE.md'), join(out, 'README.md'));
+for (const name of ['provision-hosted.md', 'hosted-mailbox.md', 'hosted-integration.md']) {
+  await copyFile(join(source, name), join(out, name));
+}
 await cp(join(source, 'service', windows ? 'windows' : 'linux'), join(out, 'service'), { recursive: true });
 await copyFile(join(repo, 'LICENSE'), join(out, 'licenses', 'DSDWeb.txt'));
 await copyFile(join(repo, 'LICENSES', 'gorilla-websocket-BSD-2-Clause.txt'), join(out, 'licenses', 'gorilla-websocket-BSD-2-Clause.txt'));
@@ -87,6 +90,8 @@ const esbuild = require(join(modules, 'esbuild@0.27.7', 'node_modules', 'esbuild
 esbuild.buildSync({ entryPoints: [join(source, 'host-page.ts')], bundle: true, format: 'iife', outfile: join(out, 'host-page.js') });
 esbuild.buildSync({ entryPoints: [join(source, 'host-runner.ts')], bundle: true, platform: 'node', format: 'esm',
   external: ['@playwright/test'], outfile: join(out, 'host-runner.mjs') });
+esbuild.buildSync({ entryPoints: [join(source, 'provision-hosted.ts')], bundle: true, platform: 'node', format: 'esm',
+  outfile: join(out, 'provision-hosted.mjs') });
 for (const name of ['playwright', 'playwright-core']) {
   await cp(join(modules, `${name}@1.58.2`, 'node_modules', name), join(out, 'node_modules', name), { recursive: true, dereference: true });
 }

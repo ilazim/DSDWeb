@@ -273,6 +273,12 @@ Get-ScheduledTask -TaskName $Name | Select-Object TaskName,State
 
 If the stop times out, inspect the registered action and its process tree from an elevated shell, and stop only that instance before touching its files. Treat forced task termination as a crash and follow the stale-lock recovery above. To uninstall, wait until the task is no longer running and the listeners are closed, then run `Unregister-ScheduledTask -TaskName $Name` before removing its account or deleting the install directory. Keep `private` in place if reinstalling; an intentional reset of pairing must also retire old client grants.
 
+## Opt-in hosted signaling
+
+The packaged host defaults to LAN. With the receiver stopped, follow [Provision a hosted receiver](provision-hosted.md) to register its existing identity explicitly. The command prints only the public receiver ID and host key. Configure the optional hosted route as described in [Opt-in hosted receiver integration](hosted-integration.md), and keep the [owner credential file](hosted-mailbox.md) private.
+
+Use `node receiver-host.mjs routes /private/state` to check LAN and hosted readiness separately. `issue-dual` and `issue-dual-audio` request both routes; the ordinary `issue` and `issue-audio` commands remain LAN-only. Hosted signaling is direct-only on the receiver. A connection over the internet still needs a reachable WebRTC path.
+
 ## Check a separate browser network stack
 
 Use the synthetic fixture and the local commands above. Open the bridge origin in the guest browser with normal TLS validation, pair, and reload the guest to check saved reconnect. For an audio check, set `clearAudio: true` in the private host config before starting and pair using `issue-audio`. Enable audio, run `replay` locally, and confirm playback and receiver Down at EOF. Stop through the service manager or Windows mailbox and verify the bridge and admin listeners close. Restart with the same private state and origins and use the guest's saved receiver to reconnect. Run `revoke` and confirm that the connection closes and saved reconnect is refused, including after another host restart. This host provides LAN signaling only; hosted signaling and public relays are outside this package.
