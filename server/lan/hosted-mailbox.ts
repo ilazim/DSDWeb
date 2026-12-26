@@ -8,12 +8,15 @@ import { promisify } from 'node:util';
 import { createDeviceHost, createReceiverMailbox, createSyncClient } from '../../packages/sync/src/index';
 import { maxSignalText } from '../../packages/remote/src/signaling';
 
-export interface HostedMailboxConfig {
+export interface HostedOwnerConfig {
   projectOrigin: string;
-  receiverId: string;
   publishableKey: string;
   /** Absolute path to a private file provisioned outside all served directories. */
   ownerCredentialFile: string;
+}
+
+export interface HostedMailboxConfig extends HostedOwnerConfig {
+  receiverId: string;
 }
 
 export interface DirectHostedOffer {
@@ -54,8 +57,8 @@ export class HostedMailboxError extends Error {
   }
 }
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const hostPublicKey = /^B[A-P][A-Za-z0-9_-]{84}[AEIMQUYcgkosw048]$/;
+export const hostedReceiverId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const hostedHostKey = /^B[A-P][A-Za-z0-9_-]{84}[AEIMQUYcgkosw048]$/;
 const digestPattern = /^[0-9a-f]{64}$/;
 const offerPattern = /^dsdweb-pair1\.[A-Za-z0-9_-]+$/;
 const answerPattern = /^dsdweb1\.[A-Za-z0-9_-]+$/;
@@ -65,10 +68,12 @@ const maxAttempts = 64;
 const attemptLifetime = 65_000;
 const maxResponseBytes = maxBatch * (maxSignalText + 256);
 const maxExpiryMs = 31 * 86_400_000;
-const rpcPaths = new Set([
+const mailboxRpcs = [
   'remote_host_receiver', 'remote_receiver_publish', 'remote_receiver_revoke', 'remote_receiver_take_offers',
   'remote_receiver_claim_active', 'remote_receiver_finish',
-].map((name) => `/rest/v1/rpc/${name}`));
+];
+const registrationRpc = 'remote_host_register';
+const registrationRpcs = ['remote_host_receiver', registrationRpc];
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -84,21 +89,17 @@ function exactProjectOrigin(value: unknown): value is string {
   return url?.protocol === 'https:' && url.origin === value;
 }
 
-function configFor(value: unknown, hostKey: string): HostedMailboxConfig {
-  if (!record(value) || !exactProjectOrigin(value.projectOrigin) || !matches(value.receiverId, uuid, 36)
-    || !matches(value.publishableKey, /^sb_publishable_[A-Za-z0-9_-]+$/)
+function validateOwnerConfig(value: HostedOwnerConfig, hostKey: string) {
+  if (!exactProjectOrigin(value.projectOrigin) || !matches(value.publishableKey, /^sb_publishable_[A-Za-z0-9_-]+$/)
     || typeof value.ownerCredentialFile !== 'string' || value.ownerCredentialFile.length > 4096
     || !isAbsolute(value.ownerCredentialFile) || /[\u0000-\u001f\u007f]/.test(value.ownerCredentialFile)
     || (process.platform === 'win32' && !/^[a-z]:[\\/][^:]+$/i.test(value.ownerCredentialFile))
-    || !matches(hostKey, hostPublicKey, 87)
-    || Object.keys(value).some((key) => !['projectOrigin', 'receiverId', 'publishableKey', 'ownerCredentialFile'].includes(key))) {
+    || !matches(hostKey, hostedHostKey, 87)) {
     throw new HostedMailboxError('configuration');
   }
-  const { projectOrigin, receiverId, publishableKey, ownerCredentialFile } = value;
-  return { projectOrigin, receiverId, publishableKey, ownerCredentialFile };
 }
 
-async function checkWindowsAcl(path: string) {
+export async function checkWindowsAcl(path: string) {
   const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
   // Node's Windows mode bits do not represent the file's ACL. The service user,
   // SYSTEM and local Administrators are the only principals allowed here.
@@ -153,7 +154,7 @@ async function readCredential(path: string): Promise<string> {
   finally { bytes.fill(0); }
 }
 
-async function boundedResponse(response: Response): Promise<Response> {
+async function boundedResponse(response: Response, requireBody: boolean): Promise<Response> {
   if (!response.body) return response;
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -170,10 +171,11 @@ async function boundedResponse(response: Response): Promise<Response> {
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
+  if (requireBody && !size) throw new HostedMailboxError('invalid-response');
   return new Response(Buffer.concat(chunks, size), { status: response.status, headers: response.headers });
 }
 
-interface RequestContext { signal: AbortSignal; failure?: 'denied' | 'invalid-response' }
+interface RequestContext { signal: AbortSignal; failure?: 'denied' | 'invalid-response' | 'unavailable' }
 
 function checkedBoolean(value: unknown): boolean {
   if (typeof value !== 'boolean') throw new HostedMailboxError('invalid-response');
@@ -186,27 +188,35 @@ function dateInRange(value: unknown): boolean {
 }
 
 function checkedAttempt(id: unknown, digest: unknown) {
-  if (!matches(id, uuid, 36) || !matches(digest, digestPattern, 64)) throw new HostedMailboxError('invalid-argument');
+  if (!matches(id, hostedReceiverId, 36) || !matches(digest, digestPattern, 64)) throw new HostedMailboxError('invalid-argument');
 }
 
-/** No registration, user auth, browser binding or TURN. The optional transport is trusted (e.g. an isolated test fixture). */
-export async function openHostedMailbox(config: unknown, hostKey: string, transport: typeof fetch = globalThis.fetch): Promise<HostedMailbox> {
-  const { projectOrigin, receiverId, publishableKey, ownerCredentialFile } = configFor(config, hostKey);
+async function openHostedSession(config: HostedOwnerConfig, hostKey: string, rpcs: readonly string[], transport: typeof fetch) {
+  validateOwnerConfig(config, hostKey);
+  const { projectOrigin, publishableKey, ownerCredentialFile } = config;
   const credential = await readCredential(ownerCredentialFile);
+  const prefix = '/rest/v1/rpc/';
+  const rpcPaths = new Set(rpcs.map((name) => prefix + name));
+  const provisioning = rpcs.includes(registrationRpc);
   const requestContext = new AsyncLocalStorage<RequestContext>();
   const fetchRpc: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const context = requestContext.getStore();
     if (!context || init?.method !== 'POST' || url.origin !== projectOrigin || url.username || url.password || url.search || url.hash
       || !rpcPaths.has(url.pathname)) throw new HostedMailboxError('unavailable');
-    // createDeviceHost().receiver() has no abort parameter. Bound its fetch the same way as the mailbox RPCs.
+    // Device-host methods have no abort parameter. Bound their fetch the same way as the mailbox RPCs.
     const response = await transport(input, { ...init, signal: context.signal, redirect: 'error', credentials: 'omit' });
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) context.failure = 'denied';
+      else if (provisioning) context.failure ??= 'unavailable';
       void response.body?.cancel().catch(() => undefined);
       return new Response(null, { status: response.status });
     }
-    try { return await boundedResponse(response); }
+    if (provisioning && (response.status !== 200 || !response.body)) {
+      context.failure = 'invalid-response';
+      throw new HostedMailboxError('invalid-response');
+    }
+    try { return await boundedResponse(response, provisioning); }
     catch (error) {
       if (error instanceof HostedMailboxError) context.failure ??= 'invalid-response';
       throw error;
@@ -222,14 +232,6 @@ export async function openHostedMailbox(config: unknown, hostKey: string, transp
   } catch { throw new HostedMailboxError('configuration'); }
   if (!client) throw new HostedMailboxError('configuration');
   const owner = createDeviceHost(client, credential, hostKey);
-  const mailbox = createReceiverMailbox(client).forHost(receiverId, credential, hostKey);
-  let verified = false;
-  let bindingCheck = 0;
-  let taking = false;
-  let revokeGeneration = 0;
-  // The caller can only confirm or answer a direct attempt returned by this instance's poller.
-  const direct = new Map<string, { digest: string; deadline: number }>();
-
   async function request<T>(caller: AbortSignal | undefined, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const timeout = AbortSignal.timeout(requestTimeout);
     const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
@@ -243,13 +245,52 @@ export async function openHostedMailbox(config: unknown, hostKey: string, transp
     } catch (error) {
       if (caller?.aborted) throw new HostedMailboxError('aborted');
       if (timeout.aborted) throw new HostedMailboxError('timeout');
-      if (context.failure === 'denied') {
-        invalidateBinding();
-        throw new HostedMailboxError('denied');
-      }
       if (context.failure) throw new HostedMailboxError(context.failure);
       if (error instanceof HostedMailboxError) throw error;
       throw new HostedMailboxError('unavailable');
+    }
+  }
+  return {
+    owner, request,
+    mailbox: (id: string) => createReceiverMailbox(client).forHost(id, credential, hostKey),
+    containsCredential: (value: string) => value.includes(credential),
+  };
+}
+
+/** For explicit provisioning only. This session can only look up or register the supplied owner/key pair. */
+export async function openHostedRegistration(config: HostedOwnerConfig, hostKey: string, transport: typeof fetch = globalThis.fetch) {
+  const { owner, request, containsCredential } = await openHostedSession(config, hostKey, registrationRpcs, transport);
+  return {
+    receiver: (signal?: AbortSignal) => request(signal, () => owner.receiver()),
+    register: async (name: string, signal?: AbortSignal) => {
+      if (containsCredential(name)) throw new HostedMailboxError('invalid-argument');
+      return request(signal, () => owner.register(name));
+    },
+  };
+}
+
+/** No registration, user auth, browser binding or TURN. The optional transport is trusted (e.g. an isolated test fixture). */
+export async function openHostedMailbox(config: unknown, hostKey: string, transport: typeof fetch = globalThis.fetch): Promise<HostedMailbox> {
+  if (!record(config) || !matches(config.receiverId, hostedReceiverId, 36) || typeof config.projectOrigin !== 'string'
+    || typeof config.publishableKey !== 'string' || typeof config.ownerCredentialFile !== 'string'
+    || Object.keys(config).some((key) => !['projectOrigin', 'receiverId', 'publishableKey', 'ownerCredentialFile'].includes(key))) {
+    throw new HostedMailboxError('configuration');
+  }
+  const { receiverId, projectOrigin, publishableKey, ownerCredentialFile } = config;
+  const session = await openHostedSession({ projectOrigin, publishableKey, ownerCredentialFile }, hostKey, mailboxRpcs, transport);
+  const mailbox = session.mailbox(receiverId);
+  let verified = false;
+  let bindingCheck = 0;
+  let taking = false;
+  let revokeGeneration = 0;
+  // The caller can only confirm or answer a direct attempt returned by this instance's poller.
+  const direct = new Map<string, { digest: string; deadline: number }>();
+
+  async function request<T>(caller: AbortSignal | undefined, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    try { return await session.request(caller, call); }
+    catch (error) {
+      if (error instanceof HostedMailboxError && error.code === 'denied') invalidateBinding();
+      throw error;
     }
   }
 
@@ -283,7 +324,7 @@ export async function openHostedMailbox(config: unknown, hostKey: string, transp
     async ready(signal) {
       const check = ++bindingCheck;
       const matchesBinding = await request(signal, async () => {
-        const row = await owner.receiver();
+        const row = await session.owner.receiver();
         return row?.id === receiverId && row.host_key === hostKey;
       });
       if (check !== bindingCheck) return false;
@@ -318,9 +359,9 @@ export async function openHostedMailbox(config: unknown, hostKey: string, transp
           if (!Array.isArray(rows) || rows.length > batch) throw new HostedMailboxError('invalid-response');
           const ids = new Set<string>();
           const offers = rows.map((row) => {
-            if (!record(row) || !matches(row.id, uuid, 36) || !matches(row.invite_digest, digestPattern, 64)
+            if (!record(row) || !matches(row.id, hostedReceiverId, 36) || !matches(row.invite_digest, digestPattern, 64)
               || typeof row.relay !== 'boolean' || !matches(row.offer, offerPattern, maxSignalText)
-              || row.invite_digest.includes(credential) || row.offer.includes(credential)
+              || session.containsCredential(row.invite_digest) || session.containsCredential(row.offer)
               || ids.has(row.id) || direct.has(row.id)) throw new HostedMailboxError('invalid-response');
             ids.add(row.id);
             return { id: row.id, invite_digest: row.invite_digest, relay: row.relay, offer: row.offer };
