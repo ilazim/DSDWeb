@@ -22,7 +22,7 @@ Have a WAV of the original digital signal? Choose **WAV file** instead. For brow
 | --- | --- |
 | **Inputs** | WAV, I/Q replay, RTL-SDR over WebUSB, microphone/line-in (including virtual audio cables), and a [local network bridge](bridge/README.md) for rtl_tcp I/Q or SDR++ discriminator audio. |
 | **Decode presets** | Auto, P25 Phase 1/2, DMR, NXDN48/96, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA (requires I/Q). Preset availability does not imply trunk following or live verification for every protocol. |
-| **Monitor and logs** | Live calls, system and signal quality, spectrum, waterfall, constellation, eye diagram, event log and position map. Save decoded calls as local WAVs; use **Heard** on production to browse systems, talkgroups and radio IDs and export an Excel workbook. |
+| **Monitor and logs** | Live calls, system and signal quality, spectrum, waterfall, constellation, eye diagram, event log and position map, with an off-by-default **Hide DC spike** display option for the spectrum and waterfall ([#151](https://github.com/ilazim/DSDWeb/pull/151)). Save decoded calls as local WAVs; use **Heard** on production to browse systems, talkgroups and radio IDs and export an Excel workbook. |
 | **Trunk following** | Configure channel maps and talkgroup lists in the app or use dsd-neo CSV. Compatible RTL-SDR modes offer fixed-span **Simultaneous trunking**. Fixed-span DMR has on-air evidence; live P25 in-span voice following remains unverified. |
 | **Platforms** | Desktop Chrome/Edge for local decode and hosting. Mobile web is a Remote client. The separately installed Android Remote **0.5.0** debug prerelease requires Android 8+; both mobile options use a browser host for decoding. |
 
@@ -40,7 +40,7 @@ See the [sharing guide](docs/guide/RECEIVER_SHARING.md) for Owner-only phone iss
 
 ## Production, preview and local data
 
-Use [production](https://dsdweb.inteser.xyz/) (`main`) for normal operation. It includes Heard and workbook export, the expanded themes, in-app group list creation and the redesigned mobile Remote view. Production sign-in is disabled. The [hosted preview](https://dsdweb-preview.lazim99.workers.dev/) (`remote-access`) tests unified invites, optional email sign-in and limited TURN support for approved receivers. Routed/off-site browser relay acceptance is still open. See [release status and verification](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap).
+Use [production](https://dsdweb.inteser.xyz/) (`main`) for normal operation. It includes Heard and workbook export, the expanded themes, in-app group list creation, the redesigned mobile Remote view and unified receiver invites, with issuance enabled on production ([#150](https://github.com/ilazim/DSDWeb/pull/150)). Production sign-in is disabled and production has no TURN relay. The [hosted preview](https://dsdweb-preview.lazim99.workers.dev/) (`remote-access`) also enables unified invites and adds optional email sign-in and limited TURN support for approved receivers. Routed/off-site browser relay acceptance is still open. See [release status and verification](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap).
 
 The app works without sign-in. Where enabled, account sync covers channel maps, talkgroup lists and theme preference. Keys and WAV recordings never sync to an account; recordings can be downloaded or shared with permitted clients. See [Accounts, Keys and Privacy](https://github.com/ilazim/DSDWeb/wiki/Accounts-Keys-and-Privacy).
 
