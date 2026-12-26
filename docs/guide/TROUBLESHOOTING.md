@@ -19,6 +19,10 @@ Start with the exact status or error message. If you are unsure whether the prob
 
 See [input setup](RTL_SDR.md) and the [bridge reference](https://github.com/ilazim/DSDWeb/blob/main/bridge/README.md) for source-specific steps.
 
+### A spike stays in the middle of the spectrum
+
+Retune the receiver slightly. If the spike follows the center, it is likely a DC offset from the receiver. Select **Hide DC spike** above the plots in **Monitor** to suppress it in the spectrum and waterfall. This display setting does not change decoding or recordings. Leave it off when checking for a real signal at the center.
+
 ## No sound or choppy audio
 
 - Check **Audio** volume and mute, the browser or system's output device and the playback indicators. Start with **Start decode** or **Connect** so the browser can enable audio from a user action.
