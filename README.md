@@ -6,7 +6,7 @@
 
 **[Open DSDWeb](https://dsdweb.inteser.xyz/)** · **[Documentation](https://dsdweb.inteser.xyz/docs/)** · [Wiki](https://github.com/ilazim/DSDWeb/wiki) · [Hosted preview](https://dsdweb-preview.lazim99.workers.dev/) · [Android preview APK](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.5.0-preview)
 
-DSDWeb receives digital radio voice: it runs the [dsd-neo decoder](https://github.com/arancormonk/dsd-neo) on your device in WebAssembly. Watch system activity, listen to decoded calls, and follow compatible trunked systems. Run the decoder in a desktop browser or join an invited receiver from a browser or the native Android preview. The separate [headless receiver source prerelease](docs/guide/HEADLESS_RECEIVER.md) targets Windows and Linux x64. **Strictly for testing purposes. Functionality is not guaranteed.**
+DSDWeb receives digital radio voice: it runs the [dsd-neo decoder](https://github.com/arancormonk/dsd-neo) on your device in WebAssembly. Watch system activity, listen to decoded calls, and follow compatible trunked systems. Run the decoder in a desktop browser or join an invited receiver from a browser or the native Android preview. The separate [headless receiver prerelease](docs/guide/HEADLESS_RECEIVER.md) is available for Windows and Linux x64. **Strictly for testing purposes. Functionality is not guaranteed.**
 
 ## Try DSDWeb
 
@@ -24,7 +24,7 @@ Have a WAV of the original digital signal? Choose **WAV file** instead. For brow
 | **Decode presets** | Auto, P25 Phase 1/2, DMR, NXDN48/96, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA (requires I/Q). Preset availability does not imply trunk following or live verification for every protocol. |
 | **Monitor and logs** | Live calls, system and signal quality, spectrum, waterfall, constellation, eye diagram, event log and position map, with an off-by-default **Hide DC spike** display option for the spectrum and waterfall ([#151](https://github.com/ilazim/DSDWeb/pull/151)). Save decoded calls as local WAVs; use **Heard** on production to browse systems, talkgroups and radio IDs and export an Excel workbook. |
 | **Trunk following** | Configure channel maps and talkgroup lists in the app or use dsd-neo CSV. Compatible RTL-SDR modes offer fixed-span **Simultaneous trunking**. Fixed-span DMR has on-air evidence; live P25 in-span voice following remains unverified. |
-| **Platforms** | Desktop Chrome/Edge for local decode and hosting. Mobile web and the **0.5.0** Android debug prerelease (Android 8+) listen to a running receiver. The [headless receiver source prerelease](docs/guide/HEADLESS_RECEIVER.md#choose-a-build) is a separate testing option on Windows and Linux x64. |
+| **Platforms** | Desktop Chrome/Edge for local decode and hosting. Mobile web and the **0.5.0** Android debug prerelease (Android 8+) listen to a running receiver. The [headless receiver prerelease](docs/guide/HEADLESS_RECEIVER.md#choose-a-build) is a separate testing option on Windows and Linux x64. |
 
 ## Share a receiver with one invite
 

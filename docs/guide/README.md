@@ -21,7 +21,7 @@ The web app guides describe the app as deployed from `main`.
 - The app works without an account; data stays in the browser.
 - Account sign-in is optional. It is not enabled on the live site. Setup is described in [supabase/README.md](../../supabase/README.md).
 - Use **Share** to invite clients and **Remote** to connect. See [receiver sharing](../remote-access.md).
-- The [headless receiver](HEADLESS_RECEIVER.md) is a source prerelease for testing on Windows and Linux x64. It runs separately from the hosted app.
+- The [headless receiver](HEADLESS_RECEIVER.md) is a prerelease for testing on Windows and Linux x64. It runs separately from the hosted app.
 
 Detailed setup pages:
 

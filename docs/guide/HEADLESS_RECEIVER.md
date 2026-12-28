@@ -6,9 +6,9 @@ The headless receiver runs native dsd-neo with a Node launcher, a sandboxed Chro
 
 ## Choose a build
 
-The [headless receiver source prerelease](https://github.com/ilazim/DSDWeb/releases/tag/headless-v0.1.0-preview) is for local builds and testing. Public binary downloads are not included while [third-party source and redistribution review](../../server/lan/source-evidence.md) is open. The receiver runs separately from the hosted web app; the published Android preview is a client.
+The [headless receiver prerelease](https://github.com/ilazim/DSDWeb/releases/tag/headless-v0.1.0-preview) provides Windows and Linux x64 archives and SHA-256 checksums for testing. The receiver runs separately from the hosted web app; the published Android preview is a client. See the [third-party notices](../../THIRD_PARTY_NOTICES.md) and [source inventory](../../server/lan/source-evidence.md) for the bundled dependencies and open review items.
 
-| Previously qualified private build | Runtime prerequisites | Start and stop |
+| Prerelease archive | Runtime prerequisites | Start and stop |
 | --- | --- | --- |
 | **Windows x64** ([`92d8069` package instructions](https://github.com/ilazim/DSDWeb/blob/92d80699b27d8747c677462fbaafef57192d4624/server/lan/PACKAGE.md#windows-after-sign-in)) | Supported Windows 11 x64, Node 24 x64, current Google Chrome installed for all users. | Sign in as the standard account that owns the receiver. Start `receiver-host.mjs serve` manually in PowerShell and leave it running while signed in. Use the local `stop` command before signing out or updating. |
 | **Linux x64** ([`768e170` package instructions](https://github.com/ilazim/DSDWeb/blob/768e170bb7aa57b9a990c232a7daca67bee4202e/server/lan/PACKAGE.md#linux-systemd)) | Ubuntu 24.04 x86-64 is the reference, with Node 24 x64, the pinned Playwright Chromium browser and its OS libraries. The sandbox must work under the dedicated unprivileged service account. | Use the supplied systemd unit. Check for `Headless HTTPS host ready.` and a successful local `counts` response. Enable the unit at boot only after a local check; boot starts the host, and the operator still starts each decode. |

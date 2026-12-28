@@ -199,9 +199,9 @@ operator explicitly approves:
 
 ## Headless receiver server
 
-The [source prerelease](guide/HEADLESS_RECEIVER.md#choose-a-build) is strictly for testing purposes; functionality is not guaranteed. A Node launcher runs the Rust receiver, patched native dsd-neo, the HTTPS bridge and a sandboxed Chromium session for WebRTC. Use signed-in manual startup and manual hard-crash recovery on Windows, or the supplied Linux systemd unit. Even when the unit starts at boot, the trusted local operator starts `receive` or `replay` manually. LAN works without Internet; the optional hosted route requires explicit provisioning and direct UDP media. See the [setup guide](guide/HEADLESS_RECEIVER.md) for local commands, saved state and verification.
+The [prerelease](guide/HEADLESS_RECEIVER.md#choose-a-build) is strictly for testing purposes; functionality is not guaranteed. A Node launcher runs the Rust receiver, patched native dsd-neo, the HTTPS bridge and a sandboxed Chromium session for WebRTC. Use signed-in manual startup and manual hard-crash recovery on Windows, or the supplied Linux systemd unit. Even when the unit starts at boot, the trusted local operator starts `receive` or `replay` manually. LAN works without Internet; the optional hosted route requires explicit provisioning and direct UDP media. See the [setup guide](guide/HEADLESS_RECEIVER.md) for local commands, saved state and verification.
 
-ARM64, container packaging, browser Owner administration and Windows startup before sign-in are outside this x64 preview. The host runs separately from the public web deployment. Previously qualified Windows and Linux archives remain private while redistribution is under review.
+ARM64, container packaging, browser Owner administration and Windows startup before sign-in are outside this x64 preview. The host runs separately from the public web deployment.
 
 ## Limits and risks
 
@@ -222,7 +222,7 @@ distinct carriers and listener reconnect were verified separately with synthetic
 on-air overlap; live P25 in-span voice following remains unverified on air. This does not establish
 direct connectivity from a public-IP host or across routed networks.
 
-Phases 8, 9, 10 and 12 were built and tested in the web app on the preview site before promotion. A native Android debug prerelease is published. Phase 13 has a [testing source prerelease](guide/HEADLESS_RECEIVER.md#choose-a-build) for x64; broader deployment targets remain separate.
+Phases 8, 9, 10 and 12 were built and tested in the web app on the preview site before promotion. A native Android debug prerelease is published. Phase 13 has a [testing prerelease](guide/HEADLESS_RECEIVER.md#choose-a-build) for x64; broader deployment targets remain separate.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
@@ -231,5 +231,5 @@ Phases 8, 9, 10 and 12 were built and tested in the web app on the preview site 
 | 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
 | 11. Android client | Dedicated Android app | 0.5.0 debug prerelease published; see the [Android guide](guide/ANDROID.md) for acceptance scope |
 | 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
-| 13. Headless receiver server | Testing source prerelease for Windows and Linux x64; local source commands and one-device LAN or dual-route invites | [Verified scope](guide/HEADLESS_RECEIVER.md#what-has-been-verified): Android LAN and a separate Linux direct off-site browser playback check using earlier private builds |
+| 13. Headless receiver server | Testing prerelease for Windows and Linux x64; local source commands and one-device LAN or dual-route invites | [Verified scope](guide/HEADLESS_RECEIVER.md#what-has-been-verified): Android LAN and a separate Linux direct off-site browser playback check |
 | Relay (preview) | Optional self-hosted TURN with temporary credentials for an approved receiver's host and invite devices (see [Relay](#relay-turn-on-a-dedicated-vm)) | A signed-out invite recipient connects through a selected relayed pair from an independent network; routed/off-site browser acceptance is pending ([#116](https://github.com/ilazim/DSDWeb/issues/116)) |
