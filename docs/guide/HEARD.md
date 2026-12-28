@@ -14,6 +14,6 @@ Adding a talkgroup to a list uses the group lists described in [Trunking and lis
 
 ## Play saved calls
 
-When recording is enabled in Monitor, open **Recordings** to review the WAV files stored by this browser. Select **Play** on a row to open the dock at the bottom of the list. Pause or seek there without moving back to the start of the list. Available host recordings are also visible to remote listeners whose role permits recording access.
+When recording is enabled in Monitor, open **Recordings** to review the WAV files stored by this browser. Select **Play** on a row to open the dock at the bottom of the list. Pause or seek there without moving back to the start of the list. To delete several local recordings, check their boxes or choose **Select all**, then choose **Delete selected** and confirm. Remote listeners with recording access can play or download available host recordings but cannot delete files from the host.
 
 The Heard workbook is a snapshot of the systems, talkgroups, and radio IDs in the Heard view. It does not contain recording audio. Download an individual recording if you need its WAV file.

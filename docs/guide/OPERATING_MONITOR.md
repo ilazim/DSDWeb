@@ -14,7 +14,7 @@ The top bar shows the wordmark, the section tabs, the phase indicator, the devic
 - **Quality** - SNR, Auto-PPM (tracking or locked), and FEC statistics.
 - **Link** (RTL-SDR only) - requested and tuned center frequency, bytes read and dropped, and reopen count.
 - **Event log** - filter All events, Text messages, Talker aliases, GPS events, the category rows (Other, Status, Voice, Data, Control, System), and Decoder log.
-- **Recording** - the capture toggle "Record decoded calls"; stored calls are kept in browser storage (64 MiB cap). The recordings tab lists saved calls with play, download and delete.
+- **Recording** - the capture toggle "Record decoded calls"; stored calls are kept in browser storage (64 MiB cap). Open **Recordings** to play, download or delete a saved call. To delete several, select the recordings, choose **Delete selected** and confirm. Remote listeners cannot delete host recordings.
 
 ## Keyboard shortcuts
 

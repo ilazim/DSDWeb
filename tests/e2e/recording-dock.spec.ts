@@ -5,19 +5,21 @@ import { wavHeader } from '../../apps/web/src/recordings';
 import { expectNoPageOverflow } from './page-width';
 import { openApp, pair, remoteTab } from './remote-helpers';
 
-async function seed(page: Page) {
-  const count = 25;
+async function seed(page: Page, count = 25) {
   const rate = 8000;
   const pcmBytes = rate * 2 * 8;
-  await page.evaluate(async ({ count, header, pcmBytes, receiver }) => {
+  return page.evaluate(async ({ count, header, pcmBytes, receiver }) => {
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('dsdweb-call-recordings', { create: true });
     const wav = new Blob([Uint8Array.from(header), new Uint8Array(pcmBytes)], { type: 'audio/wav' });
+    const names: string[] = [];
     for (let index = 1; index <= count; index++) {
       const name = `2026-12-25T12-00-${String(index).padStart(2, '0')}.000Z_P25p1_slot1_TG${index}_src1_${crypto.randomUUID()}__host_${receiver}_0_1.wav`;
       const writer = await (await dir.getFileHandle(name, { create: true })).createWritable();
       await writer.write(wav);
       await writer.close();
+      names.push(name);
     }
+    return names;
   }, { count, header: [...new Uint8Array(wavHeader(rate, pcmBytes))], pcmBytes, receiver: defaultReceiverId });
 }
 
@@ -82,6 +84,70 @@ test('local playback starts from the last row, seeks, switches tracks and releas
   await expectReleased(page, secondUrl);
 });
 
+test('local batch deletion confirms the selected scope and keeps failed recordings selected for retry', async ({ page }, info) => {
+  await page.goto(String(info.config.metadata.previewURL));
+  const [played, retry, keep] = (await seed(page, 3)).reverse();
+  await page.getByRole('tab', { name: 'Recordings' }).click();
+  const pane = page.getByRole('tabpanel', { name: 'Recordings' });
+  const rows = pane.getByRole('list', { name: 'Saved recordings' }).getByRole('listitem');
+  const selection = pane.getByRole('group', { name: 'Recording selection' });
+  const checkbox = (name: string) => rows.getByRole('checkbox', { name: `Select ${name}` });
+  const deleteSelected = selection.getByRole('button', { name: 'Delete selected' });
+  const dialog = page.getByRole('dialog', { name: 'Delete selected recordings?' });
+  const dock = pane.getByRole('group', { name: 'Recording playback' });
+
+  await expect(rows).toHaveCount(3);
+  await expect(deleteSelected).toBeDisabled();
+  await selection.getByRole('button', { name: 'Select all' }).click();
+  await expect(selection.getByText('3 selected')).toBeVisible();
+  await selection.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(selection.getByText('0 selected')).toBeVisible();
+  await checkbox(played!).check();
+  await checkbox(retry!).check();
+  await expect(checkbox(keep!)).not.toBeChecked();
+  await rows.filter({ hasText: played! }).getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(dock.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+
+  await deleteSelected.click();
+  await expect(dialog.getByText('Permanently delete 2 recordings from this device?')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(selection.getByText('2 selected')).toBeVisible();
+  await expect(dock).toBeVisible();
+
+  await page.evaluate((name) => {
+    const removeEntry = FileSystemDirectoryHandle.prototype.removeEntry;
+    FileSystemDirectoryHandle.prototype.removeEntry = function (entry, options) {
+      if (this.name === 'dsdweb-call-recordings' && entry === name) {
+        FileSystemDirectoryHandle.prototype.removeEntry = removeEntry;
+        return Promise.reject(new DOMException('Test removal failed once.', 'NotAllowedError'));
+      }
+      return removeEntry.call(this, entry, options);
+    };
+  }, retry!);
+
+  await deleteSelected.click();
+  await dialog.getByRole('button', { name: 'Delete recordings', exact: true }).click();
+  await expect(pane.getByRole('alert')).toHaveText(/Could not delete 1 of 2 recordings/);
+  await expect(rows).toHaveCount(2);
+  await expect(checkbox(played!)).toHaveCount(0);
+  await expect(checkbox(retry!)).toBeChecked();
+  await expect(checkbox(keep!)).not.toBeChecked();
+  await expect(selection.getByText('1 selected')).toBeVisible();
+  await expect(dock).toBeHidden();
+
+  await deleteSelected.click();
+  await dialog.getByRole('button', { name: 'Delete recording', exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(pane.getByRole('alert')).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('tab', { name: 'Recordings' }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(checkbox(keep!)).toBeVisible();
+  await rows.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(pane.getByText('No saved calls.')).toBeVisible();
+});
+
 test('phone dock clears the last row and navigation and releases remote audio on disconnect', async ({ browser }, info) => {
   const url = String(info.config.metadata.previewURL);
   const [host, phone] = await Promise.all([openApp(browser, url), openApp(browser, `${url}/?remote=1`, false, undefined, {
@@ -101,6 +167,8 @@ test('phone dock clears the last row and navigation and releases remote audio on
     const nav = client.getByRole('navigation', { name: 'Remote client views' });
     const { audio } = await startFromLastRow(recordings.getByRole('list'), dock, client.locator('#mobile-panel-history .recordings-scroll'),
       nav, true);
+    await expect(recordings.getByRole('checkbox')).toHaveCount(0);
+    await expect(recordings.getByRole('button', { name: /^Delete/ })).toHaveCount(0);
     await expect(nav).toHaveCSS('padding-bottom', '24px');
     await dock.getByRole('button', { name: 'Pause', exact: true }).tap();
     await expect(dock.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
