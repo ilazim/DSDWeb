@@ -50,6 +50,8 @@ the Go suite also covers UDP. CI builds the Windows x64, Linux x64 and macOS arm
 
 ## One-step LAN invites
 
+The [headless receiver package](../docs/guide/HEADLESS_RECEIVER.md#set-up-lan-and-play-a-first-call) starts its own HTTPS bridge and issues invites from a local command. The steps below are for a browser receiver.
+
 The bridge can exchange WebRTC connection details for an offline LAN. This is a separate
 mode from relaying samples. Run it on a machine on the same LAN as the receiver and client:
 

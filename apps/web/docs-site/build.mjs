@@ -133,7 +133,7 @@ function guide(page) {
         <nav class="crumbs" aria-label="Breadcrumb"><a href="/">DSDWeb</a><span><a href="/docs/">Documentation</a></span><span>${escape(page.title)}</span></nav>
         <article>${content}</article>
         ${related.length ? `<nav class="related" aria-label="Related guides"><h2>Related guides</h2>${related.map((other) => `<a href="${other.url}">${escape(other.title)}</a>`).join('')}</nav>` : ''}
-        <a class="source" href="${repository}/blob/main/${page.source}">View source on GitHub</a>
+        <a class="source" href="${repository}/blob/${page.sourceRef}/${page.source}">View source on GitHub</a>
       </main>
       <aside>${navigation(page)}</aside>
       ${toc}
@@ -142,7 +142,7 @@ function guide(page) {
 
 function home() {
   return shell({ title: 'DSDWeb Documentation — P25, DMR, RTL-SDR & Remote',
-    description: 'Official DSDWeb guides for browser-based digital voice decoding, P25 and DMR trunking, RTL-SDR setup, browser receiver sharing and Android Remote.',
+    description: 'Official DSDWeb guides for browser-based digital voice decoding, P25 and DMR trunking, RTL-SDR, receiver sharing, Android Remote and private headless receiver setup.',
     url: docs, body: `
     <main id="main" class="frame" tabindex="-1">
       <section class="hero">

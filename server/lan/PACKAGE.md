@@ -1,4 +1,6 @@
-# Portable DSDWeb headless host
+# Portable DSDWeb headless receiver
+
+See the [headless receiver guide](https://github.com/ilazim/DSDWeb/blob/headless-builds/docs/guide/HEADLESS_RECEIVER.md) for the private x64 platform and playback verification scope. This runbook covers building and operating the package.
 
 The package contains a foreground Node launcher, the signed Remote v3 browser host shim, the HTTPS bridge, and separate Rust receiver and patched native decoder executables. Use Node 24 x64. Windows uses machine-wide Google Chrome; Linux defaults to the Chromium headless shell pinned by the bundled Playwright version. For a foreground Linux run, provision the browser and its OS libraries before going offline:
 

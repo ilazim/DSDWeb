@@ -2,6 +2,8 @@
 
 `dsdweb-headless` runs one foreground `dsd-neo` decoder on Windows or Linux. It receives from one named RTL-SDR or replays a local discriminator WAV or I/Q capture. Decoder uploads are disabled and inherited `DSD_NEO_*` settings are cleared. The decoder API is off in normal runs; the optional local telemetry mode uses an authenticated IPv4 loopback connection. Use a trusted local config and decoder executable.
 
+For listener pairing and operation of the complete private Windows or Linux x64 server, start with the [headless receiver guide](../docs/guide/HEADLESS_RECEIVER.md) and the [portable package runbook](lan/PACKAGE.md).
+
 ## Build
 
 Use Rust 1.74 or later. From the repository root:

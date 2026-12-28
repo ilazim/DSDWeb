@@ -27,8 +27,9 @@ export const sections = [
   {
     title: 'Listen from another device',
     pages: [
-      ['receiver-sharing', 'Share a receiver', 'Create an invite for browser or Android listeners over direct internet or a local HTTPS bridge.', 'docs/guide/RECEIVER_SHARING.md', 'mobile-remote-live.png'],
-      ['android', 'DSDWeb Remote for Android', 'Get the public preview APK for Android 8+, join a browser receiver, and reconnect from saved access.', 'docs/guide/ANDROID.md', 'android-remote-connect.png'],
+      ['receiver-sharing', 'Share a receiver', 'Invite browser or Android listeners to a browser receiver over direct internet or a local HTTPS bridge.', 'docs/guide/RECEIVER_SHARING.md', 'mobile-remote-live.png'],
+      ['headless-receiver', 'Run a headless receiver', 'Set up a private Windows or Linux x64 receiver, share a local replay, or opt in to direct internet signaling.', 'docs/guide/HEADLESS_RECEIVER.md', undefined, 'headless-builds'],
+      ['android', 'DSDWeb Remote for Android', 'Get the public preview APK for Android 8+, join an invited receiver, and reconnect from saved access.', 'docs/guide/ANDROID.md', 'android-remote-connect.png'],
     ],
   },
   {
@@ -40,6 +41,6 @@ export const sections = [
   },
 ];
 
-export const pages = sections.flatMap(({ title, pages }) => pages.map(([slug, label, description, source, image]) => ({
-  slug, title: label, description, source, image, section: title, url: `/docs/${slug}/`,
+export const pages = sections.flatMap(({ title, pages }) => pages.map(([slug, label, description, source, image, sourceRef = 'main']) => ({
+  slug, title: label, description, source, sourceRef, image, section: title, url: `/docs/${slug}/`,
 })));

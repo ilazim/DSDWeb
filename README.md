@@ -6,7 +6,7 @@
 
 **[Open DSDWeb](https://dsdweb.inteser.xyz/)** · **[Documentation](https://dsdweb.inteser.xyz/docs/)** · [Wiki](https://github.com/ilazim/DSDWeb/wiki) · [Hosted preview](https://dsdweb-preview.lazim99.workers.dev/) · [Android preview APK](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.5.0-preview)
 
-DSDWeb receives digital radio voice: it runs the [dsd-neo decoder](https://github.com/arancormonk/dsd-neo) on your device in WebAssembly. Watch system activity, listen to decoded calls, and follow compatible trunked systems. Use a desktop browser to run the decoder, or join someone else's receiver from a browser or the native Android preview.
+DSDWeb receives digital radio voice: it runs the [dsd-neo decoder](https://github.com/arancormonk/dsd-neo) on your device in WebAssembly. Watch system activity, listen to decoded calls, and follow compatible trunked systems. Run the decoder in a desktop browser or join an invited receiver from a browser or the native Android preview. A separate [headless receiver](docs/guide/HEADLESS_RECEIVER.md) runs native dsd-neo in private Windows and Linux x64 builds.
 
 ## Try DSDWeb
 
@@ -24,7 +24,7 @@ Have a WAV of the original digital signal? Choose **WAV file** instead. For brow
 | **Decode presets** | Auto, P25 Phase 1/2, DMR, NXDN48/96, D-STAR, YSF, dPMR, M17, EDACS, ProVoice and TETRA (requires I/Q). Preset availability does not imply trunk following or live verification for every protocol. |
 | **Monitor and logs** | Live calls, system and signal quality, spectrum, waterfall, constellation, eye diagram, event log and position map. Save decoded calls as local WAVs; use **Heard** on production to browse systems, talkgroups and radio IDs and export an Excel workbook. |
 | **Trunk following** | Configure channel maps and talkgroup lists in the app or use dsd-neo CSV. Compatible RTL-SDR modes offer fixed-span **Simultaneous trunking**. Fixed-span DMR has on-air evidence; live P25 in-span voice following remains unverified. |
-| **Platforms** | Desktop Chrome/Edge for local decode and hosting. Mobile web is a Remote client. The separately installed Android Remote **0.5.0** debug prerelease requires Android 8+; both mobile options use a browser host for decoding. |
+| **Platforms** | Desktop Chrome/Edge for local decode and hosting. Mobile web and the **0.5.0** Android debug prerelease (Android 8+) listen to a running receiver. Private [headless receiver builds](docs/guide/HEADLESS_RECEIVER.md#choose-a-private-build) provide a separate host option on Windows and Linux x64. |
 
 ## Share a receiver with one invite
 
@@ -34,7 +34,7 @@ A desktop host starts a decode, opens **Share**, enables **Share this receiver**
 - **LAN:** connect the [local HTTPS pairing bridge](bridge/README.md#one-step-lan-invites). It can serve the built app offline. Both devices must trust its HTTPS certificate and be able to reach each other locally.
 - **Both routes:** create one invite after both routes are ready. It tries LAN first. Without internet, open the bridge-served app and paste the same key.
 
-See the [sharing guide](docs/guide/RECEIVER_SHARING.md) for Owner-only phone issuance, saved access, and revocation.
+See the [sharing guide](docs/guide/RECEIVER_SHARING.md) for Owner-only phone issuance on a browser host, saved access and revocation. Operators of a [headless receiver](docs/guide/HEADLESS_RECEIVER.md#set-up-lan-and-play-a-first-call) issue a single-device view or clear-audio grant from a local shell.
 
 <a id="verification-and-limits"></a>
 
@@ -138,7 +138,7 @@ corepack pnpm test
 corepack pnpm test:e2e
 ```
 
-Use `corepack pnpm --filter @dsdweb/web dev` for development. For self-hosting, isolation headers and the Docker option, see [Deployment and hosting](apps/web/DEPLOY.md#docker).
+Use `corepack pnpm --filter @dsdweb/web dev` for development. For self-hosting the web app, isolation headers and the Docker option, see [Deployment and hosting](apps/web/DEPLOY.md#docker). For the private headless server's runtime and source build, see [Choose a private build](docs/guide/HEADLESS_RECEIVER.md#choose-a-private-build).
 
 ## Acknowledgements
 

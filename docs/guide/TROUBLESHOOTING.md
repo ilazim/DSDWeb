@@ -31,9 +31,10 @@ Confirm the input can tune, the control frequency and mode match the site, and t
 
 ## An invite doesn't connect
 
-- **Any invite:** confirm the host is sharing and awake. For a first join, check invite validity and remaining uses. For saved access, use the same browser profile and site or the same Android install; ask whether the host revoked access or guest access expired.
+- **Any invite:** confirm the receiver is running and sharing. For a first join, check invite validity and remaining uses. For saved access, use the same browser profile and site or the same Android install; ask whether the host revoked access or guest access expired.
 - **Internet:** the host and recipient need signaling and a direct media path on production. Restrictive NAT or CGNAT can block audio and data even when the hosted receiver is visible. [Direct Internet requirements](RECEIVER_SHARING.md#direct-internet-sharing).
-- **Offline LAN:** confirm the HTTPS bridge is running and reports **LAN bridge ready**, both devices trust its certificate, and guest Wi-Fi isn't isolating them. Use the local bridge-served app if the network has no uplink. [Offline setup](RECEIVER_SHARING.md#offline-lan-sharing).
+- **Offline LAN:** confirm the HTTPS bridge is running, both devices trust its certificate, and guest Wi-Fi isn't isolating them. A browser host reports **LAN bridge ready**. Use the local bridge-served app if the network has no uplink. [Offline setup](RECEIVER_SHARING.md#offline-lan-sharing).
+- **Headless receiver:** confirm local readiness with `counts`, and use `routes` for a dual-route invite. The operator starts the source manually after pairing. See [saved access and restart recovery](HEADLESS_RECEIVER.md#keep-saved-access-through-restarts) and [direct UDP requirements](HEADLESS_RECEIVER.md#add-hosted-internet-signaling).
 - **Connected but missing plots, history or controls:** confirm the role permits the feature. Use **Full** for available plots. For disabled controls check the control lock, the current receiver and the host's opt-in for session changes.
 
 If the problem persists, [open an issue](https://github.com/ilazim/DSDWeb/issues) with the browser and OS or Android APK version, site or deployment, input, decode mode, and exact error. For pairing, say whether it was Internet or LAN and whether joining, playback or saved reconnect failed. Give a public fixture name if it reproduces the problem. Omit private invites, tokens, account details and radio traffic.

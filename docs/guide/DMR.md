@@ -18,6 +18,8 @@ Both tiers use two time slots on a 12.5 kHz radio channel. In Monitor, **CC** on
 2. In desktop Chrome or Edge, use **Monitor → Source → I/Q replay** and load the two files. Set **Decode → Mode** to **DMR** and select **Start decode**.
 3. Look for slot 1 and talkgroup **TG 100** in **Calls**. The decoder log can also show color code 2. This checks the recorded voice path; it doesn't test live reception or channel changes.
 
+The private [headless receiver](HEADLESS_RECEIVER.md#set-up-lan-and-play-a-first-call) bundles the same synthetic DMR replay for checking Remote playback before starting fixed-channel reception.
+
 ## Receive a conventional Tier II channel
 
 1. Identify an authorized channel with clear traffic. With an [RTL-SDR](RTL_SDR.md#connect-an-rtl-sdr-over-webusb), enter the simplex or repeater output frequency. With [line-in or SDR++ audio](RTL_SDR.md#microphone-line-in-or-virtual-audio), tune the upstream receiver first and feed DSDWeb unprocessed discriminator audio.
