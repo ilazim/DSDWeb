@@ -2,6 +2,8 @@
 
 Trunking follows voice grants. It needs a live source (RTL-SDR, or a network bridge with tuner control or rigctl) and, for voice channels, channel maps and group lists.
 
+This guide describes the desktop browser receiver. The [headless receiver](HEADLESS_RECEIVER.md) has a verified fixed-channel DMR path with an explicit color code and talkgroup. Its Remote grants do not expose tuner or trunking controls.
+
 ## Trunking block
 
 - **Enable trunking** / **Disable trunking**.

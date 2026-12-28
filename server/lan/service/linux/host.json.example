@@ -1,0 +1,10 @@
+{
+  "receiverConfig": "replay.conf",
+  "state": "/var/lib/dsdweb-receiver",
+  "action": "replay",
+  "clearAudio": false,
+  "admin": "https://127.0.0.1:18877",
+  "adminCertificate": "admin.pem",
+  "adminKey": "admin.key",
+  "endpoint": "https://127.0.0.1:18876"
+}

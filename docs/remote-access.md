@@ -1,20 +1,19 @@
 # Remote access and client apps
 
-This describes browser receiver sharing and the roadmap for dedicated client apps and a headless host.
+This describes receiver sharing for the browser host, the clients and the private [headless receiver](guide/HEADLESS_RECEIVER.md).
 
 ## Goal
 
-A DSDWeb instance with a radio (the **host**) can be shared with invited **clients**. Depending on their role, clients see live data, hear audio, browse history or control the receiver. Radio data, audio and history travel over encrypted WebRTC between host and client. Production uses direct WebRTC paths with STUN and has no TURN relay; if it can't find a direct route, the connection can fail. The DSDWeb site serves the app, and Supabase or the local HTTPS bridge helps the two browsers connect.
+A DSDWeb receiver (the **host**) can be shared with invited **clients**. A browser receiver can let clients see live data, hear audio, browse history or control the receiver, depending on their role. The headless receiver offers view or clear-audio access. Radio data, audio and history travel over encrypted WebRTC between host and client. Production uses direct WebRTC paths with STUN and has no TURN relay; if it can't find a direct route, the connection can fail. Hosted signaling or the local HTTPS bridge helps the peers connect.
 
-Client apps connect to a browser receiver, which handles decoding. Use the browser client or the
-[published Android 0.3.0 debug prerelease](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.3.0-preview).
+Decoding stays on the receiver. Use the [web Remote client](guide/RECEIVER_SHARING.md#join-and-listen) or the
+[published Android 0.5.0 debug prerelease](guide/ANDROID.md).
 
 ## How it works
 
-1. **Host.** The full web app runs in desktop Chrome or Edge with an RTL-SDR or a network bridge. "Share this receiver" creates a server entry with a name, invite links and a **host identity key**. The key is generated in the browser, can't be exported, and stays in IndexedDB.
-   - Later: a headless host (Phase 13).
+1. **Host.** The full web app runs in desktop Chrome or Edge. **Share this receiver** uses a browser identity key stored in IndexedDB. The headless receiver prerelease uses native dsd-neo and a dedicated Chromium profile for the same signed Remote protocol; a trusted local operator manages the grant and decode session from the CLI.
 2. **Finding each other (signaling).** Host and client exchange connection offers through a replaceable signaling adapter (new package `@dsdweb/remote`):
-   - **Internet mode:** the owner registers the receiver in their browser and issues a key, link or QR. Both devices use a private Supabase mailbox without signing in. Existing account members can still use their private Realtime channels with a signed-in legacy host.
+   - **Internet mode:** for a browser host, the owner registers the receiver in the browser and issues a key, link or QR. A headless operator [provisions its existing identity explicitly](../server/lan/provision-hosted.md) and issues a dual-route key locally. Both paths use a private Supabase mailbox without client sign-in. Existing account members can still use their private Realtime channels with a signed-in legacy browser host.
    - **LAN mode:** no accounts and no internet. The [local HTTPS bridge](../bridge/README.md#one-step-lan-invites) exchanges connection details. A client starts the connection by scanning or pasting the owner's invite.
    - Signaling carries no radio data.
 3. **Connection.** WebRTC, with DTLS/SRTP encryption.
@@ -31,17 +30,20 @@ Client apps connect to a browser receiver, which handles decoding. Use the brows
 
 Share one link, QR code or `dsdweb-invite2.` key. Open or scan the link, or enter the key in the
 web app. A valid key starts the connection automatically. For a cold offline client, open the
-bridge-served app and enter the same key. The app tries the verified LAN bridge, then hosted
-direct, then optional TURN after hosted ICE failure. Denial or host identity mismatch stops the
-attempt. Role, guest expiry, bans, use count and revocation are enforced by the running host.
+bridge-served app and enter the same key. The app tries the verified LAN bridge, then hosted direct;
+supported browser preview deployments can also use optional TURN. The headless receiver only uses
+direct media. Denial or host identity mismatch stops the attempt. The running receiver enforces the
+grant, including its use limit, expiry and revocation.
 
-To issue from a phone, first use the running receiver's local Share panel to create a one-use
+To issue from a phone with a compatible browser receiver, first use the local Share panel to create a one-use
 unified invite with the built-in **Owner** role for that phone. After the phone connects to that
 receiver, **Share an invite** asks the same host to issue a guest invite. Operator, Listener, and
 custom roles cannot issue. The phone can issue for the non-owner built-in roles; use the local
 Share panel to grant Owner access, use a custom role, or revoke a guest invite. Revoking the
 phone's Owner grant ends its ability to issue. Previously issued guest invites have their own
 expiry and revocation. No signing key or host mailbox credential leaves the receiver.
+
+The headless CLI issues one active single-device grant for view or clear listening. Headless grants do not include phone invite issuance, remote controls or recording permission. See [headless receiver setup and operations](guide/HEADLESS_RECEIVER.md).
 
 #### Native client interoperability
 
@@ -90,7 +92,7 @@ Role or receiver changes clear the recording view and cancel transfers. Files al
 
 ## Permissions
 
-Permissions are enforced by the host. Roles are sets of these:
+Permissions are enforced by the host. Browser receiver roles are sets of these:
 
 | Permission | Allows |
 | --- | --- |
@@ -126,7 +128,7 @@ Each role also has two settings:
 
 ## Accounts, membership and invites
 
-- Neither **internet** nor **LAN** requires an account. A hosted receiver's owner credential stays in the browser that registered it; LAN stores the roles and device keys locally and can use the HTTPS bridge without internet.
+- Neither **internet** nor **LAN** requires an account. A browser receiver's owner credential stays in the browser that registered it; a headless receiver keeps its owner credential in a private local file. LAN stores grants and device keys locally and can use the HTTPS bridge without internet.
 - Internet mode stores public receiver identity, roles, invite hashes and recipient credential hashes in Postgres. Only the matching host credential can manage a device-owned listing or take offers. The recipient gets only their own connection details. See [Supabase setup](../supabase/README.md#remote-access-internet-mode).
 - **Invites:** links and QR codes, with an expiry, a use limit and a guest flag. A guest invite grants a time-limited membership that ends by itself.
 - **Online status:** the hosted mailbox records receiver presence while the host polls; the browser shows live client connections for both transports. Legacy account connections use private Realtime presence.
@@ -166,7 +168,7 @@ operator explicitly approves:
 ## Clients
 
 - **Web client.** Client mode needs WebRTC (`RTCPeerConnection`, data channels and audio), WebCrypto and IndexedDB, plus Web Audio for audio playback; it needs no WebUSB or SharedArrayBuffer. A local Firefox Listener fixture test is verified; Safari/WebKit end-to-end support, wider physical-device coverage and routed-network parity are not established.
-- **Dedicated Android app.** The standalone [0.3.0 debug prerelease](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.3.0-preview) supports Android 8+. It is separate from mobile web. See the [tagged Android guide](https://github.com/ilazim/DSDWeb/blob/android-v0.3.0-preview/apps/android/README.md) for supported functions and verification scope. Version 0.4.0 is merged on `remote-access` and has not been published.
+- **Dedicated Android app.** The standalone [0.5.0 debug prerelease](guide/ANDROID.md) supports Android 8+. It is separate from mobile web. The unchanged APK was tested with a headless receiver over LAN; the separate headless receiver off-site check used a browser. See [verification scope](guide/HEADLESS_RECEIVER.md#what-has-been-verified).
 
 ## Extras
 
@@ -193,20 +195,18 @@ operator explicitly approves:
   - a health line shown to clients (receiver up or down, last decode time).
 - **Multiple receivers:** one host with several dongles or bridges. Each runs its own decoder, and clients choose a receiver if their role allows it.
 
-## Headless host and Linux server
+<a id="headless-host-and-linux-server"></a>
 
-- **Headless host:** a host with no UI that only feeds clients. It runs native dsd-neo and the receivers, and speaks the same remote protocol and roles.
-- **Linux server instance:** a packaged service for Linux (x86-64 and arm64, e.g. Raspberry Pi), set up with a systemd unit and a container image.
-  - Built on the Go bridge plus native dsd-neo, with WebRTC from Pion.
-  - Configured from a small admin page reached through the web client as Owner, or from a config file.
-  - Starts at boot, reconnects to USB, rotates logs.
-  - Supports LAN mode with no internet as well as internet mode.
-- **Windows:** the same service later.
+## Headless receiver server
+
+The [source prerelease](guide/HEADLESS_RECEIVER.md#choose-a-build) is strictly for testing purposes; functionality is not guaranteed. A Node launcher runs the Rust receiver, patched native dsd-neo, the HTTPS bridge and a sandboxed Chromium session for WebRTC. Use signed-in manual startup and manual hard-crash recovery on Windows, or the supplied Linux systemd unit. Even when the unit starts at boot, the trusted local operator starts `receive` or `replay` manually. LAN works without Internet; the optional hosted route requires explicit provisioning and direct UDP media. See the [setup guide](guide/HEADLESS_RECEIVER.md) for local commands, saved state and verification.
+
+ARM64, container packaging, browser Owner administration and Windows startup before sign-in are outside this x64 preview. The host runs separately from the public web deployment. Previously qualified Windows and Linux archives remain private while redistribution is under review.
 
 ## Limits and risks
 
-- A browser host's tab must stay open and awake. The headless host removes this limit.
-- Capacity per browser host is an estimate to verify: around 10 clients. Each needs about 32 kb/s of audio plus live data upload, and a per-client audio mix. A headless host should scale further.
+- A browser host's tab must stay open and awake. A headless receiver needs its local processes and network path to stay up.
+- Capacity per browser host is an estimate to verify: around 10 clients. Each needs about 32 kb/s of audio plus live data upload, and a per-client audio mix. The headless receiver allows one admitted device at a time.
 - **Relay bandwidth:** a self-hosted TURN relay uses the operator's VM and bandwidth; the preview limits relay credentials to explicitly approved receivers.
 - Laws on monitoring and on sharing what was received, decrypted audio included, differ by country. The host owner is responsible for what they share.
 
@@ -222,16 +222,14 @@ distinct carriers and listener reconnect were verified separately with synthetic
 on-air overlap; live P25 in-span voice following remains unverified on air. This does not establish
 direct connectivity from a public-IP host or across routed networks.
 
-**Basic functionality** is everything in this plan except the relay. Phases 8, 9, 10 and 12 were built and
-tested in the web app on the preview site before promotion. A native Android debug prerelease is published;
-the headless host remains an unreleased milestone.
+Phases 8, 9, 10 and 12 were built and tested in the web app on the preview site before promotion. A native Android debug prerelease is published. Phase 13 has a [testing source prerelease](guide/HEADLESS_RECEIVER.md#choose-a-build) for x64; broader deployment targets remain separate.
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | 8. Host and protocol | Identity keys, one-invite signaling through Supabase or the LAN bridge, WebRTC transport, live data and audio streams, host-side role filter | Two browsers on a LAN with no internet, and two over the internet with the host on a public IP: a client uses a single key, receives live data and audio from a real dongle, and cannot access denied streams or commands |
 | 9. Membership and roles | Migrations with RLS and live two-user tests, invites (guest and limited), roles UI, control lock, audit log, revocation | A removed member is cut off immediately; each built-in role sees exactly its permissions |
 | 10. Web client mode | Connect screen, role-aware console, history paging, bandwidth modes, alerts, shared names, client recording | A Listener in Firefox hears audio and sees live calls but no history and no controls |
-| 11. Android client | Dedicated Android app | 0.3.0 debug prerelease published; public internet media and extended physical-device acceptance remain open |
+| 11. Android client | Dedicated Android app | 0.5.0 debug prerelease published; see the [Android guide](guide/ANDROID.md) for acceptance scope |
 | 12. Host extras | Multiple receivers, listener delay, host dashboard, host health and Wake Lock | Two dongles on one host, each chosen by a different client |
-| 13. Headless host and Linux server | Native dsd-neo plus Go bridge plus Pion service, systemd and container packaging, admin page, LAN and internet modes | A Raspberry Pi feeds a phone over the LAN with no internet, and over the internet |
+| 13. Headless receiver server | Testing source prerelease for Windows and Linux x64; local source commands and one-device LAN or dual-route invites | [Verified scope](guide/HEADLESS_RECEIVER.md#what-has-been-verified): Android LAN and a separate Linux direct off-site browser playback check using earlier private builds |
 | Relay (preview) | Optional self-hosted TURN with temporary credentials for an approved receiver's host and invite devices (see [Relay](#relay-turn-on-a-dedicated-vm)) | A signed-out invite recipient connects through a selected relayed pair from an independent network; routed/off-site browser acceptance is pending ([#116](https://github.com/ilazim/DSDWeb/issues/116)) |

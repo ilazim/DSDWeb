@@ -1,6 +1,8 @@
 # Share a DSDWeb receiver
 
-Use **Share** on a desktop receiver and **Remote** on the invited device. One invite can include local-network and hosted Internet routes. Open its link, scan its QR, or paste its key to start connecting. Neither device needs a DSDWeb account.
+Use **Share** on a desktop browser receiver and **Remote** on the invited device. One invite can include local-network and hosted Internet routes. Open its link, scan its QR, or paste its key to start connecting. Neither device needs a DSDWeb account.
+
+On the [headless receiver prerelease](HEADLESS_RECEIVER.md), the operator uses the local CLI to start reception or replay and manage one active view or clear-audio grant for one device. Listeners use the same Remote clients. See the headless setup for [offline LAN](HEADLESS_RECEIVER.md#set-up-lan-and-play-a-first-call) or [explicit hosted Internet provisioning](HEADLESS_RECEIVER.md#add-hosted-internet-signaling). The browser host's Share controls and mobile Owner issuance below do not apply to the headless CLI.
 
 ## Prepare the host
 
@@ -16,7 +18,7 @@ Set up hosted signaling when both devices can reach the Internet. It can also wo
 2. When **Internet route ready** appears, use **New receiver invite** to choose the role, receiver label, validity and use limit. **Listener** is a good starting point for live data and audio. Select **Create invite**.
 3. Send the link or QR code privately, or send the invite key for pasting into Remote. The receiver must remain online while the recipient joins and listens.
 
-Production uses direct WebRTC with STUN and has no TURN relay. Hosted signaling helps the peers find one another; it does not carry radio audio. Across separate networks, plan for at least one publicly reachable peer. Restrictive firewalls, NAT or CGNAT can still prevent a direct media connection even when the invite is accepted. The hosted development preview's optional TURN support is limited to approved receivers; see [relay verification status](https://github.com/ilazim/DSDWeb/blob/main/docs/remote-access.md#relay-turn-on-a-dedicated-vm).
+Production uses direct WebRTC with STUN and has no TURN relay. Hosted signaling helps the peers find one another; it does not carry radio audio. Across separate networks, plan for at least one publicly reachable peer. Restrictive firewalls, NAT or CGNAT can still prevent a direct media connection even when the invite is accepted. The hosted development preview's optional TURN support is limited to approved receivers; see [relay verification status](../remote-access.md#relay-turn-on-a-dedicated-vm).
 
 ## Offline LAN sharing
 
@@ -37,11 +39,13 @@ The web Remote client needs WebRTC, WebCrypto, IndexedDB and Web Audio for playb
 
 ## Set and remove access
 
-- **Listener** gets live data and audio. **Monitor** gets live data and plots without audio. **Feed** is for audio from a configured talkgroup list. **Operator** can have history, audio and receiver controls; keep **Owner** access for administration. Check the [permission reference](https://github.com/ilazim/DSDWeb/blob/main/docs/remote-access.md#permissions) before making a custom role.
+These roles and controls apply to a browser host.
+
+- **Listener** gets live data and audio. **Monitor** gets live data and plots without audio. **Feed** is for audio from a configured talkgroup list. **Operator** can have history, audio and receiver controls; keep **Owner** access for administration. Check the [permission reference](../remote-access.md#permissions) before making a custom role.
 - To narrow what you hear within your permissions, use **Talkgroups → Receive → Selected only** and **Apply receive preferences**. On mobile web, look in **Listen**. If controls are unavailable, check the role, the host's control lock and whether the host opted in to session changes.
 - A phone that was explicitly admitted as **Owner** can request a non-Owner guest invite from the running receiver. Use **Share an invite** in the mobile web **Listen** tab or the Android app's **Share receiver invite** action. Operators and Listeners cannot issue invites.
 - To block future use and cut off existing sessions using a unified invite, select **Revoke** in **Open invites**. Older hosted invites are under **Manage older internet and account access**. Use **Members** to remove a particular unified member. Invite validity and use limits govern new claims; guest access can also have a membership time limit.
 
 Browser fixture checks cover account-free pairing and revocation. A preview test also verified same-subnet pairing with the real HTTPS bridge, audio, saved reconnect and revocation with no Internet uplink. These checks do not establish reliable off-site media through restrictive networks.
 
-[Project sharing walkthrough](https://github.com/ilazim/DSDWeb/wiki/Sharing-a-Receiver) · [How remote access works](https://github.com/ilazim/DSDWeb/blob/main/docs/remote-access.md) · [Fix a connection or audio problem](TROUBLESHOOTING.md#an-invite-doesnt-connect)
+[Project sharing walkthrough](https://github.com/ilazim/DSDWeb/wiki/Sharing-a-Receiver) · [How remote access works](../remote-access.md) · [Fix a connection or audio problem](TROUBLESHOOTING.md#an-invite-doesnt-connect)

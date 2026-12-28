@@ -27,8 +27,9 @@ export const sections = [
   {
     title: 'Listen from another device',
     pages: [
-      ['receiver-sharing', 'Share a receiver', 'Create an invite for browser or Android listeners over direct internet or a local HTTPS bridge.', 'docs/guide/RECEIVER_SHARING.md', 'mobile-remote-live.png'],
-      ['android', 'DSDWeb Remote for Android', 'Get the public preview APK for Android 8+, join a browser receiver, and reconnect from saved access.', 'docs/guide/ANDROID.md', 'android-remote-connect.png'],
+      ['receiver-sharing', 'Share a receiver', 'Invite browser or Android listeners to a browser receiver over direct internet or a local HTTPS bridge.', 'docs/guide/RECEIVER_SHARING.md', 'mobile-remote-live.png'],
+      ['headless-receiver', 'Run a headless receiver', 'Test the Windows or Linux x64 receiver prerelease with a local replay or direct internet signaling.', 'docs/guide/HEADLESS_RECEIVER.md'],
+      ['android', 'DSDWeb Remote for Android', 'Get the public preview APK for Android 8+, join an invited receiver, and reconnect from saved access.', 'docs/guide/ANDROID.md', 'android-remote-connect.png'],
     ],
   },
   {

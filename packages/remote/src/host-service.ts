@@ -29,7 +29,10 @@ interface ServiceOptions {
   controls?(receiver: string): ReceiverControls | undefined;
   /** The latest frame of each topic of a receiver, sent to a client when it joins or switches. Filtered per role like every other frame. */
   snapshot?(receiver: string): [Topic, unknown][];
-  peer?: PeerOptions;
+  /** Peer factory and timeout for all routes; rtcConfig applies only to LAN. */
+  peer?: Omit<PeerOptions, 'relayServer'>;
+  /** Hosted direct-path STUN URLs. Omit for browser defaults, or pass [] for host candidates only. */
+  hostedStunUrls?: readonly string[];
   /** The host's talkgroup names, shared read-only with clients and limited per role by the connection. */
   names?(): { id: number; name: string }[];
   radioNames?(receiver: string): RadioNameLookup;
@@ -121,6 +124,7 @@ export class HostService {
   readonly invites: InviteStore;
   readonly audit: AuditLog;
   readonly #options: HostServiceOptions;
+  readonly #hostedRtcConfig: RTCConfiguration;
   readonly #connections = new Set<ActiveConnection>();
   readonly #listeners = new Set<() => void>();
   readonly #receivers = new Map<string, ReceiverInfo>([[defaultReceiverId, { id: defaultReceiverId, name: 'Main receiver', input: 'none', up: false }]]);
@@ -135,6 +139,9 @@ export class HostService {
   #spectrumSeq = 0;
 
   constructor(options: HostServiceOptions) {
+    const urls = options.hostedStunUrls;
+    if (urls?.some((url) => !/^stuns?:[^\s]+$/i.test(url))) throw new TypeError('Hosted ICE URLs must use STUN.');
+    this.#hostedRtcConfig = urls === undefined ? internetRtcConfig : { iceServers: urls.map((url) => ({ urls: url })) };
     this.#options = options;
     this.roles = new RolesStore(options.db);
     this.members = new MembersStore(options.db, options.now, this.roles);
@@ -316,12 +323,19 @@ export class HostService {
     return this.#answerReceiverInvite(code, { ...pairing, mailbox });
   }
 
+  #hostedPeer(relayServer?: RTCIceServer): PeerOptions {
+    return { ...this.#options.peer, rtcConfig: this.#hostedRtcConfig, relayServer };
+  }
+
   async #answerReceiverInvite(code: string, pairing?: HostedPairing & { mailbox: string }): Promise<string> {
     const reject = (reason: string, clientKey?: string): never => {
       this.#log({ type: 'pair_rejected', reason, ...(clientKey ? { clientKey } : {}) });
       throw new Error(reason);
     };
     if (!this.#enabled) return reject('Sharing is off.');
+    const relay = pairing?.useRelay ? pairing.relay : undefined;
+    if (pairing?.useRelay && !relay) return reject('Hosted relay is not enabled.');
+    pairing?.signal.throwIfAborted();
     let offer: PairOffer;
     try { offer = await decodePairOffer(code, this.hostKey); } catch (error) { return reject(error instanceof Error ? error.message : 'Invalid pairing code.'); }
     if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
@@ -350,14 +364,14 @@ export class HostService {
       this.#changed();
     }
     let relayServer: RTCIceServer | undefined;
-    if (pairing?.relay) {
+    if (relay) {
       const latest = await this.members.get(clientKey);
       if (!latest || latest.inviteId !== inviteId || typeof await this.#stillMember(latest) === 'string') return reject('Access ended.', clientKey);
-      relayServer = await pairing.relay(latest);
+      relayServer = await relay(latest);
     }
     pairing?.signal.throwIfAborted();
     if (!this.#enabled) return reject('Sharing is off.', offer.clientKey);
-    const peer = pairing ? { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer } : this.#options.peer;
+    const peer = pairing ? this.#hostedPeer(relayServer) : this.#options.peer;
     const { answer, link, cancel } = await acceptOffer(offer.offer, peer);
     const expectedInvite = member.receiverInvite ? member.inviteId : undefined;
     try {
@@ -416,7 +430,7 @@ export class HostService {
       const relayServer = relay ? await relay(entry, signal) : undefined;
       signal.throwIfAborted();
       if (!this.#enabled) return reject('Sharing is off.');
-      const { answer, link, cancel } = await acceptOffer(offer, { rtcConfig: internetRtcConfig, relayServer, ...this.#options.peer });
+      const { answer, link, cancel } = await acceptOffer(offer, this.#hostedPeer(relayServer));
       try {
         // ICE gathering can take seconds; don't release the host's candidates if access ended meanwhile.
         const latest = (await directory()).find((item) => item.clientKey === entry.clientKey && item.userId === entry.userId);

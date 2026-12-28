@@ -50,6 +50,8 @@ the Go suite also covers UDP. CI builds the Windows x64, Linux x64 and macOS arm
 
 ## One-step LAN invites
 
+The [headless receiver package](../docs/guide/HEADLESS_RECEIVER.md#set-up-lan-and-play-a-first-call) starts its own HTTPS bridge and issues invites from a local command. The steps below are for a browser receiver.
+
 The bridge can exchange WebRTC connection details for an offline LAN. This is a separate
 mode from relaying samples. Run it on a machine on the same LAN as the receiver and client:
 
@@ -67,6 +69,14 @@ trusted by both devices work without internet access.
 To let a host on a configured web app and a guest on the bridge-served app use the same
 mailbox, set `-origin` to the web app's origin and `-lan-app-origin` to the bridge's
 exact HTTPS origin.
+
+If the published app should also be able to join over LAN, keep the existing
+`-origin` and `-lan-app-origin` settings and add `-lan-guest-origin https://published-app.example`.
+Use the exact HTTPS origin as sent by a browser (no trailing slash, and omit the default
+port `443`). The extra origin must differ from both existing origins. It can submit
+offers at `/lan-pair/offer` and perform that endpoint's POST preflight; it cannot poll
+for offers, send host answers, or gain cross-origin access to the bridge's static files.
+The guest browser must still reach the LAN bridge and trust its TLS certificate.
 
 To issue unified internet invites from the bridge-served app, build it with the
 [public app URL](../apps/web/DEPLOY.md) for the same signaling project. The invite key

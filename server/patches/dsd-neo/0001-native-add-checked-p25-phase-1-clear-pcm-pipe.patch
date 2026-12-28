@@ -1,0 +1,542 @@
+From 6efdc6cb8f368bd96fe6c8a0026928881aa4014d Mon Sep 17 00:00:00 2001
+From: Inteser Lazim <25172658+ilazim@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:40:42 +0600
+Subject: [PATCH] native: add checked P25 Phase 1 clear PCM pipe
+
+---
+ CMakeLists.txt                          |   1 +
+ apps/dsd-cli/main.c                     |  21 ++-
+ include/dsd-neo/core/native_clear_pcm.h |  22 +++
+ src/core/CMakeLists.txt                 |   4 +
+ src/core/audio/native_clear_pcm.c       | 199 ++++++++++++++++++++++++
+ src/core/vocoder/dsd_mbe.c              |   7 +
+ src/engine/dispatch/dispatch_p25p1.c    |  14 ++
+ src/engine/engine.c                     |   7 +
+ src/protocol/p25/phase1/p25p1_ldu.c     |   4 +
+ src/protocol/p25/phase1/p25p1_ldu1.c    |  16 ++
+ src/protocol/p25/phase1/p25p1_ldu2.c    |  10 ++
+ 11 files changed, 304 insertions(+), 1 deletion(-)
+ create mode 100644 include/dsd-neo/core/native_clear_pcm.h
+ create mode 100644 src/core/audio/native_clear_pcm.c
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d9a45796..33e1cf7b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -105,6 +105,7 @@ option(
+ option(DSD_ENABLE_SOAPYSDR "Enable SoapySDR backend support" ON)
+ option(DSD_ENABLE_TERMINAL_UI "Enable ncurses/PDCurses terminal frontend" ON)
+ option(DSD_ENABLE_QT_UI "Enable the Qt Quick frontend (src/ui/qt)" OFF)
++option(DSD_ENABLE_NATIVE_CLEAR_PCM "Enable the desktop headless clear PCM pipe" OFF)
+ # The third-party TCP JSON control/telemetry API is desktop-only; Android does
+ # not build or link it.
+ option(
+diff --git a/apps/dsd-cli/main.c b/apps/dsd-cli/main.c
+index 99df536f..ceda3a6a 100644
+--- a/apps/dsd-cli/main.c
++++ b/apps/dsd-cli/main.c
+@@ -20,9 +20,11 @@
+  */
+ 
+ #include <dsd-neo/core/init.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/opts.h>
+ #include <dsd-neo/core/state.h>
+ #include <dsd-neo/engine/engine.h>
++#include <dsd-neo/platform/env.h>
+ #include <dsd-neo/runtime/bootstrap.h>
+ #include <dsd-neo/runtime/exitflag.h>
+ #ifdef USE_RADIO
+@@ -32,6 +34,7 @@
+ #include <inttypes.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include "dsd-neo/core/opts_fwd.h"
+ #include "dsd-neo/core/safe_api.h"
+ #include "dsd-neo/core/state_fwd.h"
+@@ -98,7 +101,23 @@ main(int argc, char** argv) {
+ #endif
+         dsd_engine_release_outputs(opts, state);
+     } else {
+-        rc = dsd_cli_frontend_run(opts, state);
++#ifdef DSD_NATIVE_CLEAR_PCM
++        char flag[2];
++        const int clear_pcm = dsd_env_copy("DSD_NEO_CLEAR_PCM", flag, sizeof(flag)) == sizeof(flag) && flag[0] == '1';
++        if (clear_pcm && (strcmp(opts->audio_out_dev, "null") != 0 || !dsd_native_clear_pcm_start())) {
++            DSD_FPRINTF(stderr, "Clear PCM requires -o null and writable stdout.\n");
++            dsd_engine_release_outputs(opts, state);
++            rc = 1;
++        } else
++#endif
++        {
++            rc = dsd_cli_frontend_run(opts, state);
++#ifdef DSD_NATIVE_CLEAR_PCM
++            if (dsd_native_clear_pcm_failed()) {
++                rc = 1;
++            }
++#endif
++        }
+     }
+     freeState(state);
+     freeOpts(opts);
+diff --git a/include/dsd-neo/core/native_clear_pcm.h b/include/dsd-neo/core/native_clear_pcm.h
+new file mode 100644
+index 00000000..9677ed31
+--- /dev/null
++++ b/include/dsd-neo/core/native_clear_pcm.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#ifndef DSD_NEO_NATIVE_CLEAR_PCM_H
++#define DSD_NEO_NATIVE_CLEAR_PCM_H
++
++#ifdef DSD_NATIVE_CLEAR_PCM
++#include <dsd-neo/core/opts_fwd.h>
++#include <dsd-neo/core/state_fwd.h>
++#include <stdint.h>
++
++/* Opt-in, single-decoder desktop CLI stream. Stdout is reserved for this stream. */
++int dsd_native_clear_pcm_start(void);
++int dsd_native_clear_pcm_failed(void);
++void dsd_native_clear_pcm_reset(void);
++
++/* Decoder-thread hooks. One LDU bounds the buffer and can invalidate all its frames. */
++void dsd_native_clear_pcm_begin(const dsd_state* state, int ldu2);
++void dsd_native_clear_pcm_next(void);
++void dsd_native_clear_pcm_capture(const dsd_opts* opts, const dsd_state* state, const float* samples);
++void dsd_native_clear_pcm_finish(const dsd_state* state, int checked);
++#endif
++
++#endif
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index 9af52717..e0c3f612 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -1,4 +1,8 @@
+ add_library(dsd-neo_core STATIC)
++if(DSD_ENABLE_NATIVE_CLEAR_PCM AND NOT EMSCRIPTEN AND NOT ANDROID)
++    target_sources(dsd-neo_core PRIVATE audio/native_clear_pcm.c)
++    target_compile_definitions(dsd-neo_core PUBLIC DSD_NATIVE_CLEAR_PCM)
++endif()
+ 
+ target_compile_definitions(
+     dsd-neo_core
+diff --git a/src/core/audio/native_clear_pcm.c b/src/core/audio/native_clear_pcm.c
+new file mode 100644
+index 00000000..fe80760c
+--- /dev/null
++++ b/src/core/audio/native_clear_pcm.c
+@@ -0,0 +1,199 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include <dsd-neo/core/native_clear_pcm.h>
++
++#include <dsd-neo/core/audio.h>
++#include <dsd-neo/core/call_state.h>
++#include <dsd-neo/core/state.h>
++#include <dsd-neo/core/synctype_ids.h>
++#include <dsd-neo/core/voice_chain.h>
++#include <inttypes.h>
++#include <math.h>
++#include <stdio.h>
++
++enum { ldu_frames = 9 };
++
++static struct {
++    int enabled, failed, active, frame, ldu2;
++    uint32_t carrier;
++    uint32_t checked_carrier;
++    uint64_t checked_ldu1, clear_ldu2;
++    uint64_t position;
++    uint64_t last_epoch;
++    struct {
++        uint64_t epoch;
++        uint32_t group, source;
++        int valid;
++        int16_t pcm[DSD_VOICE_FRAME_SAMPLES];
++    } block[ldu_frames];
++} stream;
++
++static void
++emit(const char* line) {
++    if (fputs(line, stdout) == EOF || fflush(stdout) != 0) {
++        stream.enabled = 0;
++        stream.failed = 1;
++    }
++}
++
++int
++dsd_native_clear_pcm_start(void) {
++    stream.enabled = 1;
++    emit("{\"type\":\"clear-pcm-start\",\"version\":1}\n");
++    return !stream.failed;
++}
++
++int
++dsd_native_clear_pcm_failed(void) {
++    return stream.failed;
++}
++
++static void
++end_source(void) {
++    if (stream.last_epoch != 0U) {
++        emit("{\"type\":\"clear-pcm-reset\"}\n");
++        stream.last_epoch = 0U;
++    }
++}
++
++void
++dsd_native_clear_pcm_reset(void) {
++    stream.active = 0;
++    stream.checked_ldu1 = 0U;
++    stream.clear_ldu2 = 0U;
++    if (stream.enabled) {
++        end_source();
++    }
++}
++
++static int
++checked_identity(const dsd_state* state, dsd_call_snapshot* call) {
++    const dsd_position_attribution* identity = &state->p25_p1_lc_attribution;
++    return dsd_call_state_get(state, 0U, call) > 0 && DSD_SYNC_IS_P25P1(call->protocol)
++           && call->phase == DSD_CALL_PHASE_ACTIVE && call->kind == DSD_CALL_KIND_GROUP_VOICE
++           && !call->identity_unread && identity->group && identity->source && identity->target
++           && identity->call_epoch == call->epoch && identity->rx_gen == dsd_state_reception_generation(state)
++           && identity->source == call->ota_source_id && identity->target == call->ota_target_id;
++}
++
++static int
++clear_call(const dsd_state* state, dsd_call_snapshot* call) {
++    return !dsd_state_frame_read_lost(state, stream.carrier) && state->frame_dispatch_active
++           && DSD_SYNC_IS_P25P1(state->frame_dispatch_synctype) && state->p25_frame_nac_valid && state->currentslot == 0
++           && checked_identity(state, call)
++           && !call->crypto_restored && !call->enc_received && call->crypto == DSD_CALL_CRYPTO_CLEAR
++           && (call->crypto_received & DSD_CALL_CRYPTO_RX_ALG) != 0U && call->received_algid == 0x80U
++           && !state->p25_crypto_inherited[0] && state->p25_crypto_state[0] == DSD_P25_CRYPTO_CLEAR
++           && state->payload_algid == 0x80 && !state->p25_p1_identity_pending && !state->p25_p1_crypto_conflict.active;
++}
++
++void
++dsd_native_clear_pcm_begin(const dsd_state* state, int ldu2) {
++    if (!stream.enabled) {
++        return;
++    }
++    stream.active = 1;
++    stream.ldu2 = ldu2;
++    stream.carrier = state->carrier_seq;
++    if (stream.checked_carrier != stream.carrier) {
++        stream.checked_ldu1 = 0U;
++        stream.clear_ldu2 = 0U;
++        end_source();
++    }
++    stream.frame = -1;
++    for (int i = 0; i < ldu_frames; i++) {
++        stream.block[i].valid = 0;
++    }
++}
++
++void
++dsd_native_clear_pcm_next(void) {
++    if (stream.active) {
++        stream.frame++;
++    }
++}
++
++void
++dsd_native_clear_pcm_capture(const dsd_opts* opts, const dsd_state* state, const float* samples) {
++    const int i = stream.frame;
++    dsd_call_snapshot call;
++    if (!stream.active || i < 0 || i >= ldu_frames || !clear_call(state, &call)) {
++        return;
++    }
++    int muted = 1;
++    if (dsd_audio_group_gate_mono(opts, state, (unsigned long)call.ota_target_id, 0, &muted) != 0 || muted) {
++        return;
++    }
++    for (int n = 0; n < DSD_VOICE_FRAME_SAMPLES; n++) {
++        /* The voice chain just saturated these samples to the signed 16-bit range. */
++        stream.block[i].pcm[n] = (int16_t)lrintf(samples[n]);
++    }
++    stream.block[i].epoch = call.epoch;
++    stream.block[i].group = (uint32_t)call.ota_target_id;
++    stream.block[i].source = (uint32_t)call.ota_source_id;
++    stream.block[i].valid = 1;
++}
++
++void
++dsd_native_clear_pcm_finish(const dsd_state* state, int checked) {
++    if (!stream.active) {
++        return;
++    }
++    stream.active = 0;
++    dsd_call_snapshot call;
++    int emitted = 0;
++    checked = checked && stream.frame == ldu_frames - 1 && !dsd_state_frame_read_lost(state, stream.carrier);
++    const uint64_t preceding_ldu1 = stream.checked_ldu1;
++    const uint64_t preceding_clear = stream.clear_ldu2;
++    const int clear = checked && clear_call(state, &call);
++    stream.checked_carrier = stream.carrier;
++    if (stream.ldu2) {
++        // Checked ESS describes the following pair, not the samples that came before it.
++        stream.clear_ldu2 = clear && preceding_ldu1 == call.epoch ? call.epoch : 0U;
++        stream.checked_ldu1 = 0U;
++    } else {
++        stream.checked_ldu1 = checked && checked_identity(state, &call) ? call.epoch : 0U;
++        stream.clear_ldu2 = stream.checked_ldu1 == preceding_clear ? preceding_clear : 0U;
++    }
++    if (clear && preceding_clear == call.epoch && (!stream.ldu2 || preceding_ldu1 == call.epoch)) {
++        if (stream.last_epoch != call.epoch) {
++            end_source();
++        }
++        static const char hex[] = "0123456789abcdef";
++        for (int i = 0; i < ldu_frames && stream.enabled; i++) {
++            if (!stream.block[i].valid || stream.block[i].epoch != call.epoch
++                || stream.block[i].group != call.ota_target_id || stream.block[i].source != call.ota_source_id) {
++                continue;
++            }
++            char line[896];
++            const int header = snprintf(line, sizeof(line),
++                                        "{\"type\":\"clear-pcm\",\"verdict\":\"clear\",\"slot\":0,\"epoch\":\"%" PRIu64
++                                        "\",\"samplePos\":%" PRIu64 ",\"tg\":%" PRIu64 ",\"src\":%" PRIu64 ",\"pcm\":\"",
++                                        call.epoch, stream.position + (uint64_t)i * DSD_VOICE_FRAME_SAMPLES,
++                                        call.ota_target_id, call.ota_source_id);
++            if (header < 0 || (size_t)header + 4U * DSD_VOICE_FRAME_SAMPLES + 4U > sizeof(line)) {
++                stream.enabled = 0;
++                stream.failed = 1;
++                break;
++            }
++            char* out = line + header;
++            for (int n = 0; n < DSD_VOICE_FRAME_SAMPLES; n++) {
++                const uint16_t bits = (uint16_t)stream.block[i].pcm[n];
++                *out++ = hex[(bits >> 4) & 15U];
++                *out++ = hex[bits & 15U];
++                *out++ = hex[bits >> 12];
++                *out++ = hex[(bits >> 8) & 15U];
++            }
++            *out++ = '"';
++            *out++ = '}';
++            *out++ = '\n';
++            *out = '\0';
++            emit(line);
++            stream.last_epoch = call.epoch;
++            emitted = 1;
++        }
++    }
++    if (!emitted) {
++        end_source();
++    }
++    stream.position += ldu_frames * DSD_VOICE_FRAME_SAMPLES;
++}
+diff --git a/src/core/vocoder/dsd_mbe.c b/src/core/vocoder/dsd_mbe.c
+index f165d76f..24b16513 100644
+--- a/src/core/vocoder/dsd_mbe.c
++++ b/src/core/vocoder/dsd_mbe.c
+@@ -27,6 +27,7 @@
+ #include <dsd-neo/core/file_io.h>
+ #include <dsd-neo/core/key_presence.h>
+ #include <dsd-neo/core/keyring.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/opts.h>
+ #include <dsd-neo/core/opts_fwd.h>
+ #include <dsd-neo/core/receive.h>
+@@ -2563,6 +2564,12 @@ mbe_post_audio_and_recording(dsd_opts* opts, dsd_state* state, const mbe_frame_c
+     // The frame's one verdict (issue #655), after its keystream and before anything reads it: capture, short staging,
+     // the per-call WAV, and the mixers that play it.
+     state->mbe_slot_muted[slot] = (uint8_t)mbe_frame_slot_muted(opts, state, slot, frame_ctx, &judgement);
++#ifdef DSD_NATIVE_CLEAR_PCM
++    if (frame_ctx->protocol == DSD_VOICE_PROTOCOL_P25P1 && slot == 0 && state->mbe_slot_muted[0] == 0U
++        && frame_ctx->synth && frame_ctx->media == DSD_VOICE_MEDIA_SPEECH && opts->slot1_on) {
++        dsd_native_clear_pcm_capture(opts, state, frame_ctx->synth);
++    }
++#endif
+     // A frame that stages no samples must not leave a previous frame for the mono mixer (issue #654).
+     state->audio_out_idx = 0;
+     if (mbe_post_uses_mono_left_staging(state)) {
+diff --git a/src/engine/dispatch/dispatch_p25p1.c b/src/engine/dispatch/dispatch_p25p1.c
+index 39d0232f..b0e2c615 100644
+--- a/src/engine/dispatch/dispatch_p25p1.c
++++ b/src/engine/dispatch/dispatch_p25p1.c
+@@ -8,6 +8,7 @@
+ #include <dsd-neo/core/file_io.h>
+ #include <dsd-neo/core/frame.h>
+ #include <dsd-neo/core/opts.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/received_identity.h>
+ #include <dsd-neo/core/state.h>
+ #include <dsd-neo/core/synctype_ids.h>
+@@ -327,6 +328,9 @@ p25p1_decode_nid_and_duid(dsd_opts* opts, dsd_state* state, const p25p1_sync_acc
+     const p25p1_nid_verdict verdict = p25p1_nid_verdict_classify(state, &decoded);
+     *out_verdict = verdict;
+     if (p25p1_tolerant_sync_dropped(opts, state, sync, &verdict)) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++        dsd_native_clear_pcm_reset();
++#endif
+         *out_dropped = 1;
+         return P25P1_DUID_INVALID;
+     }
+@@ -509,6 +513,11 @@ p25p1_handle_unknown_duid(dsd_opts* opts, dsd_state* state, uint8_t duid) {
+    proves the carrier to the CQPSK timing loop (p25p1_note_frame_decoded()), else 0. */
+ static int DSD_ATTR_USED
+ p25p1_dispatch_by_duid(dsd_opts* opts, dsd_state* state, uint8_t duid) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++    if (duid != P25P1_DUID_LDU1 && duid != P25P1_DUID_LDU2) {
++        dsd_native_clear_pcm_reset();
++    }
++#endif
+     p25p1_clear_pdu_summary_display(state);
+ 
+     int tsbk_crc_passed = 0;
+@@ -672,6 +681,11 @@ dsd_dispatch_handle_p25p1(dsd_opts* opts, dsd_state* state) {
+         state->tdma_carrier = 0U;
+     }
+     state->p25_p1_unit_dibits = 0U;
++#ifdef DSD_NATIVE_CLEAR_PCM
++    if (!p25p1_nid_verdict_validates(&verdict)) {
++        dsd_native_clear_pcm_reset();
++    }
++#endif
+     const int tsbk_crc_passed = p25p1_dispatch_by_duid(opts, state, duid);
+     p25p1_note_frame_decoded(state, duid, &verdict, tune_generation, tsbk_crc_passed);
+     /* The 63-bit BCH over the NID is the one verdict this path has that covers every DUID.
+diff --git a/src/engine/engine.c b/src/engine/engine.c
+index 69fb0a8b..32c2849d 100644
+--- a/src/engine/engine.c
++++ b/src/engine/engine.c
+@@ -21,6 +21,7 @@
+ #include <dsd-neo/core/key_set.h>
+ #include <dsd-neo/core/nxdn_channel_access.h>
+ #include <dsd-neo/core/opts.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/opts_fwd.h>
+ #include <dsd-neo/core/p25_patch.h>
+ #include <dsd-neo/core/p25p2_playout.h>
+@@ -4036,6 +4037,9 @@ dsd_engine_carrier_boundary(dsd_opts* opts, dsd_state* state, dsd_carrier_bounda
+     if (take_guard) {
+         p25_sm_tick_guard_enter();
+     }
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dsd_native_clear_pcm_reset();
++#endif
+     /* Under the tick guard whenever a watchdog tick can run (carrier_boundary_takes_guard()). */
+     dsd_state_note_tuning_move(state, tuning_move);
+     if (kind == DSD_CARRIER_BOUNDARY_STREAM_GAP) {
+@@ -4363,6 +4367,9 @@ dsd_engine_no_carrier_locked(dsd_opts* opts, dsd_state* state) {
+ 
+ void
+ dsd_engine_reset_no_carrier_state(dsd_opts* opts, dsd_state* state) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dsd_native_clear_pcm_reset();
++#endif
+     const time_t now = dsd_decode_time();
+     no_carrier_clear_stale_p25_return_hints_after_generic_activity(opts, state);
+     no_carrier_reset_dibit_and_dmr_buffers(state);
+diff --git a/src/protocol/p25/phase1/p25p1_ldu.c b/src/protocol/p25/phase1/p25p1_ldu.c
+index 2a8a3541..6acd36bd 100644
+--- a/src/protocol/p25/phase1/p25p1_ldu.c
++++ b/src/protocol/p25/phase1/p25p1_ldu.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: ISC
+ #include <dsd-neo/core/dibit.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/opts.h>
+ #include <dsd-neo/core/state.h>
+ #include <dsd-neo/core/vocoder.h>
+@@ -90,6 +91,9 @@ process_imbe_or_skip_non_standard(dsd_opts* opts, dsd_state* state, char imbe_fr
+ 
+ int
+ process_IMBE(dsd_opts* opts, dsd_state* state, int* status_count) {
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dsd_native_clear_pcm_next();
++#endif
+     int j;
+     char imbe_fr[8][23];
+     dsd_vocoder_soft_bit imbe_soft_fr[8][23];
+diff --git a/src/protocol/p25/phase1/p25p1_ldu1.c b/src/protocol/p25/phase1/p25p1_ldu1.c
+index c7025bbb..fb830c49 100644
+--- a/src/protocol/p25/phase1/p25p1_ldu1.c
++++ b/src/protocol/p25/phase1/p25p1_ldu1.c
+@@ -24,6 +24,7 @@
+ #include <dsd-neo/core/audio.h>
+ #include <dsd-neo/core/dibit.h>
+ #include <dsd-neo/core/events.h> // IWYU pragma: keep - private-source tests need the enrichment declaration
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/opts.h>
+ #include <dsd-neo/core/receive.h>
+ #include <dsd-neo/core/state.h>
+@@ -473,6 +474,9 @@ processLDU1(dsd_opts* opts, dsd_state* state) {
+     p25p1_ldu1_init_decode_ctx(state, &ctx);
+ 
+     const uint32_t carrier_seq = state->carrier_seq;
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dsd_native_clear_pcm_begin(state, 0);
++#endif
+     p25p1_ldu1_collect_voice_and_data(opts, state, &ctx);
+     if (opts->errorbars == 1) {
+         DSD_FPRINTF(stderr, "\n");
+@@ -487,6 +491,9 @@ processLDU1(dsd_opts* opts, dsd_state* state) {
+            whole by the seventh voice frame but decodes only now, so it would publish the carrier left's call after the
+            boundary ended it: the link control and low-speed data are dropped, as on a sync loss. So are those of an
+            LDU an input interruption cut, whose rest is erasures the reader stood in. */
++#ifdef DSD_NATIVE_CLEAR_PCM
++        dsd_native_clear_pcm_finish(state, 0);
++#endif
+         return;
+     }
+     const unsigned int soft_rs_before = state->p25_p1_soft_rs_ok;
+@@ -508,6 +515,15 @@ processLDU1(dsd_opts* opts, dsd_state* state) {
+     // Only the hard decode checks the link control; p25p1_ldu1_apply_rs_fec() counts each soft-erasure recovery.
+     state->p25_p1_lcw_soft = (uint8_t)(state->p25_p1_soft_rs_ok != soft_rs_before);
+     p25p1_ldu1_handle_lcw_output(opts, state, LCW_bits, irrecoverable_errors);
++#ifdef DSD_NATIVE_CLEAR_PCM
++    // Only a checked, standard group voice user can confirm that the buffered LDU used the same identity.
++    const dsd_position_attribution* identity = &state->p25_p1_lc_attribution;
++    const uint32_t group = ((uint32_t)LCW_bytes[4] << 8) | LCW_bytes[5];
++    const uint32_t source = ((uint32_t)LCW_bytes[6] << 16) | ((uint32_t)LCW_bytes[7] << 8) | LCW_bytes[8];
++    dsd_native_clear_pcm_finish(state, irrecoverable_errors == 0 && !state->p25_p1_lcw_soft
++                               && LCW_bytes[0] == 0 && LCW_bytes[1] == 0 && !(LCW_bytes[2] & 0x40U)
++                               && !(LCW_bytes[3] & 1U) && identity->target == group && identity->source == source);
++#endif
+     state->p25_p1_lcw_soft = 0U;
+ 
+     p25p1_ldu1_correct_lsd(state, &ctx);
+diff --git a/src/protocol/p25/phase1/p25p1_ldu2.c b/src/protocol/p25/phase1/p25p1_ldu2.c
+index 71eace0f..0357a9bb 100644
+--- a/src/protocol/p25/phase1/p25p1_ldu2.c
++++ b/src/protocol/p25/phase1/p25p1_ldu2.c
+@@ -26,6 +26,7 @@
+ #include <dsd-neo/core/dibit.h>
+ #include <dsd-neo/core/events.h>
+ #include <dsd-neo/core/opts.h>
++#include <dsd-neo/core/native_clear_pcm.h>
+ #include <dsd-neo/core/parse.h>
+ #include <dsd-neo/core/receive.h>
+ #include <dsd-neo/core/state.h>
+@@ -495,6 +496,9 @@ processLDU2(dsd_opts* opts, dsd_state* state) {
+ 
+     Ldu2Frame frame = {0};
+     const uint32_t carrier_seq = state->carrier_seq;
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dsd_native_clear_pcm_begin(state, 1);
++#endif
+     ldu2_collect_voice_symbols(opts, state, &frame);
+     ldu2_consume_trailing_status(opts, state);
+     if (dsd_state_frame_read_lost(state, carrier_seq)) {
+@@ -504,6 +508,9 @@ processLDU2(dsd_opts* opts, dsd_state* state) {
+            dropped, as on a sync loss, and the MI is not advanced for a superframe that will not follow. So are those
+            of an LDU an input interruption cut, whose rest is erasures the reader stood in. */
+         state->xl_is_hdu = 0;
++#ifdef DSD_NATIVE_CLEAR_PCM
++        dsd_native_clear_pcm_finish(state, 0);
++#endif
+         DSD_FPRINTF(stderr, "\n");
+         return;
+     }
+@@ -519,6 +526,9 @@ processLDU2(dsd_opts* opts, dsd_state* state) {
+     ldu2_decode_post_fec_fields(state, &frame);
+     ldu2_print_decode_result(&frame);
+     ldu2_maybe_enc_lockout(opts, state, &frame);
++#ifdef DSD_NATIVE_CLEAR_PCM
++    dsd_native_clear_pcm_finish(state, frame.irrecoverable_errors == 0 && frame.hard_checked && frame.algidhex == 0x80);
++#endif
+     ldu2_print_payload_lsd(opts, &frame);
+     DSD_FPRINTF(stderr, "\n");
+ 

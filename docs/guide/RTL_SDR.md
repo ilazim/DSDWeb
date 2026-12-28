@@ -4,7 +4,7 @@ Use a compatible RTL-SDR directly in desktop Chrome or Edge, bring in discrimina
 
 ## Before connecting
 
-The decoder needs a secure, cross-origin-isolated page. [The production app](https://dsdweb.inteser.xyz/) provides this; [self-hosted deployments](https://github.com/ilazim/DSDWeb/blob/main/apps/web/DEPLOY.md) must set the required headers. Desktop Chrome and Edge are the supported browsers for live input, with Windows 10/11 as the primary target. The web and native phone clients listen to an existing receiver.
+The browser decoder needs a secure, cross-origin-isolated page. [The production app](https://dsdweb.inteser.xyz/) provides this; [self-hosted deployments](https://github.com/ilazim/DSDWeb/blob/main/apps/web/DEPLOY.md) must set the required headers. Desktop Chrome and Edge are the supported browsers for live input, with Windows 10/11 as the primary target. For native reception using a named dongle, see the separate [headless receiver guide](HEADLESS_RECEIVER.md#set-up-lan-and-play-a-first-call).
 
 ## Connect an RTL-SDR over WebUSB
 

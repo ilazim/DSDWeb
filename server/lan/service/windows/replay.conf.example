@@ -1,0 +1,5 @@
+decoder=C:\ProgramData\DSDWeb\package\bin\dsd-neo.exe
+source=iq
+input=C:\ProgramData\DSDWeb\package\fixtures\dmr_voice_synth.iq.json
+mode=dmr
+timeout_seconds=15

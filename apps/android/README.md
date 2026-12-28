@@ -1,6 +1,6 @@
 # DSDWeb Remote for Android
 
-This native Kotlin and Jetpack Compose client listens to an existing DSDWeb browser receiver over the Internet or an offline LAN. It runs on Android 8+ (API 26). The host handles decoding, admission and filtering. The Android client uses native WebRTC to play Opus and does not need a DSDWeb account.
+This native Kotlin and Jetpack Compose client listens to an existing DSDWeb browser receiver or a compatible [headless receiver](../../docs/guide/HEADLESS_RECEIVER.md). It runs on Android 8+ (API 26). The host handles decoding, admission and filtering. The Android client uses native WebRTC to play Opus and does not need a DSDWeb account.
 
 ## Build
 
@@ -18,7 +18,7 @@ On Windows run `gradlew.bat` with the same arguments. The APK is `app/build/outp
 2. The app tries the signed HTTPS LAN bridge first when the invite includes one, then the configured Internet mailbox if the local route is unreachable. An explicit denial or invalid identity stops the attempt. **Cancel connection** stops an in-progress attempt. Android must trust the bridge certificate.
 3. Choose the named receiver under **Saved access** to reconnect. Both routes use the same device identity and the same grant. The app keeps the hosted invite identifier and route details in authenticated app-private storage; private device keys stay in Android Keystore.
 
-With a compatible host, a phone admitted using an explicit unified **Owner** invite can use **Share receiver invite** to request a new non-Owner invite from the running receiver. The receiver signs it and retains authority over issuance. Operator, Listener and custom roles do not inherit it.
+With a compatible browser host, a phone admitted using an explicit unified **Owner** invite can use **Share receiver invite** to request a new non-Owner invite from the running receiver. The receiver signs it and retains authority over issuance. Operator, Listener and custom roles do not inherit it. For a headless receiver, a local operator manages the one active view or audio grant. See [headless Android LAN acceptance](../../docs/guide/HEADLESS_RECEIVER.md#what-has-been-verified) for certificate trust and verification scope.
 
 ## Use an older Internet invite
 

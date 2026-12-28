@@ -25,6 +25,7 @@ export { createInvite, decodeInvite, invitePrefix, inviteRoleIds, lanPairingEndp
 export { createReceiverInvite, decodeReceiverInvite, receiverInvitePrefix, type ReceiverInvite } from './invite';
 export * from './invite-issuance';
 export { lanClientSignaling, serveLanMailbox } from './lan-signaling';
+export { serveHostedReceiverMailbox, type HostedReceiverMailbox, type HostedReceiverOffer, type HostedReceiverOptions } from './hosted-signaling';
 export * from './roles';
 export * from './lock';
 export * from './device-claim';
