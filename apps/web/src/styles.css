@@ -460,6 +460,9 @@ audio { width: 100%; height: calc(30 * var(--ui-unit)); }
 .remote-recordings-layout .recording-dock { grid-column: 2; }
 .recording-list li[aria-current='true'] { background: var(--selected); box-shadow: inset calc(2 * var(--ui-unit)) 0 var(--accent); }
 ul.recording-list li { padding-inline: calc(6 * var(--ui-unit)); }
+.recording-batch { align-items: center; }
+.recording-selection { min-width: 0; overflow-wrap: anywhere; }
+.recording-selection input { flex: none; }
 .recording-list .recording-play { min-width: calc(52 * var(--ui-unit)); }
 .recording-play[aria-disabled='true'] { cursor: default; color: var(--disabled); }
 .recording-dock { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: calc(4 * var(--ui-unit)) calc(8 * var(--ui-unit)); }
