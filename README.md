@@ -71,14 +71,14 @@ A client can switch receivers only when its role allows it.
 
 ## What works, by branch
 
-**Status as of 27 December 2026.** **✓** available · **◐** partially available · **—** unavailable.
+**Status as of 30 December 2026.** **✓** available · **◐** partially available · **—** unavailable.
 
 | Feature | Production (`main`) | Preview (`remote-access`) | Notes |
 | --- | :-: | :-: | --- |
 | WebAssembly decoder presets (P25 Phase 1/2, DMR, NXDN, D-STAR, YSF, dPMR, M17, EDACS, ProVoice, TETRA) | ✓ | ✓ | Recorded-fixture and browser replay coverage; TETRA requires I/Q |
 | Five inputs: RTL-SDR over WebUSB, microphone/line-in, WAV file, I/Q file, local bridge/network | ✓ | ✓ | Network input uses the [local bridge](bridge/README.md) |
 | Monitor, plots (spectrum, waterfall, constellation, eye) and map | ✓ | ✓ | Includes calls, events and signal quality |
-| Audio playback, local WAV recordings and CSV channel/talkgroup lists | ✓ | ✓ | Browser-local storage works without an account. Production `main` also creates group lists directly in the app; preview imports and edits them. |
+| Audio playback, local WAV recordings and CSV channel/talkgroup lists | ✓ | ✓ | Browser-local storage works without an account. Production `main` also creates group lists directly in the app and batch-deletes local call recordings ([#154](https://github.com/ilazim/DSDWeb/pull/154)); preview imports and edits group lists and has no batch deletion. |
 | Device-only decryption keys and encrypted key-file transfer | ✓ | ✓ | Key material stays out of account sync and remote sharing |
 | Single-voice in-band follow | ✓ | ✓ | Works on live DMR; live P25 in-span voice follow still needs on-air validation |
 | Heard tab ([#60](https://github.com/ilazim/DSDWeb/pull/60)) | ✓ | — | Main only; production also exports Heard data to an Excel workbook ([#126](https://github.com/ilazim/DSDWeb/issues/126)) |
@@ -101,7 +101,7 @@ A client can switch receivers only when its role allows it.
 | Simultaneous voice decoders within one tuner span ([#34](https://github.com/ilazim/DSDWeb/issues/34)) and per-client talkgroup choice ([#53](https://github.com/ilazim/DSDWeb/issues/53)) | ✓ | ✓ | Both branches include [#121](https://github.com/ilazim/DSDWeb/pull/121) and the opt-in **Simultaneous trunking** toggle. Live QA passed fixed-span DMR control-plus-payload decoding and mutually scoped clear audio for two account-free listeners. Distinct-carrier overlap and listener reconnect were verified separately with synthetic replay, not as on-air overlap; live P25 in-span voice follow remains pending. |
 | TURN relay | — | ◐ | Preview: optional self-hosted TURN for operator-approved receivers, advertised alongside direct candidates; no receiver gets relay credentials by default. WebRTC prefers direct and uses a relay only if it selects a relayed pair. Production excluded TURN in [#122](https://github.com/ilazim/DSDWeb/pull/122) and has no TURN. Offline same-subnet bridge playback, saved reconnect and revocation passed on preview; routed/off-site browser relay acceptance remains pending ([#116](https://github.com/ilazim/DSDWeb/issues/116)), while an independent external test passed authenticated UDP/TLS TURN transport. A deployment-specific routing issue is tracked in [#129](https://github.com/ilazim/DSDWeb/issues/129). |
 | Android client | ◐ | ◐ | Native Kotlin Remote client ([apps/android/README.md](apps/android/README.md)); the same source tree is now on both branches. Version 0.5.0 merged on this branch in [#144](https://github.com/ilazim/DSDWeb/pull/144) (unified invites and Owner sharing, superseding 0.4.0 from [#135](https://github.com/ilazim/DSDWeb/pull/135)) and is published as the [0.5.0 debug prerelease](https://github.com/ilazim/DSDWeb/releases/tag/android-v0.5.0-preview) for Android 8+. The exact published artifact passed emulator checks against the live preview/shared backend in [#149](https://github.com/ilazim/DSDWeb/pull/149); physical-device testing, native TURN and real RTL-SDR control remain pending. |
-| Headless host and Linux server | — | — | Later, unreleased milestone |
+| Headless host and Linux server | ◐ | — | Production offers the separate [headless receiver 0.1.0 prerelease](https://github.com/ilazim/DSDWeb/releases/tag/headless-v0.1.0-preview) for testing on Windows and Linux x64 ([#155](https://github.com/ilazim/DSDWeb/pull/155)); strictly for testing, functionality is not guaranteed, and it is not part of the hosted preview. |
 | Installable app with offline startup (PWA) | — | — | Not implemented |
 
 ## Verification status
