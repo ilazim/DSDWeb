@@ -38,8 +38,8 @@ function NumberSetting({ label, value, min, max, step, disabled, commit, extra }
   </Row>;
 }
 
-export function RadioControls({ settings, input, busy, running, fixedCapture, onChange }: {
-  settings: RtlSdrSettings; input?: RtlSdrInput; busy: boolean; running: boolean; fixedCapture?: boolean;
+export function RadioControls({ settings, input, busy, running, fixedCapture, autoSpan, onChange }: {
+  settings: RtlSdrSettings; input?: RtlSdrInput; busy: boolean; running: boolean; fixedCapture?: boolean; autoSpan?: boolean;
   onChange(settings: RtlSdrSettings): void;
 }) {
   const [error, setError] = useState('');
@@ -67,11 +67,11 @@ export function RadioControls({ settings, input, busy, running, fixedCapture, on
   }
 
   return <>
-    <NumberSetting label="Frequency (MHz)" min={0.000001} max={1766} step={0.000001} value={settings.frequencyHz / 1e6}
+    {!autoSpan && <NumberSetting label="Frequency (MHz)" min={0.000001} max={1766} step={0.000001} value={settings.frequencyHz / 1e6}
       disabled={captureLocked} commit={(value) => {
         const hz = Math.round(value * 1e6);
         void apply('frequencyHz', hz, () => input?.setFrequency(hz));
-      }} />
+      }} />}
     <Row label="Gain">
       <select aria-label="Gain" value={settings.gainDb ?? 'auto'} disabled={locked} onChange={(event) => {
         const db = event.target.value === 'auto' ? null : Number(event.target.value);
@@ -85,8 +85,8 @@ export function RadioControls({ settings, input, busy, running, fixedCapture, on
       commit={(ppm) => void apply('ppm', ppm, () => input?.setPpm(ppm))}
       extra={<button type="button" className="tag" aria-label="Automatic correction" aria-pressed={!fixedCapture && settings.autoPpm} disabled={locked || fixedCapture}
         onClick={() => void apply('autoPpm', !settings.autoPpm, () => input?.setAutoPpm(!settings.autoPpm))}>AUTO</button>} />
-    <NumberSetting label="Sample rate (MS/s)" min={1.024} max={2.4} step={0.000001} value={settings.sampleRate / 1e6}
-      disabled={busy || applying} commit={(rate) => void apply('sampleRate', Math.round(rate * 1e6), () => undefined)} />
+    {!autoSpan && <NumberSetting label="Sample rate (MS/s)" min={1.024} max={2.4} step={0.000001} value={settings.sampleRate / 1e6}
+      disabled={busy || applying} commit={(rate) => void apply('sampleRate', Math.round(rate * 1e6), () => undefined)} />}
     <Row label="Bias tee"><span><input type="checkbox" aria-label="Bias tee" checked={settings.biasTee} disabled={locked}
       onChange={(event) => {
         const on = event.target.checked;
@@ -107,7 +107,7 @@ export function useRadioStatus(input: RtlSdrInput | undefined, interval = 200) {
 }
 
 /** USB link counters for the running receiver. */
-export function RadioLink({ input, active }: { input: RtlSdrInput; active: boolean }) {
+export function RadioLink({ input, active, fixedCapture }: { input: RtlSdrInput; active: boolean; fixedCapture?: boolean }) {
   const running = useRadioStatus(active ? input : undefined);
   const status = active ? running.status : undefined;
   const settings = active ? running.settings : undefined;
@@ -117,7 +117,7 @@ export function RadioLink({ input, active }: { input: RtlSdrInput; active: boole
       <button type="button" className="btn small" onClick={() => downloadJson('dsdweb-usb-timing.json', input.controlDiagnostics)}>USB timing JSON</button>
     </Head>
     {status && settings && <Readout label="RTL-SDR status" items={[
-      ['Requested channel', `${mhz(settings.frequencyHz)} MHz`],
+      ...(!fixedCapture ? [['Requested channel', `${mhz(settings.frequencyHz)} MHz`] as [string, string]] : []),
       ['Requested center', status.requestedFrequencyHz ? `${mhz(status.requestedFrequencyHz)} MHz` : '—'],
       ['Tuned center', status.frequencyHz ? `${mhz(status.frequencyHz)} MHz` : '—'],
       ['Bytes read', status.bytesRead.toLocaleString()],

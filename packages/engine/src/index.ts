@@ -3,6 +3,7 @@ import { voiceModes, type VoiceMode } from './voice-modes';
 
 export { voiceModes, type VoiceMode } from './voice-modes';
 export { createEngine } from './client';
+export { createPcmPlayback } from './audio';
 export type { EngineClient, EngineClientOptions, EngineExit, StartOptions, EngineInput } from './client';
 export type { EngineAudio, EngineAudioGap, EngineAudioStats } from './audio';
 export type { RadioKey } from '@dsdweb/shared';

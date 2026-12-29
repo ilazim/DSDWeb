@@ -5,6 +5,7 @@ import type { ApiTelemetry, ApiWelcome, TaggedPcmBlock, TypedGrant, VoiceCallEve
 import type { SchedulerEvent } from '@dsdweb/trunking';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runReceiverLanes, type ReceiverLaneOptions } from './receiver-lanes';
+import { runFixedLanes } from './multi-vfo';
 
 let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => { await cleanup?.(); cleanup = undefined; vi.useRealTimers(); });
@@ -58,6 +59,39 @@ function setup(createVoice?: ReceiverLaneOptions['createVoice']) {
     system: (value: ApiTelemetry<'system'>) => receiver?.(value), exit: () => exit?.(), voice };
 }
 
+function setupFixed(frequencies: number[], failStart = -1) {
+  let sourceListener: ((source: Source) => void) | undefined;
+  const sample = { ...capture, rateHz: 1_024_000 };
+  const connectDecoder = vi.fn<ReceiverLaneOptions['channelizer']['connectDecoder']>(async () => {});
+  const disconnectDecoder = vi.fn<ReceiverLaneOptions['channelizer']['disconnectDecoder']>(async () => {});
+  const onLanes = vi.fn<Parameters<typeof runFixedLanes>[0]['onLanes']>();
+  const onPcm = vi.fn<Parameters<typeof runFixedLanes>[0]['onPcm']>();
+  const onFailure = vi.fn();
+  const voices: { options?: StartOptions; stop(): Promise<void> }[] = [];
+  const session = runFixedLanes({ frequencies, plan: { tunerHz: sample.centerHz, rateHz: sample.rateHz },
+    channelizer: {
+      source: undefined, onSource(listener) { sourceListener = listener; return () => { sourceListener = undefined; }; },
+      closed: new Promise(() => {}), close: vi.fn(), connectDecoder, disconnectDecoder,
+    },
+    createVoice() {
+      const index = voices.length;
+      const handle: typeof voices[number] = { stop: vi.fn(async () => {}) };
+      voices.push(handle);
+      return { ...handle,
+        complexRing: { memory: new SharedArrayBuffer(64), pointer: 0 },
+        start: async options => {
+          handle.options = options;
+          if (index === failStart) throw new Error('Browser could not allocate the decoder');
+          return { type: 'welcome', protocol: 1, auth_required: false, commands: 0, max_line: 4096, topics: [] };
+        },
+        resetVoice: async () => {}, onExit: () => () => {},
+      };
+    }, onCapture: vi.fn(), onLanes, onPcm, onFailure,
+  });
+  cleanup = session.stop;
+  return { sample, tune: (next = sample) => sourceListener?.(next), voices, onLanes, onPcm, onFailure, connectDecoder, disconnectDecoder };
+}
+
 function send(options: StartOptions, change: Partial<VoiceCallEvent> = {}) {
   if (options.input.kind !== 'complex-ring') throw new Error('Expected voice lane');
   const event: VoiceCallEvent = { lane: options.input.lane, generation: 1, slot: 0, callId: 'voice-0', state: 'start',
@@ -66,6 +100,59 @@ function send(options: StartOptions, change: Partial<VoiceCallEvent> = {}) {
   return (overrides: Partial<TaggedPcmBlock> = {}) => options.onTaggedPcm?.({ lane: event.lane, generation: event.generation,
     slot: event.slot, callId: event.callId, samplePos: 240, samples: new Int16Array(160), ...overrides });
 }
+
+describe('fixed conventional VFOs', () => {
+  it('assigns every carrier without grants and keeps simultaneously occupied slots and generations separate', async () => {
+    const frequencies = Array.from({ length: 14 }, (_, i) => 850_050_000 + i * 12_500);
+    const h = setupFixed(frequencies);
+    expect(h.voices).toHaveLength(0);
+    h.tune();
+    await vi.waitFor(() => expect(h.connectDecoder).toHaveBeenCalledTimes(frequencies.length));
+    expect(h.onLanes.mock.lastCall![0].every(row => row.state === 'Ready')).toBe(true);
+    const first = send(h.voices[0].options!, { callId: 'carrier-1-slot-1' });
+    send(h.voices[0].options!, { callId: 'carrier-1-slot-2', slot: 1, tg: 200 })();
+    send(h.voices[1].options!, { callId: 'carrier-2-slot-1', tg: 300 })();
+    first();
+    first({ slot: 1 });
+    send(h.voices[2].options!, { callId: 'unknown', enc: null })();
+    expect(h.onPcm.mock.calls.map(([, call]) => [call.lane, call.slot, call.tg])).toEqual([
+      [`vfo-${frequencies[0]}`, 1, 200], [`vfo-${frequencies[1]}`, 0, 300], [`vfo-${frequencies[0]}`, 0, 100],
+    ]);
+    h.tune({ ...h.sample, epoch: h.sample.epoch + 1, centerHz: h.sample.centerHz + 75 });
+    first();
+    await vi.waitFor(() => expect(h.connectDecoder).toHaveBeenCalledTimes(2 * frequencies.length));
+    expect(h.voices).toHaveLength(frequencies.length);
+    expect(h.onLanes.mock.lastCall![0].every(row => !row.calls.length)).toBe(true);
+    expect(h.onPcm).toHaveBeenCalledTimes(3);
+    send(h.voices[0].options!, { generation: 2, callId: 'new-epoch' })();
+    expect(h.onPcm).toHaveBeenCalledTimes(4);
+  });
+
+  it('refuses an applied center that pushes a carrier into DC even if its nominal plan fits', () => {
+    const h = setupFixed([850_022_500, 850_300_000]);
+    h.tune({ ...h.sample, centerHz: h.sample.centerHz + 1 });
+    expect(h.onFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining('cannot fit every VFO') }));
+    expect(h.voices).toHaveLength(0);
+  });
+
+  it('refuses an applied rate outside the hardware rounding tolerance', () => {
+    const h = setupFixed([850_050_000]);
+    h.tune({ ...h.sample, rateHz: h.sample.rateHz + 9 });
+    expect(h.onFailure).toHaveBeenCalledOnce();
+    expect(h.voices).toHaveLength(0);
+  });
+
+  it('reports per-carrier startup failures while other decoders still become ready', async () => {
+    const h = setupFixed([850_050_000, 850_150_000], 0);
+    h.tune();
+    await vi.waitFor(() => expect(h.onLanes.mock.lastCall?.[0]).toEqual([
+      expect.objectContaining({ freqHz: 850_050_000, state: 'Failed', error: 'Browser could not allocate the decoder' }),
+      expect.objectContaining({ freqHz: 850_150_000, state: 'Ready' }),
+    ]));
+    expect(h.onFailure).not.toHaveBeenCalled();
+    expect(h.connectDecoder).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('receiver span lifecycle', () => {
   it('allocates every admitted carrier and shares one decoder for both TDMA slots', async () => {

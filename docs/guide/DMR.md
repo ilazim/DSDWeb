@@ -22,6 +22,8 @@ Packages built from the [headless receiver prerelease](HEADLESS_RECEIVER.md#set-
 
 ## Receive a conventional Tier II channel
 
+To listen to several fixed conventional DMR channels through one dongle, use [RTL-SDR Multi-VFO](RTL_SDR.md#listen-to-fixed-dmr-channels-with-multi-vfo).
+
 1. Identify an authorized channel with clear traffic. With an [RTL-SDR](RTL_SDR.md#connect-an-rtl-sdr-over-webusb), enter the simplex or repeater output frequency. With [line-in or SDR++ audio](RTL_SDR.md#microphone-line-in-or-virtual-audio), tune the upstream receiver first and feed DSDWeb unprocessed discriminator audio.
 2. Choose **DMR** and select **Connect**. Leave trunk following off. Wait for an active call; a quiet channel need not show a call or play audio.
 3. Compare the detected slot, color code and talkgroup with the expected traffic. If a carrier appears without calls, check the frequency and decoder mode, then check signal quality or the upstream audio level and polarity.

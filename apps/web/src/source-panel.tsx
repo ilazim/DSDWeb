@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { voiceModes, type EngineInput, type VoiceMode } from '@dsdweb/engine';
 import { BridgeInput, defaultBridgeUrl, detectInputCapabilities, openMicrophone, RtlSdrInput, type MicrophoneInput } from '@dsdweb/inputs';
-import { useEffect, useState } from 'react';
+import { planFixedSpan } from '@dsdweb/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { MicrophoneControls, RadioControls } from './live-source-controls';
-import { Head, Row } from './ui';
+import { Head, mhz, Row } from './ui';
 import { loadRadioSettings, radioSettingsEvent, saveRadioSettings } from './radio-settings';
 import { BridgeSourceFields } from './bridge-source-fields';
 import { supportsReceiverLanes, type SpanDecodeOptions } from './receiver-lanes';
 import type { RemoteSource } from './replay';
+import type { MultiVfoOptions } from './multi-vfo';
 
 const sources = [
   { id: 'wav', label: 'WAV file', files: [{ label: 'WAV file', short: 'File', accept: '.wav,audio/wav' }] },
   { id: 'iq', label: 'I/Q replay', files: [{ label: 'I/Q sidecar', short: 'Sidecar', accept: '.json,application/json' }, { label: 'I/Q data', short: 'Data' }] },
   { id: 'microphone', label: 'Microphone' },
   { id: 'rtl-sdr', label: 'RTL-SDR' },
+  { id: 'rtl-sdr-multi-vfo', label: 'RTL-SDR Multi-VFO' },
   { id: 'bridge', label: 'Network bridge' },
 ] as const;
 
@@ -55,9 +58,10 @@ export interface SourceInfo {
   input: string; device?: string; frequencyHz?: number; sampleRate?: number; gainDb?: number | null; ppm?: number; autoPpm?: boolean; sampleRateKnown: boolean;
 }
 
-export function SourcePanel({ busy, stopping, running = false, recovering = false, live, onStart, onStop, onInfo, receiver, decode }: {
+export function SourcePanel({ busy, stopping, running = false, recovering = false, live, onStart, onStartVfo, onStop, onInfo, receiver, decode }: {
   busy: boolean; stopping: boolean; running?: boolean; recovering?: boolean; live?: LiveInput;
   onStart(read: ReadInput, mode: VoiceMode, connect?: () => Promise<LiveInput>, span?: SpanDecodeOptions): void; onStop(): void;
+  onStartVfo?(connect: () => Promise<RtlSdrInput>, options: MultiVfoOptions): void;
   onInfo?(info: SourceInfo): void;
   receiver?: string;
   decode?: { mode: VoiceMode; setMode(mode: VoiceMode): void; setRemoteSource(source: RemoteSource | undefined): void };
@@ -78,6 +82,21 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
   const [radios, setRadios] = useState<Awaited<ReturnType<typeof RtlSdrInput.getDevices>>>([]);
   const [radioId, setRadioId] = useState<string>();
   const [settings, setSettings] = useState(loadRadioSettings);
+  const [vfoRadio, setVfoRadio] = useState<typeof settings>();
+  const [vfos, setVfos] = useState([{ id: 1, mhz: '' }]);
+  const nextVfoId = useRef(2);
+  const multiVfo = source === 'rtl-sdr-multi-vfo';
+  const usesRadio = source === 'rtl-sdr' || multiVfo;
+  const radioSettings = multiVfo ? vfoRadio ?? settings : settings;
+  const vfoPlan = useMemo<{ options?: MultiVfoOptions; error?: string }>(() => {
+    if (!multiVfo) return {};
+    const frequencies = vfos.map(({ mhz }) => {
+      const value = mhz.trim();
+      return /^\d+(?:\.\d{0,6})?$/.test(value) ? Math.round(Number(value) * 1e6) : NaN;
+    });
+    try { return { options: { frequencies, plan: planFixedSpan(frequencies) } }; }
+    catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+  }, [multiVfo, vfos]);
   useEffect(() => {
     if (receiver) return;
     const refresh = () => setSettings(loadRadioSettings());
@@ -87,7 +106,7 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
   const [bridgeUrl, setBridgeUrl] = useState(defaultBridgeUrl);
   const [bridgeToken, setBridgeToken] = useState('');
   const [bridgeFrequency, setBridgeFrequency] = useState(() => String(settings.frequencyHz / 1e6));
-  const isLive = source === 'microphone' || source === 'rtl-sdr' || source === 'bridge';
+  const isLive = source === 'microphone' || usesRadio || source === 'bridge';
   const iqCapable = source === 'iq' || source === 'rtl-sdr' || source === 'bridge';
   const mic = live?.kind === 'microphone' ? live : undefined;
   const radio = live?.kind === 'rtl-sdr' ? live : undefined;
@@ -97,7 +116,7 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
   const radioAvailable = capabilities.webUsb && capabilities.crossOriginIsolated;
   const activeSource = sources.find((option) => option.id === source && 'files' in option);
   const fields = activeSource && 'files' in activeSource ? activeSource.files : [];
-  const ready = capabilities.crossOriginIsolated && (source === 'microphone' ? micAvailable : source === 'rtl-sdr' ? radioAvailable
+  const ready = capabilities.crossOriginIsolated && (source === 'microphone' ? micAvailable : usesRadio ? radioAvailable && (!multiVfo || !!vfoPlan.options)
     : source === 'bridge' ? Boolean(bridgeToken.trim() && bridgeUrl.trim())
     : fields.length > 0 && fields.every(({ label }) => Boolean(files[label])));
 
@@ -114,7 +133,7 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
   }, [source, micAvailable, mic]);
 
   useEffect(() => {
-    if (source !== 'rtl-sdr' || !radioAvailable) return;
+    if (!usesRadio || !radioAvailable) return;
     let canceled = false;
     const usb = (navigator as Navigator & { usb: EventTarget }).usb;
     const refresh = () => { void RtlSdrInput.getDevices().then((devices) => {
@@ -124,30 +143,35 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
     usb.addEventListener('connect', refresh);
     usb.addEventListener('disconnect', refresh);
     return () => { canceled = true; usb.removeEventListener('connect', refresh); usb.removeEventListener('disconnect', refresh); };
-  }, [source, radioAvailable, radio]);
+  }, [usesRadio, radioAvailable, radio]);
 
   const selectedRadio = radios.find((device, i) => (device.serialNumber ?? `device-${i}`) === radioId);
   const selectedMic = microphones.some((device) => device.deviceId === micId) ? micId : '';
   const radioDevice = radio?.device as Partial<USBDevice> | undefined;
   const canArm = ready && (source === 'wav' || source === 'iq' || (source === 'rtl-sdr' && !!selectedRadio?.serialNumber));
   const deviceName = radioDevice ? [radioDevice.productName || 'RTL-SDR', radioDevice.serialNumber].filter(Boolean).join(' ') : undefined;
-  const tuneHz = source === 'rtl-sdr' ? settings.frequencyHz
+  const tuneHz = multiVfo ? vfoPlan.options?.plan.tunerHz : source === 'rtl-sdr' ? settings.frequencyHz
     : source === 'bridge' && Number(bridgeFrequency) > 0 ? Math.round(Number(bridgeFrequency) * 1e6) : undefined;
+  const sampleRate = multiVfo ? vfoPlan.options?.plan.rateHz : usesRadio ? settings.sampleRate : undefined;
 
   useEffect(() => {
     onInfo?.({ input: sources.find((item) => item.id === source)?.label ?? source, device: deviceName, frequencyHz: tuneHz,
-      sampleRate: source === 'rtl-sdr' ? settings.sampleRate : undefined, sampleRateKnown: source === 'rtl-sdr',
-      gainDb: source === 'rtl-sdr' || source === 'bridge' ? settings.gainDb : undefined,
-      ppm: source === 'rtl-sdr' || source === 'bridge' ? settings.ppm : undefined,
-      autoPpm: source === 'rtl-sdr' || source === 'bridge' ? settings.autoPpm : undefined });
-  }, [onInfo, source, deviceName, tuneHz, settings.sampleRate, settings.gainDb, settings.ppm, settings.autoPpm]);
+      sampleRate, sampleRateKnown: sampleRate !== undefined,
+      gainDb: usesRadio || source === 'bridge' ? radioSettings.gainDb : undefined,
+      ppm: usesRadio || source === 'bridge' ? radioSettings.ppm : undefined,
+      autoPpm: multiVfo ? false : usesRadio || source === 'bridge' ? settings.autoPpm : undefined });
+  }, [onInfo, source, deviceName, tuneHz, sampleRate, radioSettings.gainDb, radioSettings.ppm, settings.autoPpm, usesRadio, multiVfo]);
+
+  function connectRadio(configured: typeof settings) {
+    return selectedRadio ? Promise.resolve(new RtlSdrInput(selectedRadio, configured)) : RtlSdrInput.connect(configured);
+  }
 
   async function connect(): Promise<LiveInput> {
     if (source === 'bridge') return BridgeInput.connect(bridgeToken, { url: bridgeUrl.trim(),
       settings: { ...settings, frequencyHz: Math.round(Number(bridgeFrequency) * 1e6) } });
     if (source === 'rtl-sdr') {
       const configured = simultaneous ? { ...settings, inband: true, autoPpm: false } : settings;
-      return selectedRadio ? new RtlSdrInput(selectedRadio, configured) : RtlSdrInput.connect(configured);
+      return connectRadio(configured);
     }
     const microphone = await openMicrophone(selectedMic || undefined);
     microphone.inverted = inverted;
@@ -198,7 +222,11 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
       <form id={receiver ? `source-form-${receiver}` : 'source-form'} onSubmit={(event) => {
         event.preventDefault();
         if (ready && !busy) {
-          if (isLive) onStart(readInput, mode, connect, simultaneous
+          if (multiVfo) {
+            const options = vfoPlan.options;
+            if (options) onStartVfo?.(() => connectRadio({ ...radioSettings, frequencyHz: options.plan.tunerHz,
+              sampleRate: options.plan.rateHz, autoPpm: false }), options);
+          } else if (isLive) onStart(readInput, mode, connect, simultaneous
             ? { modulation: mode === 'p25-phase2' ? 'cqpsk' : mode === 'p25-phase1' ? modulation : undefined } : undefined);
           else onStart(readInput, mode);
         }
@@ -210,7 +238,7 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
             setSource(next);
             if ((next === 'wav' || next === 'microphone') && mode === 'tetra') setMode('auto');
           }}>
-            {sources.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            {sources.filter(item => item.id !== 'rtl-sdr-multi-vfo' || onStartVfo).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
           </select>
         </Row>
         {fields.map((field) => <FileField key={field.label} label={field.label} short={field.short}
@@ -229,7 +257,7 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
             if (mic) mic.inverted = value;
           }} />
         </>}
-        {source === 'rtl-sdr' && <>
+        {usesRadio && <>
           <Row label="Device">
             <select aria-label="RTL-SDR device" value={selectedRadio ? radioId : ''} onChange={(event) => { disarm(); setRadioId(event.target.value); }} disabled={busy || !radioAvailable}>
               <option value="">Request a device…</option>
@@ -238,12 +266,37 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
               </option>)}
             </select>
           </Row>
-          <RadioControls settings={settings} input={radio} busy={busy} running={running} fixedCapture={simultaneous} onChange={(next) => {
-            disarm();
-            const saved = simultaneous ? { ...next, inband: settings.inband, autoPpm: settings.autoPpm } : next;
-            setSettings(saved);
-            if (!receiver) saveRadioSettings(saved);
-          }} />
+          <RadioControls settings={radioSettings} input={radio} busy={busy} running={running && !multiVfo}
+            fixedCapture={simultaneous || multiVfo} autoSpan={multiVfo} onChange={(next) => {
+              if (multiVfo) { setVfoRadio(next); return; }
+              disarm();
+              const saved = simultaneous ? { ...next, inband: settings.inband, autoPpm: settings.autoPpm } : next;
+              setSettings(saved);
+              if (!receiver) saveRadioSettings(saved);
+            }} />
+        </>}
+        {multiVfo && <>
+          <Head title="VFO frequencies" />
+          <p className="note">Conventional DMR. Stop before editing frequencies or radio settings.</p>
+          {vfos.map((row, index) => <div className="kv" key={row.id}>
+            <span className="k">VFO {index + 1}</span>
+            <span className="flex items-center gap-2">
+              <input type="text" className="min-w-0" aria-label={`VFO ${index + 1} frequency (MHz)`} inputMode="decimal"
+                placeholder="MHz" value={row.mhz} disabled={busy}
+                onChange={event => {
+                  const value = event.currentTarget.value;
+                  setVfos(previous => previous.map(item => item.id === row.id ? { ...item, mhz: value } : item));
+                }} />
+              <button className="btn small" type="button" aria-label={`Remove VFO ${index + 1}`} disabled={busy}
+                onClick={() => setVfos(previous => previous.filter(item => item.id !== row.id))}>Remove</button>
+            </span>
+          </div>)}
+          <div className="btns single"><button type="button" className="btn" disabled={busy} onClick={() => {
+            const id = nextVfoId.current++;
+            setVfos(previous => [...previous, { id, mhz: '' }]);
+          }}>Add VFO</button></div>
+          {vfoPlan.options && <p className="note">Planned center <b>{mhz(vfoPlan.options.plan.tunerHz, 6)} MHz</b> · {vfoPlan.options.plan.rateHz / 1e6} MS/s</p>}
+          {vfoPlan.error && <p className="note">{vfoPlan.error}</p>}
         </>}
         {source === 'bridge' && <BridgeSourceFields url={bridgeUrl} token={bridgeToken} setUrl={setBridgeUrl}
           setToken={setBridgeToken} busy={busy} input={running && live?.kind === 'bridge' ? live : undefined}
@@ -252,37 +305,39 @@ export function SourcePanel({ busy, stopping, running = false, recovering = fals
           <button className="btn go" type="submit" disabled={busy || !ready}>{isLive ? 'Connect' : 'Start decode'}</button>
           <button className="btn" type="button" data-stop disabled={!busy || stopping} onClick={onStop}>Stop</button>
         </div>
-        <Head title="Decode" />
-        {decode && <>
-          <Row label="Remote start"><span className="check">
-            <input type="checkbox" aria-label="Allow remote start and mode changes" checked={armed} disabled={!armed && (!canArm || busy)}
-              onChange={(event) => { if (event.target.checked) arm(); else disarm(); }} />{armed ? 'Allowed' : 'Off'}
-          </span></Row>
-          {!canArm && !armed && <p className="note">Remote start needs host-selected replay files or an already authorized RTL-SDR with a serial number.</p>}
+        {!multiVfo && <>
+          <Head title="Decode" />
+          {decode && <>
+            <Row label="Remote start"><span className="check">
+              <input type="checkbox" aria-label="Allow remote start and mode changes" checked={armed} disabled={!armed && (!canArm || busy)}
+                onChange={(event) => { if (event.target.checked) arm(); else disarm(); }} />{armed ? 'Allowed' : 'Off'}
+            </span></Row>
+            {!canArm && !armed && <p className="note">Remote start needs host-selected replay files or an already authorized RTL-SDR with a serial number.</p>}
+          </>}
+          <Row label="Mode">
+            <select aria-label="Decode mode" value={mode} disabled={busy && !recovering} onChange={(event) => {
+              if (recovering) onStop();
+              setMode(event.target.value as VoiceMode);
+            }}>
+              {Object.entries(voiceModes).map(([id, preset]) => (
+                <option key={id} value={id} disabled={'requiresIq' in preset && !iqCapable}>
+                  {preset.label}{'requiresIq' in preset && !iqCapable ? ' (I/Q only)' : ''}
+                </option>
+              ))}
+            </select>
+          </Row>
+          {canUseSpan && <Row label="Simultaneous trunking">
+            <input type="checkbox" aria-label="Simultaneous trunking" checked={spanMode} disabled={busy}
+              onChange={event => setSpanMode(event.target.checked)} />
+          </Row>}
+          {simultaneous && <p className="note">Tune to the control channel before connecting. This mode keeps the tuner fixed and uses manual PPM correction.</p>}
+          {simultaneous && mode === 'p25-phase1' && <Row label="P25 modulation">
+            <select aria-label="P25 modulation" value={modulation} disabled={busy}
+              onChange={event => setModulation(event.target.value === 'cqpsk' ? 'cqpsk' : 'c4fm')}>
+              <option value="c4fm">C4FM</option><option value="cqpsk">CQPSK / simulcast</option>
+            </select>
+          </Row>}
         </>}
-        <Row label="Mode">
-          <select aria-label="Decode mode" value={mode} disabled={busy && !recovering} onChange={(event) => {
-            if (recovering) onStop();
-            setMode(event.target.value as VoiceMode);
-          }}>
-            {Object.entries(voiceModes).map(([id, preset]) => (
-              <option key={id} value={id} disabled={'requiresIq' in preset && !iqCapable}>
-                {preset.label}{'requiresIq' in preset && !iqCapable ? ' (I/Q only)' : ''}
-              </option>
-            ))}
-          </select>
-        </Row>
-        {canUseSpan && <Row label="Simultaneous trunking">
-          <input type="checkbox" aria-label="Simultaneous trunking" checked={spanMode} disabled={busy}
-            onChange={event => setSpanMode(event.target.checked)} />
-        </Row>}
-        {simultaneous && <p className="note">Tune to the control channel before connecting. This mode keeps the tuner fixed and uses manual PPM correction.</p>}
-        {simultaneous && mode === 'p25-phase1' && <Row label="P25 modulation">
-          <select aria-label="P25 modulation" value={modulation} disabled={busy}
-            onChange={event => setModulation(event.target.value === 'cqpsk' ? 'cqpsk' : 'c4fm')}>
-            <option value="c4fm">C4FM</option><option value="cqpsk">CQPSK / simulcast</option>
-          </select>
-        </Row>}
       </form>
     </section>
   );

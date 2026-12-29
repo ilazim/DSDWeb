@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createPcmRing, pcmHeader, pcmRate, type PcmChannels, type PcmRing } from './pcm-ring';
+import { createPcmRing, pcmHeader, pcmRate, setPcmVoice, writePcm, type PcmChannels, type PcmRing } from './pcm-ring';
 
 export interface EngineAudioStats {
   /** Decoder-rate frames written to the ring, including frames later dropped. */
@@ -48,6 +48,32 @@ export interface EngineAudio {
 const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
 const prebufferFrames = pcmRate * 0.9;
 const emptyStats: EngineAudioStats = { writtenFrames: 0, overrunFrames: 0, underrunFrames: 0, playedFrames: 0, drained: false };
+
+/** Local playback for already-decoded mono PCM when there is no primary decoder worker. */
+export function createPcmPlayback() {
+  let playing = false;
+  const { audio, begin } = createAudio(() => playing);
+  return { audio, start() {
+    if (playing) throw new Error('PCM playback is already running');
+    const ring = begin(1, true);
+    playing = true;
+    let stopped = false;
+    return {
+      write(samples: Int16Array, missingPcm = false) {
+        if (!ring || stopped) return;
+        if (missingPcm) Atomics.add(ring.header, pcmHeader.missingPcm, samples.length);
+        writePcm(ring, new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength));
+      },
+      setVoiceActive(active: boolean) { if (ring && !stopped) setPcmVoice(ring, active); },
+      stop() {
+        if (stopped) return;
+        stopped = true;
+        playing = false;
+        if (ring) Atomics.store(ring.header, pcmHeader.ended, 1);
+      },
+    };
+  } };
+}
 
 export function createAudio(isActive: () => boolean) {
   let graph: { context: BaseAudioContext; player: AudioWorkletNode; gain: GainNode } | undefined;

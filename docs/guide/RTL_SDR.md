@@ -16,6 +16,14 @@ The browser decoder needs a secure, cross-origin-isolated page. [The production 
 
 If the device is missing or busy, check the browser, permission, cable, port, and whether the OS driver gives the browser access to that USB device. If the signal drops and dropped bytes increase, try a supported lower sample rate. Automatic recovery after a retryable USB fault requires the same authorized dongle with an unambiguous serial number. A simulated WebUSB fault test verifies retry behavior; physical unplug/replug and extended hardware reliability are separate checks.
 
+## Listen to fixed DMR channels with Multi-VFO
+
+1. In **Monitor → Source → Input**, choose **RTL-SDR Multi-VFO** and select a device. Enter each conventional DMR repeater output or simplex frequency in MHz. Use **Add VFO** and **Remove** to change the list. The frequencies must be distinct, in the supported 28.8–1766 MHz tuner range, and reasonably spaced for separate channels.
+2. Check **Planned center** and **Connect**. DSDWeb selects a supported sample rate and a physical center near the middle of the lowest and highest VFOs. It keeps every carrier away from the capture edges and the center DC spur. If the complete list cannot fit or the hardware applies a center or rate that cannot accommodate it, the session reports an error. Set gain, manual PPM correction and bias tee before connecting.
+3. **Multi-VFO · Conventional DMR** shows when each decoder is ready and displays active calls by carrier, DMR slot, talkgroup, and source. Clear calls are mixed into local playback. Select **Solo** on a VFO to hear only that carrier while the others keep decoding; select it again to restore the mix. Select **Stop** before editing the list or the tuner settings, then connect again.
+
+One dongle supplies the entire capture. The feature has no fixed VFO count, but RF span, CPU, memory, and the browser's worker resources limit practical use. Watch **Link** for dropped bytes and the VFO rows for decoder startup errors or dropped decoder input blocks. If reception falters, try fewer VFOs or a narrower set of frequencies. The list stays available while this Monitor page is open. Multi-VFO supports local clear conventional DMR playback; sharing, remote controls, and recording are unavailable for this input. Use [Simultaneous trunking](TRUNKING_AND_LISTS.md#in-band-follow) to follow grants from a control channel.
+
 ## Microphone, line-in or virtual audio
 
 1. Tune the upstream radio or SDR app to the intended channel. Route its discriminator output — the demodulated digital waveform — into a physical input or virtual audio cable. Turn off de-emphasis and audio effects in that path. Speaker audio that has already been decoded into speech won't work as decoder input.

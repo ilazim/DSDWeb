@@ -3,11 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const span = { centerHz: 600_288_000, controlHz: 600_000_000, voiceHz: 600_150_000, secondHz: 600_400_000,
+const trunking = { centerHz: 600_288_000, controlHz: 600_000_000, voiceHz: 600_150_000, secondHz: 600_400_000,
   nextHz: 600_325_000, rateHz: 1_152_000 };
 
-/** Synthesize the RTL tap with one DMR control carrier and two overlapping independent voice carriers. */
-export function makeSpanFixture(dir, { long = false, aesKey, next = false } = {}) {
+/** Synthesize two overlapping DMR voice carriers, plus a control carrier for trunking tests. */
+export function makeSpanFixture(dir, { long = false, aesKey, next = false, fixed = false } = {}) {
+  // The fixed fixture has no control signal. Its sample clock and RF offsets match
+  // the capture planned for the two conventional channels in span.spec.ts.
+  const span = fixed ? { ...trunking, centerHz: 600_275_000, rateHz: 1_024_000 } : trunking;
   const generator = resolve('packages/engine/dist/test/dsd-web-dmr-fixture.cjs');
   const command = (...args) => execFileSync(process.execPath, [generator, ...args], { cwd: dir, timeout: 10_000 });
   for (const file of ['dual.wav', 'single.wav']) rmSync(join(dir, file), { force: true });
@@ -16,7 +19,7 @@ export function makeSpanFixture(dir, { long = false, aesKey, next = false } = {}
   // With `aesKey` (64 hex digits, made by the caller for this run) the dual carrier's two slots are AES-256 encrypted with key ids
   // 7 and 8, so a keyring can hold one and not the other. The single carrier stays clear, so a clear call is on air with them.
   const encrypted = (kid) => aesKey ? ['--alg', 'aes256', '--key', aesKey, '--kid', String(kid)] : [];
-  command('span');
+  if (!fixed) command('span');
   command('-t', voiceSeconds, '-o', 'dual.wav', '--s1', 'voice', '--s2', 'voice', '--pulse', 'rc', ...encrypted(7));
   command('-t', voiceSeconds, '-o', 'single.wav', '--s1', 'voice', '--s2', 'idle', '--pulse', 'rc', '--tg', '102', '--src', '1003');
 
@@ -29,10 +32,11 @@ export function makeSpanFixture(dir, { long = false, aesKey, next = false } = {}
     const end = wav.readUInt32LE(start - 4) / 2 - 1;
     const angular = 2 * Math.PI / span.rateHz;
     let phase = 0;
-    const count = Math.min(end * factor, samples - at);
+    const count = Math.min(Math.floor(end * factor), samples - at);
     for (let i = 0; i < count; i++) {
-      const sample = Math.floor(i / factor);
-      const fraction = (i % factor) / factor;
+      const position = i / factor;
+      const sample = Math.floor(position);
+      const fraction = position - sample;
       const a = wav.readInt16LE(start + 2 * sample);
       const b = wav.readInt16LE(start + 2 * sample + 2);
       phase += angular * (frequency - span.centerHz + 1944 / 9000 * (a + (b - a) * fraction));
@@ -42,12 +46,14 @@ export function makeSpanFixture(dir, { long = false, aesKey, next = false } = {}
     }
     return count;
   }
-  const controlSamples = add('control.wav', span.controlHz, 0);
-  if (long) {
-    for (let at = controlSamples; at < samples; at += controlSamples) add('control.wav', span.controlHz, at);
+  if (!fixed) {
+    const controlSamples = add('control.wav', span.controlHz, 0);
+    if (long) {
+      for (let at = controlSamples; at < samples; at += controlSamples) add('control.wav', span.controlHz, at);
+    }
   }
-  add('dual.wav', span.voiceHz, span.rateHz / 2);
-  add('single.wav', span.secondHz, span.rateHz / 2);
+  add('dual.wav', span.voiceHz, fixed ? span.rateHz : span.rateHz / 2);
+  add('single.wav', span.secondHz, fixed ? span.rateHz : span.rateHz / 2);
   if (next) {
     // The first overlapping calls terminate before the next control grants begin on a third carrier.
     command('span-next');
@@ -56,6 +62,6 @@ export function makeSpanFixture(dir, { long = false, aesKey, next = false } = {}
     add('control.wav', span.controlHz, 5 * span.rateHz);
     add('next.wav', span.nextHz, 5 * span.rateHz);
   }
-  const name = next ? 'dmr-span-next.cu8' : long ? 'dmr-span-long.cu8' : 'dmr-span.cu8';
+  const name = fixed ? 'dmr-multi-vfo.cu8' : next ? 'dmr-span-next.cu8' : long ? 'dmr-span-long.cu8' : 'dmr-span.cu8';
   writeFileSync(join(dir, `${aesKey ? 'enc-' : ''}${name}`), Uint8Array.from(iq, value => Math.round(127.5 + 127.5 * value)));
 }

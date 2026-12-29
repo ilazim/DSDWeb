@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { InputRing } from '@dsdweb/shared';
-import { ringWriter, type RingDescriptor } from '@dsdweb/channelizer/ring';
+import { closeRing, ringWriter, type RingDescriptor } from '@dsdweb/channelizer/ring';
 import { createBulkReader, describeUsbError, openRadio, retryableControlError, sleep, usbControlFault,
   type UsbControlFailure, type UsbControlFault } from './rtl-device';
 import { rtlTransport } from './rtl-transport';
@@ -39,12 +39,21 @@ export type RtlMessage = { type: 'ready' } | { type: 'closed' }
 
 export interface RtlSetting { id: number; key: 'gainDb' | 'ppm' | 'biasTee' | 'autoPpm'; value: number | null | boolean }
 
-export interface RtlWorkerStart extends InputRing {
+interface RadioStart {
   serialNumber: string | null;
   sampleRate: number;
   autoPpm?: boolean;
   ppm?: number;
   rawTap?: RingDescriptor<'cu8'>;
+}
+export type RtlWorkerStart = RadioStart & (InputRing | {
+  fixed: { centerHz: number; gainDb: number | null; biasTee: boolean };
+  rawTap: RingDescriptor<'cu8'>;
+});
+
+export function closeRadioTransport(start: RtlWorkerStart) {
+  if ('fixed' in start) closeRing(start.rawTap);
+  else rtlTransport(start).close();
 }
 
 const rtlCommands: Partial<Record<number, ControlOperation>> = {
@@ -55,9 +64,11 @@ export async function runRadio(
   start: RtlWorkerStart, device: USBDevice, post: (message: RtlMessage) => void, open = openRadio,
   settings: RtlSetting[] = [],
 ) {
-  const transport = rtlTransport(start);
+  const fixed = 'fixed' in start ? start.fixed : undefined;
+  const transport = 'fixed' in start ? undefined : rtlTransport(start);
   const bulk = createBulkReader(device);
   const tap = start.rawTap && ringWriter(start.rawTap);
+  const running = () => transport?.running ?? !tap?.closed;
   let epoch = 1;
   let samplePos = 0;
   let gap = true;
@@ -175,7 +186,7 @@ export async function runRadio(
     try {
       // Drain all submitted bulk transfers before any writes to tuner/demodulator registers.
       await stage('drain', drain);
-      while (transport.running) {
+      while (running()) {
         try {
           if (attempt) {
             await stage('reopen', reopen);
@@ -188,7 +199,7 @@ export async function runRadio(
         } catch (error) {
           if (!retryableControlError(error) || attempt >= 3) throw error;
           await sleep(150);
-          if (!transport.running) return;
+          if (!running()) return;
           attempt++;
         }
       }
@@ -245,14 +256,44 @@ export async function runRadio(
     }
   }
 
+  async function tune(value: number, stage: RunStage) {
+    const { radio } = handle!;
+    await stage('tune', async () => { status.frequencyHz = await radio.setCenterFrequency(value); });
+    await stage('reset-buffer', () => resetBuffer(radio));
+    status.requestedFrequencyHz = value;
+  }
+
   try {
     handle = await open(device, controlFailed);
-    transport.write(new Uint8Array([82, 84, 76, 48, 0, 0, 0, handle.tuner === 'R828D' ? 6 : 5, 0, 0, 0, 29]));
-    if (!transport.ready(start.sampleRate)) return;
+    if (fixed) {
+      await runControl('initial-tune', async stage => {
+        const { radio } = handle!;
+        await stage('apply-settings', async () => {
+          await radio.setFrequencyCorrection(ppm);
+          appliedPpm = ppm;
+          status.sampleRate = await radio.setSampleRate(start.sampleRate);
+          requestedRate = start.sampleRate;
+          gain = fixed.gainDb ?? 0;
+          manual = fixed.gainDb !== null;
+          await radio.setGain(fixed.gainDb);
+          bias = fixed.biasTee;
+          if (bias) await radio.enableBiasTee(true);
+        });
+        await tune(fixed.centerHz, stage);
+        if (!Number.isFinite(status.frequencyHz) || status.frequencyHz <= 0 || !Number.isFinite(status.sampleRate) || status.sampleRate <= 0) {
+          throw new Error('RTL-SDR could not apply the fixed capture center and sample rate');
+        }
+      });
+      if (!running()) return;
+      post({ type: 'status', status: { ...status } });
+    } else if (transport) {
+      transport.write(new Uint8Array([82, 84, 76, 48, 0, 0, 0, handle.tuner === 'R828D' ? 6 : 5, 0, 0, 0, 29]));
+      if (!transport.ready(start.sampleRate)) return;
+    }
     post({ type: 'ready' });
-    while (transport.running) {
+    while (running()) {
       let command;
-      while (transport.running && (command = transport.command())) {
+      while (running() && (command = transport?.command())) {
         const { code, value } = command;
         // Skip redundant writes before draining in-flight samples. Never use the
         // requested startup default as proof that a correction reached the handle.
@@ -264,18 +305,15 @@ export async function runRadio(
         if (!operation) { await drain(); continue; }
         await runControl(operation, async stage => {
           if (code !== 1) return stage('apply-settings', () => applyCommand(code, value));
-          const { radio } = handle!;
-          await stage('tune', async () => { status.frequencyHz = await radio.setCenterFrequency(value); });
-          await stage('reset-buffer', () => resetBuffer(radio));
-          status.requestedFrequencyHz = value;
+          await tune(value, stage);
         });
         if (code === 1 || code === 2 || code === 5) post({ type: 'status', status: { ...status } });
       }
       for (const setting of settings.splice(0)) {
-        if (!transport.running) break;
+        if (!running()) break;
         if (setting.key === 'autoPpm') {
           await drain();
-          if (!transport.running) break;
+          if (!running()) break;
           auto = Boolean(setting.value);
           if (auto) overrides.delete('ppm');
           post({ type: 'applied', id: setting.id });
@@ -304,24 +342,26 @@ export async function runRadio(
               bias = Boolean(setting.value);
             }
           }));
-          if (!transport.running) break;
+          if (!running()) break;
           overrides.add(setting.key);
           post({ type: 'applied', id: setting.id });
         } catch (error) {
           post({ type: 'applied', id: setting.id, error: describeUsbError(error) });
         }
       }
-      if (!transport.running) break;
+      if (!running()) break;
       if (!requestedRate || !status.frequencyHz) { await sleep(4); continue; }
       const bytes = await bulk.read();
       status.bytesRead += bytes.length;
-      if (!transport.write(bytes)) status.droppedBytes += bytes.length;
+      if (transport && !transport.write(bytes)) status.droppedBytes += bytes.length;
       // Bulk endpoint bytes are unchanged, before the native widening/Fs/4 path.
       if (tap && bytes.length) {
         const step = start.rawTap!.blockSamples * 2;
         for (let i = 0; i < bytes.length; i += step) {
           const data = bytes.subarray(i, i + step);
-          tap.write(data, { samplePos, epoch, gap, rateHz: status.sampleRate, centerHz: status.frequencyHz });
+          if (!tap.write(data, { samplePos, epoch, gap, rateHz: status.sampleRate, centerHz: status.frequencyHz }) && fixed) {
+            status.droppedBytes += data.length;
+          }
           samplePos += data.length / 2;
           gap = false;
         }
@@ -334,7 +374,7 @@ export async function runRadio(
   } catch (error) {
     post({ type: 'error', message: describeUsbError(error) });
   } finally {
-    transport.close();
+    transport?.close();
     tap?.close();
     await bulk.drain();
     try { if (device.opened) await handle?.radio.close(); }

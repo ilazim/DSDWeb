@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createEngine, createVisualReader, createVisualTap, voiceModes, type EngineInput, type VisualFrame, type VisualReader, type VoiceMode } from '@dsdweb/engine';
+import { createEngine, createPcmPlayback, createVisualReader, createVisualTap, voiceModes, type EngineInput, type VisualFrame, type VisualReader, type VoiceMode } from '@dsdweb/engine';
 import type { BridgeInput, MicrophoneInput, RtlSdrInput } from '@dsdweb/inputs';
-import { importGroupListCsv, type ApiCommand, type ApiParams, type TaggedPcmBlock } from '@dsdweb/shared';
+import { importGroupListCsv, type ApiCommand, type ApiParams, type TaggedPcmBlock, type VoiceCallEvent } from '@dsdweb/shared';
 import type { CallView, PlaybackMode } from '@dsdweb/trunking';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { lanePolicy, sessionPolicy, usePolicy } from './follow-policy';
@@ -15,6 +15,7 @@ import { prepareReceiverLanes, supportsReceiverLanes, type SpanDecodeOptions } f
 import { selectedMap, useLists } from './lists-store';
 import { channelCsv, inlineListCsv } from './trunking-lists';
 import { createSpanAudio } from './span-audio';
+import { prepareMultiVfo, vfoLaneId, type MultiVfoOptions, type VfoView } from './multi-vfo';
 
 const carriesIq = (input: EngineInput) => input.kind === 'iq' || input.kind === 'rtl-sdr'
   || (input.kind === 'bridge' && input.options.mode === 'rtl-tcp');
@@ -58,11 +59,17 @@ export interface RemoteSource {
 
 export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main receiver', store = useReceiver) {
   const [engine] = useState(() => createEngine({ moduleUrl }));
+  const [fixedPlayback] = useState(createPcmPlayback);
+  const [vfoLanes, setVfoLanes] = useState<readonly VfoView[]>();
+  const [soloVfo, setSoloVfo] = useState<number>();
+  const solo = useRef<number>(undefined);
+  const fixedSession = useRef<{ abort: AbortController; stop?: () => Promise<void>; setSpectrum?: (enable: boolean) => Promise<void> }>(undefined);
   const spanSession = useRef<{ abort: AbortController; lanes?: Awaited<ReturnType<typeof prepareReceiverLanes>>;
     failure?: string; playout?: ReturnType<typeof setInterval>; spectrum?: { bins: Float32Array; rate: number } }>(undefined);
   const playbackMode = useRef<PlaybackMode>('priority');
   const [selectedPlayback, setSelectedPlayback] = useState<PlaybackMode>('priority');
   const receiverCommand = useMemo(() => ((name: string, params?: ApiParams) => {
+    if (fixedSession.current) return Promise.reject(new Error('Receiver commands are unavailable during Multi-VFO.'));
     if (spanSession.current && spanIncompatibleCommands.has(name)) {
       return Promise.reject(new Error('This command is unavailable during simultaneous span decoding.'));
     }
@@ -89,6 +96,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     plotsNow.current = plots;
     engine.setVisuals(plots);
     void spanSession.current?.lanes?.setSpectrum(plots).catch(() => {});
+    void fixedSession.current?.setSpectrum?.(plots).catch(() => {});
   }, [engine, plots]);
   const context = useRef<AudioContext>(null);
   const revision = useRef(0);
@@ -150,7 +158,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     async function release() {
       const source = liveInput.current;
       liveInput.current = undefined;
-      await Promise.all([releaseSpan(), source?.close()]);
+      await Promise.all([releaseSpan(), releaseFixed(), source?.close()]);
     }
     const unexit = engine.onExit(({ code, stopped, error }) => {
       recorder.end();
@@ -212,10 +220,11 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
       recorder.end();
       void engine.stop().then(release).catch(() => {});
       engine.audio.detach();
+      fixedPlayback.audio.detach();
       void context.current?.close();
       context.current = null;
     };
-  }, [receiverCommand, engine, feed, id, name, recorder, store]);
+  }, [receiverCommand, engine, feed, fixedPlayback, id, name, recorder, store]);
 
   useEffect(() => {
     if (!visuals) return;
@@ -224,6 +233,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     // The host service limits this to 10 frames a second and sends it only to roles with `live.spectrum` in full mode;
     // the client scrolls the spectrum rows into its waterfall.
     const timer = setInterval(() => {
+      if (fixedSession.current) return;
       const service = liveHostService();
       if (!service?.enabled) return;
       if (!service.clients().length) return;
@@ -457,6 +467,143 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     if (!reply.ok) throw new Error(reply.error.message);
   }
 
+  async function releaseFixed() {
+    const session = fixedSession.current;
+    if (!session) return;
+    fixedSession.current = undefined;
+    session.abort.abort();
+    await session.stop?.();
+  }
+
+  async function startFixed(connect: () => Promise<RtlSdrInput>, options: MultiVfoOptions) {
+    const phase = store.getState().phase;
+    if (phase === 'Starting' || phase === 'Decoding' || phase === 'Stopping' || phase === 'Recovering RTL-SDR' || changing.current) return;
+    const current = ++revision.current;
+    const session: NonNullable<typeof fixedSession.current> = { abort: new AbortController() };
+    fixedSession.current = session;
+    setRemoteSource(undefined);
+    startReceiver(store);
+    setHostReceiverState(id, { input: 'none', resetDecode: true, up: false, recovery: null });
+    hostAudio.resetInput(id);
+    setDiagnosticRadio(undefined);
+    setVisuals(undefined);
+    setAudioError('');
+    setVfoLanes([]);
+    solo.current = undefined;
+    setSoloVfo(undefined);
+    engine.audio.detach();
+    fixedPlayback.audio.volume = engine.audio.volume;
+    fixedPlayback.audio.muted = engine.audio.muted;
+    let playback: ReturnType<typeof fixedPlayback.start> | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let receiver: Awaited<ReturnType<typeof prepareMultiVfo>> | undefined;
+    session.stop = async () => {
+      clearInterval(timer);
+      engine.audio.volume = fixedPlayback.audio.volume;
+      engine.audio.muted = fixedPlayback.audio.muted;
+      playback?.stop();
+      fixedPlayback.audio.detach();
+      await receiver?.stop();
+    };
+
+    async function fail(error: unknown) {
+      if (current !== revision.current || fixedSession.current !== session) return;
+      const failing = ++revision.current;
+      store.setState({ phase: 'Stopping' });
+      const radio = liveInput.current;
+      liveInput.current = undefined;
+      closing.current = Promise.allSettled([releaseFixed(), radio?.close()]).then(() => undefined);
+      await closing.current;
+      if (failing !== revision.current) return;
+      setLive(undefined);
+      setVisuals(undefined);
+      setVfoLanes(undefined);
+      store.setState({ phase: 'Failed', error: error instanceof Error ? error.message : String(error) });
+      refreshHostReceiverControls(id);
+    }
+
+    async function prepareAudio() {
+      try {
+        const audioContext = context.current ??= new AudioContext();
+        await audioContext.resume();
+        if (current !== revision.current) return;
+        await fixedPlayback.audio.attach(audioContext);
+      } catch (error) {
+        if (current === revision.current) setAudioError(`Audio unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    try {
+      if (!globalThis.crossOriginIsolated) throw new Error('The decoder needs cross-origin isolation (COOP and COEP headers).');
+      const audioReady = prepareAudio();
+      const radio = await connect();
+      if (current !== revision.current) { await radio.close(); return; }
+      liveInput.current = radio;
+      setLive(radio);
+      setDiagnosticRadio(radio);
+      await audioReady;
+      if (current !== revision.current) return;
+
+      const output = fixedPlayback.start();
+      playback = output;
+      const reader = createVisualReader();
+      let spectrum: { bins: Float32Array; rate: number } | undefined;
+      let lastSpectrum: Float32Array | undefined;
+      setVisuals({ buffer: reader.buffer, read() {
+        const frame = spanVisualFrame(undefined, spectrum, lastSpectrum);
+        lastSpectrum = spectrum?.bins;
+        return frame;
+      } });
+      const playout = createSpanAudio<VoiceCallEvent>({
+        pick: calls => {
+          const focused = solo.current;
+          return focused === undefined ? calls : calls.filter(call => call.lane === vfoLaneId(focused));
+        },
+        output: (samples, _calls, missingPcm) => output.write(samples, missingPcm),
+      });
+      let rows: readonly VfoView[] = [];
+      timer = setInterval(() => {
+        const active = rows.some(row => (solo.current === undefined || row.freqHz === solo.current)
+          && row.calls.some(call => call.enc === false));
+        output.setVoiceActive(active);
+        playout.tick('mix', active);
+      }, 20);
+      receiver = await prepareMultiVfo({ ...options, radio, moduleUrl, signal: session.abort.signal, spectrum: plotsNow.current,
+        onCapture(capture) {
+          if (current !== revision.current) return;
+          spectrum = undefined;
+          playout.reset();
+          store.setState({ spanCenterHz: capture.centerHz, phase: 'Decoding' });
+        },
+        onLanes(next) {
+          if (current !== revision.current) return;
+          for (const [index, row] of next.entries()) {
+            if (row.state !== 'Failed') continue;
+            for (const call of rows[index]?.calls ?? []) playout.remove(call.callId);
+            if (solo.current === row.freqHz) {
+              solo.current = undefined;
+              setSoloVfo(undefined);
+            }
+          }
+          rows = next;
+          setVfoLanes(next);
+          if (next.every(row => row.state === 'Failed')) {
+            void fail(new Error(`Every VFO decoder failed. ${next[0]?.error ?? ''}`));
+          }
+        },
+        onRevoke: playout.remove,
+        onPcm: (block, call) => { if (current === revision.current) playout.offer(block, call); },
+        onFailure: error => { void fail(error); },
+        onSpectrum(bins, capture) {
+          if (current === revision.current) spectrum = { bins, rate: capture.rateHz };
+        },
+      });
+      if (current !== revision.current) { await receiver.stop(); return; }
+      session.setSpectrum = receiver.setSpectrum;
+      await receiver.start();
+    } catch (error) { await fail(error); }
+  }
+
   async function start(read: () => Promise<EngineInput>, mode: VoiceMode, connect?: () => Promise<NonNullable<typeof live>>,
     span?: SpanDecodeOptions, stillAllowed?: () => boolean) {
     const phase = store.getState().phase;
@@ -527,12 +674,28 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     cancelUsbRecovery();
     store.setState({ phase: 'Stopping', error: '' });
     setHostReceiverState(id, { up: false, recovery: null });
+    const fixed = fixedSession.current;
+    if (fixed) {
+      const radio = liveInput.current;
+      liveInput.current = undefined;
+      closing.current = Promise.all([releaseFixed(), radio?.close()]).then(() => undefined);
+    }
     await Promise.all([engine.stop(), releaseSpan()]);
-    await closing.current;
+    try { await closing.current; }
+    catch (error) {
+      if (current !== revision.current) return;
+      setLive(undefined);
+      setVfoLanes(undefined);
+      setVisuals(undefined);
+      store.setState({ phase: 'Failed', error: String(error) });
+      refreshHostReceiverControls(id);
+      return;
+    }
     if (current !== revision.current || store.getState().phase === 'Failed') return;
     const source = liveInput.current;
     liveInput.current = undefined;
     setLive(undefined);
+    if (fixed) { setVfoLanes(undefined); setVisuals(undefined); }
     try {
       if (source) {
         closing.current = source.close();
@@ -549,6 +712,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     const phase = store.getState().phase;
     const source = liveInput.current;
     const config = armed.current;
+    if (fixedSession.current) return { gainPpm: false, session: { armed: false, busy: true, iq: false, mode: decodeMode.current } };
     return {
       gainPpm: phase === 'Decoding' && (source?.kind === 'rtl-sdr' || (source?.kind === 'bridge' && source.options.mode === 'rtl-tcp')),
       session: { armed: !!config, busy: changing.current || phase === 'Starting' || phase === 'Stopping',
@@ -561,6 +725,7 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     const running = phase === 'Decoding';
     const recovering = phase === 'Recovering RTL-SDR';
     if (!stillAllowed()) throw new Error('Remote control is no longer authorized.');
+    if (fixedSession.current) throw new Error('Remote controls are unavailable during Multi-VFO.');
     if (changing.current || phase === 'Starting' || phase === 'Stopping') throw new Error('The receiver is busy.');
     if (command === 'session.start' || command === 'session.set_mode' || command === 'quit') {
       const config = armed.current;
@@ -645,7 +810,9 @@ export function useReplay(plots: boolean, id = defaultReceiverId, name = 'Main r
     return reply;
   }
 
-  return { start, stop, decode: { mode, setMode: selectMode, setRemoteSource }, audio: engine.audio, audioError, visuals, live, diagnosticRadio, command: receiverCommand,
+  return { start, startFixed, stop, decode: { mode, setMode: selectMode, setRemoteSource },
+    audio: vfoLanes !== undefined ? fixedPlayback.audio : engine.audio, audioError, visuals, live, diagnosticRadio, command: receiverCommand,
+    vfoLanes, soloVfo, setSoloVfo(value: number | undefined) { solo.current = value; setSoloVfo(value); },
     spanPlayback: { mode: selectedPlayback, setMode(next: PlaybackMode) { playbackMode.current = next; setSelectedPlayback(next); } },
     spanControls: {
       hold(tg: number | null) { spanSession.current?.lanes?.setPolicy({ hold: tg }); },

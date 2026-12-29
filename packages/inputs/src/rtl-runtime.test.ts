@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { describe, expect, it } from 'vitest';
-import { createRing, ringReader } from '@dsdweb/channelizer/ring';
+import { describe, expect, it, vi } from 'vitest';
+import { closeRing, createRing, ringReader } from '@dsdweb/channelizer/ring';
 import type { OpenRadio } from './rtl-device';
 import { runRadio, type RtlMessage, type RtlSetting, type RtlWorkerStart } from './rtl-runtime';
 import { rtlSlot } from './rtl-transport';
@@ -130,6 +130,48 @@ it('taps unchanged USB bytes with applied rate and physical centre, independentl
     await h.stop();
   }
   expect(reader.closed).toBe(true);
+});
+
+it('captures directly at the applied physical center and rate with no decoder transport', async () => {
+  const rawTap = createRing('cu8', 2, 512);
+  const reader = ringReader(rawTap);
+  const centerHz = 600_275_000;
+  const sampleRate = 1_024_000;
+  const radio: OpenRadio['radio'] = {
+    setCenterFrequency: vi.fn(async hz => hz - 65),
+    setSampleRate: vi.fn(async rate => rate + 1),
+    setFrequencyCorrection: vi.fn(async () => {}),
+    setGain: vi.fn(async () => {}), enableBiasTee: vi.fn(async () => {}), setDirectSamplingMethod: vi.fn(async () => {}),
+    resetBuffer: vi.fn(async () => {}), close: vi.fn(async () => {}),
+  };
+  let opened = true;
+  const device = {
+    get opened() { return opened; },
+    async close() { opened = false; },
+    async transferIn() {
+      await new Promise(resolve => setTimeout(resolve, 2));
+      return { status: 'ok', data: new DataView(Uint8Array.of(40, 60, 140, 160).buffer) };
+    },
+  } as unknown as USBDevice;
+  const messages: RtlMessage[] = [];
+  const run = runRadio({ serialNumber: 'fake', sampleRate, ppm: 9, rawTap, fixed: { centerHz, gainDb: 17, biasTee: true } },
+    device, message => messages.push(message), async () => ({ tuner: 'R820T', radio, async setDigitalAgc() {} }));
+  try {
+    await until(() => reader.droppedSamples > 0);
+    expect(reader.read((data, info) => {
+      expect([...data]).toEqual([40, 60, 140, 160]);
+      expect(info).toMatchObject({ samplePos: 0, gap: true, rateHz: sampleRate + 1, centerHz: centerHz - 65 });
+    })).toBe(true);
+    expect(messages).toContainEqual({ type: 'ready' });
+    expect(radio.setCenterFrequency).toHaveBeenCalledExactlyOnceWith(centerHz);
+    expect(radio.setFrequencyCorrection).toHaveBeenCalledExactlyOnceWith(9);
+    expect(radio.setGain).toHaveBeenCalledExactlyOnceWith(17);
+    expect(radio.enableBiasTee).toHaveBeenCalledExactlyOnceWith(true);
+  } finally {
+    closeRing(rawTap);
+    await run;
+  }
+  expect(opened).toBe(false);
 });
 
 describe('rtl_tcp frequency correction (0x05)', () => {

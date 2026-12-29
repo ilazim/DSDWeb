@@ -18,9 +18,13 @@ self.onmessage = async ({ data }: MessageEvent<RtlWorkerStart & { failOpen?: boo
   let retuning = false;
   // A spec can ask for the capture to play over and over (response header `x-fixture-loop: 1`), so its calls stay on air.
   let loop = false;
+  let fixtureCenter = 0;
+  let fixtureRate = 0;
   const spanIq = data.rawTap && await fetch('/fixture-span.cu8').then(response => {
     if (!response.ok) throw new Error(`Fake RTL span: HTTP ${response.status}`);
     loop = response.headers.get('x-fixture-loop') === '1';
+    fixtureCenter = Number(response.headers.get('x-fixture-center'));
+    fixtureRate = Number(response.headers.get('x-fixture-rate'));
     return response.arrayBuffer();
   }).catch(error => { self.postMessage({ type: 'error', message: String(error) }); });
   if (data.rawTap && !spanIq) { self.postMessage({ type: 'closed' }); return; }
@@ -59,6 +63,7 @@ self.onmessage = async ({ data }: MessageEvent<RtlWorkerStart & { failOpen?: boo
     return { tuner: 'R820T', setDigitalAgc: async () => {}, radio: {
       async setCenterFrequency(hz: number) {
         if (pending) throw new Error('Retune before draining bulk reads');
+        if (fixtureCenter && hz !== fixtureCenter) throw new Error(`Fixture requires physical center ${fixtureCenter}, got ${hz}`);
         if (hz === 390_738_000) retuning = true;
         if (retuning && hz === 390_788_000) { // 390.500 MHz channel plus the decoder's Fs/4 offset.
           if (opens === 1) throw Object.assign(new Error('control write failed: error -9'), { code: -9 });
@@ -68,7 +73,10 @@ self.onmessage = async ({ data }: MessageEvent<RtlWorkerStart & { failOpen?: boo
         }
         return hz;
       },
-      async setSampleRate(value: number) { return rate = value; },
+      async setSampleRate(value: number) {
+        if (fixtureRate && value !== fixtureRate) throw new Error(`Fixture requires sample rate ${fixtureRate}, got ${value}`);
+        return rate = value;
+      },
       async setFrequencyCorrection(value: number) { ppm = value; },
       async setGain(value: number | null) { gain = value; },
       async enableBiasTee(value: boolean) { bias = value; },

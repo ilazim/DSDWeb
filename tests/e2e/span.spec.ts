@@ -76,3 +76,56 @@ test('Monitor plays and records span calls from a fake RTL-SDR when opted in', a
   await expect(recordings.getByText(/slot2_TG101_src1002_/)).toBeVisible();
   await expect(recordings.getByText(/slot1_TG102_src1003_/)).toBeVisible();
 });
+
+test('Monitor decodes overlapping conventional VFOs without a control channel', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const device = { productName: 'Fake RTL-SDR', serialNumber: 'multi-vfo-fixture', vendorId: 0x0bda, productId: 0x2838 };
+    const usb = Object.assign(new EventTarget(), { getDevices: async () => [device], requestDevice: async () => device });
+    Object.defineProperty(navigator, 'usb', { value: usb });
+    localStorage.setItem('dsdweb.rtl-settings', JSON.stringify({ frequencyHz: 390_500_000, ppm: 0, sampleRate: 1_152_000 }));
+  });
+  await mockRadioWorker(page);
+  await page.route('**/fixture-span.cu8', route => route.fulfill({ path: resolve('build/test-results/wav/dmr-multi-vfo.cu8'),
+    headers: { 'x-fixture-center': '600275000', 'x-fixture-rate': '1024000' } }));
+  await page.goto(String(info.config.metadata.previewURL));
+  const input = page.getByLabel('Input source');
+  await input.selectOption('rtl-sdr-multi-vfo');
+  await page.getByLabel('VFO 1 frequency (MHz)').fill('600.15');
+  await page.getByRole('button', { name: 'Add VFO' }).click();
+  await page.getByLabel('VFO 2 frequency (MHz)').fill('600.4');
+  await expect(page.getByText('600.275000 MHz', { exact: true }).first()).toBeVisible();
+  await expect(page.getByLabel('Allow remote start and mode changes')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await expect(page.getByRole('status')).toHaveText('Decoding');
+  await expect(page.getByLabel('VFO 1 frequency (MHz)')).toBeDisabled();
+  const lanes = page.getByRole('list', { name: 'VFO decoders' });
+  const first = lanes.getByRole('listitem', { name: '600.150000 MHz' });
+  const second = lanes.getByRole('listitem', { name: '600.400000 MHz' });
+  await expect(first.getByText('Ready')).toBeVisible();
+  await expect(second.getByText('Ready')).toBeVisible();
+  const solo = first.getByRole('button', { name: 'Solo 600.150000 MHz' });
+  await solo.click();
+  await expect(solo).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => lanes.evaluate(list => [
+    'Slot 1 · TG 100 · Source 1001', 'Slot 2 · TG 101 · Source 1002', 'Slot 1 · TG 102 · Source 1003',
+  ].every(call => list.textContent?.includes(call)))).toBe(true);
+  await expect(page.getByText('Playing', { exact: true })).toBeVisible();
+  await solo.click();
+  await expect(solo).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Stopped');
+  await page.getByRole('button', { name: 'Remove VFO 2' }).click();
+  await input.selectOption('rtl-sdr');
+  await expect(page.getByLabel('Frequency (MHz)', { exact: true })).toHaveValue('390.5');
+  await expect(page.getByLabel('Sample rate (MS/s)')).toHaveValue('1.152');
+  await input.selectOption('rtl-sdr-multi-vfo');
+  await expect(page.getByLabel('VFO 1 frequency (MHz)')).toHaveValue('600.15');
+  await expect(page.getByLabel('VFO 2 frequency (MHz)')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Add VFO' }).click();
+  await page.getByLabel('VFO 2 frequency (MHz)').fill('600.4');
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await expect(first.getByText('Ready')).toBeVisible();
+  await expect(second.getByText('Ready')).toBeVisible();
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Stopped');
+});

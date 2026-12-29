@@ -32,6 +32,60 @@ export function fitsSpan(hz: number, tunerHz: number, rateHz: number) {
   return distance >= dcHalfHz + channelHalfHz && distance + channelHalfHz <= rateHz * usableFraction / 2;
 }
 
+/** The common R820T/R828D tuner range used by fixed captures; no direct sampling. */
+export const fixedRtlMinHz = 28_800_000;
+export const fixedRtlMaxHz = 1_766_000_000;
+export const fixedRtlCenterToleranceHz = 500;
+export const fixedRtlRateToleranceHz = 8;
+
+export interface FixedSpanPlan { tunerHz: number; rateHz: number }
+
+/** Plan a single physical center for every conventional carrier, with no partial coverage. */
+export function planFixedSpan(frequencies: readonly number[]): FixedSpanPlan {
+  if (!frequencies.length) throw new Error('Add at least one VFO.');
+  if (frequencies.some(hz => !Number.isSafeInteger(hz) || hz < fixedRtlMinHz || hz > fixedRtlMaxHz)) {
+    throw new Error('Enter each VFO frequency in MHz (28.8–1766, to the nearest Hz).');
+  }
+  if (new Set(frequencies).size !== frequencies.length) throw new Error('VFO frequencies must be distinct.');
+  const sorted = [...frequencies].sort((a, b) => a - b);
+  const low = sorted[0], high = sorted[sorted.length - 1];
+  const midpoint = (low + high) / 2;
+
+  function nearest(rateHz: number, margin: number) {
+    const reach = (rateHz - (margin ? fixedRtlRateToleranceHz : 0)) * usableFraction / 2 - channelHalfHz - margin;
+    const last = Math.min(fixedRtlMaxHz - margin, Math.floor(low + reach));
+    let first = Math.max(fixedRtlMinHz + margin, Math.ceil(high - reach));
+    if (first > last) return;
+    let center: number | undefined;
+    function consider(end: number) {
+      if (first > end) return;
+      const candidate = Math.min(end, Math.max(first, Math.ceil(midpoint - 0.5)));
+      if (center === undefined || Math.abs(candidate - midpoint) < Math.abs(center - midpoint)) center = candidate;
+    }
+
+    // Sorted carrier frequencies give sorted DC exclusions. Visit the gaps between them,
+    // including the exact DC guard boundary, without stepping through individual Hz.
+    const guard = dcHalfHz + channelHalfHz + margin;
+    for (const hz of sorted) {
+      consider(Math.min(last, hz - guard));
+      first = Math.max(first, hz + guard);
+      if (first > last) break;
+    }
+    consider(last);
+    return center;
+  }
+
+  // Prefer a center with room for hardware rounding. If necessary, still try a
+  // mathematically valid tighter fit; the applied capture must pass fitsSpan again.
+  for (const margin of [fixedRtlCenterToleranceHz, 0]) {
+    for (const rateHz of planRates) {
+      const tunerHz = nearest(rateHz, margin);
+      if (tunerHz !== undefined && sorted.every(hz => fitsSpan(hz, tunerHz, rateHz))) return { tunerHz, rateHz };
+    }
+  }
+  throw new Error('No supported RTL-SDR sample rate and center can fit every VFO clear of the capture edges and DC spur.');
+}
+
 const label = (channel: PlanChannel) => channel.lcn === undefined ? `${(channel.hz / 1e6).toFixed(4)} MHz` : `LCN ${channel.lcn}`;
 export const channelLabel = label;
 

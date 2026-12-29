@@ -2,8 +2,7 @@
 import type { InputRing, RtlSdrSettings, RtlSdrSource } from '@dsdweb/shared';
 import { closeRing, type RingDescriptor } from '@dsdweb/channelizer/ring';
 import { rtlFilter, usbApi } from './rtl-device';
-import type { RtlControlDiagnostic, RtlMessage, RtlSetting, RtlStatus, RtlWorkerStart } from './rtl-runtime';
-import { rtlTransport } from './rtl-transport';
+import { closeRadioTransport, type RtlControlDiagnostic, type RtlMessage, type RtlSetting, type RtlStatus, type RtlWorkerStart } from './rtl-runtime';
 
 const defaults: RtlSdrSettings = { frequencyHz: 100_000_000, gainDb: null, ppm: 0, biasTee: false, sampleRate: 1_024_000, autoPpm: false };
 const usbOwners = new Set<string | null>();
@@ -73,6 +72,7 @@ export class RtlSdrInput implements RtlSdrSource {
   async #set<K extends Exclude<keyof RtlSdrSettings, 'inband' | 'spanCenterHz'>>(key: K, value: RtlSdrSettings[K]) {
     check({ ...this.#settings, [key]: value });
     const worker = this.#worker;
+    if (worker && !this.#command) throw new Error('Stop the fixed RTL-SDR capture before changing receiver settings');
     if (key === 'autoPpm') {
       const on = Boolean(value);
       if (worker) {
@@ -127,13 +127,28 @@ export class RtlSdrInput implements RtlSdrSource {
   }
 
   async attach(ring: InputRing, command: (name: string, value: number) => Promise<void>) {
-    if (this.#worker) throw new Error('RTL-SDR is already attached or still closing');
-    const serialNumber = this.device.serialNumber;
-    if (usbOwners.has(serialNumber)) throw new Error('RTL-SDR is already owned by another session');
-    const transport = rtlTransport(ring);
-    const worker = this.workerFactory();
     const rawTap = this.#rawTap;
     this.#rawTap = undefined;
+    try { await this.#open({ ...ring, ...this.#startOptions(), rawTap }, command); }
+    catch (error) { if (rawTap) closeRing(rawTap); throw error; }
+  }
+
+  /** Start the USB worker directly into the unrotated raw tap, without a decoder owning the tuner. */
+  startFixedCapture(rawTap: RingDescriptor<'cu8'>) {
+    const { frequencyHz, gainDb, biasTee } = this.#settings;
+    return this.#open({ ...this.#startOptions(), autoPpm: false, rawTap, fixed: { centerHz: frequencyHz, gainDb, biasTee } });
+  }
+
+  #startOptions() {
+    const { sampleRate, autoPpm, ppm } = this.#settings;
+    return { serialNumber: this.device.serialNumber, sampleRate, autoPpm, ppm };
+  }
+
+  async #open(start: RtlWorkerStart, command?: (name: string, value: number) => Promise<void>) {
+    if (this.#worker) throw new Error('RTL-SDR is already attached or still closing');
+    const { serialNumber, rawTap } = start;
+    if (usbOwners.has(serialNumber)) throw new Error('RTL-SDR is already owned by another session');
+    const worker = this.workerFactory();
     usbOwners.add(serialNumber);
     this.#worker = worker;
     this.#command = command;
@@ -146,7 +161,7 @@ export class RtlSdrInput implements RtlSdrSource {
       const finish = () => {
         if (this.#worker !== worker) return;
         clearTimeout(timer);
-        transport.close();
+        closeRadioTransport(start);
         if (rawTap) closeRing(rawTap);
         worker.terminate();
         usbOwners.delete(serialNumber);
@@ -158,7 +173,7 @@ export class RtlSdrInput implements RtlSdrSource {
         closed();
       };
       this.#detach = () => {
-        transport.close();
+        closeRadioTransport(start);
         // A disconnected USB device may never complete outstanding transfers.
         timer ??= setTimeout(finish, closeTimeout);
       };
@@ -183,8 +198,7 @@ export class RtlSdrInput implements RtlSdrSource {
       };
       worker.onerror = event => { fail(event.message || 'RTL-SDR worker failed'); finish(); };
       worker.onmessageerror = () => { fail('RTL-SDR worker message could not be decoded'); finish(); };
-      try { worker.postMessage({ ...ring, serialNumber, sampleRate: this.#settings.sampleRate,
-        autoPpm: this.#settings.autoPpm, ppm: this.#settings.ppm, rawTap } satisfies RtlWorkerStart); }
+      try { worker.postMessage(start); }
       catch (error) { fail(String(error)); finish(); }
     });
   }

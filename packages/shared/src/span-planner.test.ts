@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from 'vitest';
 import { exportChannelMapCsv, importChannelMapCsv } from './dsd-csv';
-import { fitsSpan, planFrom, planRates, planSpan } from './span-planner';
+import { fitsSpan, fixedRtlMaxHz, fixedRtlMinHz, planFixedSpan, planFrom, planRates, planSpan } from './span-planner';
 
 const mhz = (value: number) => Math.round(value * 1e6);
 const row = (channel_number: number, value: number) => ({ channel_number, frequency_hz: mhz(value) });
@@ -91,4 +91,31 @@ it('builds the same plan from the synthetic Capacity Max channel map CSV', () =>
 
 it('returns nothing without a channel', () => {
   expect(planSpan(undefined, [])).toBeUndefined();
+});
+
+it('centers all fixed carriers, moving off a carrier at the midpoint and scaling the rate for the extremes', () => {
+  expect(planFixedSpan([600_400_000, 600_150_000])).toEqual({ tunerHz: 600_275_000, rateHz: 1_024_000 });
+  const channels = [850_000_000, 850_875_000, 851_750_000];
+  const { tunerHz, rateHz } = planFixedSpan(channels);
+  expect(rateHz).toBe(2_400_000);
+  expect(tunerHz).toBe(850_852_000);
+  expect(channels.every(hz => fitsSpan(hz, tunerHz - 500, rateHz - 8))).toBe(true);
+  expect(channels.every(hz => fitsSpan(hz, tunerHz + 500, rateHz - 8))).toBe(true);
+});
+
+it('fits an exact mathematical boundary and keeps physical centers in tuner range', () => {
+  const maxSpread = [850_000_000, 851_895_000];
+  expect(planFixedSpan(maxSpread)).toEqual({ tunerHz: 850_947_500, rateHz: 2_400_000 });
+  expect(planFixedSpan([fixedRtlMinHz]).tunerHz).toBeGreaterThan(fixedRtlMinHz);
+  expect(planFixedSpan([fixedRtlMaxHz]).tunerHz).toBeLessThan(fixedRtlMaxHz);
+});
+
+it('rejects bad, duplicate, too-wide and DC-blocked fixed carriers without omitting any', () => {
+  expect(() => planFixedSpan([])).toThrow('at least one');
+  for (const value of [0, -1, 12, Number.MAX_SAFE_INTEGER, NaN, fixedRtlMaxHz + 1, 600_150_000.1]) {
+    expect(() => planFixedSpan([value])).toThrow('28.8–1766');
+  }
+  expect(() => planFixedSpan([600_150_000, 600_150_000])).toThrow('distinct');
+  expect(() => planFixedSpan([fixedRtlMinHz, fixedRtlMaxHz])).toThrow('fit every VFO');
+  expect(() => planFixedSpan([850_000_000, 850_947_500, 851_895_000])).toThrow('fit every VFO');
 });

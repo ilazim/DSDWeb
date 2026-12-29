@@ -33,6 +33,7 @@ export function openComplexRing({ memory, pointer }: ComplexRing) {
   function generation() { return Atomics.load(words, header.ready) >>> 0; }
   return {
     get generation() { return generation(); },
+    droppedBlocks: () => Atomics.load(words, header.drops) >>> 0,
     request(nextGeneration: number, seed = 0) {
       if (!Number.isInteger(nextGeneration) || nextGeneration <= generation() || nextGeneration > 0xffffffff) {
         throw new RangeError('Use an increasing nonzero voice assignment generation');

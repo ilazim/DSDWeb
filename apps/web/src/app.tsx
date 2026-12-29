@@ -22,6 +22,7 @@ import { ReceiverPanel, SystemPanel } from './receiver-panel';
 import { RecordingCapture, RecordingsPage, useRecordingFiles } from './recording-panel';
 import { useReceiver } from './receiver-store';
 import { useReplay } from './replay';
+import { MultiVfoPanel } from './multi-vfo-panel';
 import { Shortcuts } from './shortcuts';
 import { ScopePlots, SpectrumPlots, usePlots, type ChannelMarker } from './signal-plots';
 import { SourcePanel, type SourceInfo } from './source-panel';
@@ -55,8 +56,8 @@ export const ppmLabel = (ppm?: number, auto?: boolean) => {
 export function App() {
   const { theme, setTheme, applyRemote, resolved } = useTheme();
   const [plots, setPlots] = usePlotsSetting();
-  const { start, stop, decode, audio, audioError, spanControls, spanPlayback, visuals, live, command,
-    diagnosticRadio, recording, setRecording, recordingsRevision, captureError } = useReplay(plots);
+  const { start, startFixed, stop, decode, audio, audioError, spanControls, spanPlayback, visuals, live, command,
+    diagnosticRadio, recording, setRecording, recordingsRevision, captureError, vfoLanes, soloVfo, setSoloVfo } = useReplay(plots);
   const phase = useReceiver((state) => state.phase);
   const error = useReceiver((state) => state.error);
   const system = useReceiver((state) => state.system);
@@ -78,25 +79,26 @@ export function App() {
   const radioRunning = live?.kind === 'rtl-sdr' && phase === 'Decoding';
   const bridgeRunning = phase === 'Decoding' && live?.kind === 'bridge' && live.tunable;
   const rigctl = live?.kind === 'bridge' && live.options.mode === 'pcm' && live.options.rigctl;
-  const trunkRunning = radioRunning || bridgeRunning;
+  const trunkRunning = vfoLanes === undefined && (radioRunning || bridgeRunning);
   const link = useRadioStatus(radio, 500);
   const trunk = useTrunk({ radioRunning: trunkRunning, rigctl });
 
-  const centerHz = (busy && spanLanes ? spanCenterHz : undefined) || system?.center_freq_hz || info.frequencyHz;
-  const markerControlHz = busy && spanLanes ? info.frequencyHz : trunk.cc;
+  const centerHz = (busy && (spanLanes || vfoLanes) ? spanCenterHz : undefined) || system?.center_freq_hz || info.frequencyHz;
+  const markerControlHz = vfoLanes ? undefined : busy && spanLanes ? info.frequencyHz : trunk.cc;
   const markers = useMemo<ChannelMarker[]>(() => [
     ...(markerControlHz ? [{ hz: markerControlHz, kind: 'cc' as const, label: `CC ${mhz(markerControlHz, 4)}` }] : []),
     ...(trunk.vc ? [{ hz: trunk.vc, kind: 'vc' as const, label: `VC ${mhz(trunk.vc, 4)}` }] : []),
     ...(busy ? spanLanes ?? [] : []).flatMap(({ carrierHz }) => carrierHz ? [{ hz: carrierHz, kind: 'vc' as const, label: `VC ${mhz(carrierHz, 4)}` }] : []),
-  ], [busy, markerControlHz, spanLanes, trunk.vc]);
+    ...(vfoLanes ?? []).map(({ freqHz }) => ({ hz: freqHz, kind: 'vc' as const, label: `VFO ${mhz(freqHz, 4)}` })),
+  ], [busy, markerControlHz, spanLanes, trunk.vc, vfoLanes]);
   const signal = usePlots(visuals, busy, resolved, plots, centerHz, markers);
 
   useEffect(() => { void refreshLists().catch(() => {}); }, []);
   useEffect(() => { void loadHeard().catch(() => {}); }, []);
   useEffect(() => onJoinLink((next) => { setInvite(next); setTab('remote'); }), []);
 
-  const frequency = system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz || info.frequencyHz;
-  const sync = (status?.synctype ?? system?.synctype ?? -1) >= 0 && phase === 'Decoding';
+  const frequency = vfoLanes ? centerHz : system?.vc_freq_hz || system?.center_freq_hz || system?.cc_freq_hz || info.frequencyHz;
+  const sync = (vfoLanes ? vfoLanes.some(row => row.calls.length) : (status?.synctype ?? system?.synctype ?? -1) >= 0) && phase === 'Decoding';
   const tone = phase === 'Decoding' ? 'live' : phase === 'Failed' ? 'fail' : 'idle';
 
   function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -129,25 +131,29 @@ export function App() {
       <div className="monitor" role="tabpanel" id="panel-monitor" aria-labelledby="tab-monitor" hidden={tab !== 'monitor'}>
         <aside className="rail left">
           <SourcePanel busy={busy} stopping={phase === 'Stopping'} running={phase === 'Decoding'} recovering={recovering}
-            live={live} onStart={start} onStop={stop} onInfo={setInfo} decode={decode} />
+            live={live} onStart={start} onStartVfo={startFixed} onStop={stop} onInfo={setInfo} decode={decode} />
           <AudioPanel audio={audio} error={audioError} spanPlayback={busy && spanLanes ? spanPlayback : undefined} />
-          {diagnosticRadio && <RadioLink input={diagnosticRadio} active={radio === diagnosticRadio} />}
+          {diagnosticRadio && <RadioLink input={diagnosticRadio} active={radio === diagnosticRadio} fixedCapture={vfoLanes !== undefined} />}
         </aside>
         <main className="center">
           {error && <p className="alert banner" role="alert">{error}</p>}
-          <SystemPanel tunedHz={info.frequencyHz} />
+          {!vfoLanes && <SystemPanel tunedHz={info.frequencyHz} />}
           <SpectrumPlots plots={signal} visible={plots} live={busy} centerHz={centerHz} />
-          <div className="split">
-            <ReceiverPanel command={trunkRunning && !spanLanes ? command : undefined} />
-            <TrunkingPanel command={command} radioRunning={trunkRunning} rigctl={rigctl} lanes={busy ? spanLanes : undefined}
-              controlHz={info.frequencyHz} outsideHz={busy ? outsideSpanHz : undefined} laneError={laneError} spanControls={spanControls} />
-          </div>
-          <ActivityPanel />
+          {vfoLanes ? <MultiVfoPanel lanes={vfoLanes} solo={soloVfo} setSolo={setSoloVfo} /> : <>
+            <div className="split">
+              <ReceiverPanel command={trunkRunning && !spanLanes ? command : undefined} />
+              <TrunkingPanel command={command} radioRunning={trunkRunning} rigctl={rigctl} lanes={busy ? spanLanes : undefined}
+                controlHz={info.frequencyHz} outsideHz={busy ? outsideSpanHz : undefined} laneError={laneError} spanControls={spanControls} />
+            </div>
+            <ActivityPanel />
+          </>}
         </main>
         <aside className="rail right">
-          <ScopePlots plots={signal} visible={plots} />
-          <QualityPanel ppmApplied={radio && info.autoPpm && link.status && link.status.ppm !== info.ppm ? link.status.ppm : undefined} />
-          <RecordingCapture files={files} recording={recording} setRecording={setRecording} captureError={captureError} />
+          {!vfoLanes && <>
+            <ScopePlots plots={signal} visible={plots} />
+            <QualityPanel ppmApplied={radio && info.autoPpm && link.status && link.status.ppm !== info.ppm ? link.status.ppm : undefined} />
+            <RecordingCapture files={files} recording={recording} setRecording={setRecording} captureError={captureError} />
+          </>}
         </aside>
       </div>
       <div role="tabpanel" id="panel-channel-maps" aria-labelledby="tab-channel-maps" hidden={tab !== 'channel-maps'} className="pane"><ChannelMapsPage /></div>

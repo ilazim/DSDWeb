@@ -8,15 +8,15 @@ const jitterMs = 160;
 const maxAheadFrames = 50;
 const tailFrames = 6;
 type Input = Pick<TaggedPcmBlock, 'samplePos' | 'samples'>;
-type Contribution = { call: CallView; samples: Int16Array; time: number };
+type Contribution<Call> = { call: Call; samples: Int16Array; time: number };
 
 /** Align voice decoders on the 8 kHz capture clock before selecting or mixing a 20 ms frame. */
-export function createSpanAudio({ now = () => performance.now(), pick, output }: {
+export function createSpanAudio<Call extends { callId: string } = CallView>({ now = () => performance.now(), pick, output }: {
   now?: () => number;
-  pick(calls: readonly CallView[], mode: PlaybackMode): readonly CallView[];
-  output(samples: Int16Array, calls: readonly CallView[], missingPcm?: boolean): void;
+  pick(calls: readonly Call[], mode: PlaybackMode): readonly Call[];
+  output(samples: Int16Array, calls: readonly Call[], missingPcm?: boolean): void;
 }) {
-  const frames = new Map<number, Map<string, Contribution>>();
+  const frames = new Map<number, Map<string, Contribution<Call>>>();
   let firstFrame: number | undefined;
   let firstAt = 0;
   let nextFrame = 0;
@@ -32,7 +32,7 @@ export function createSpanAudio({ now = () => performance.now(), pick, output }:
     remove(callId: string) {
       for (const group of frames.values()) group.delete(callId);
     },
-    offer(block: Input, call: CallView) {
+    offer(block: Input, call: Call) {
       if (block.samples.length !== frameSamples || !Number.isSafeInteger(block.samplePos) || block.samplePos < 0) return;
       const time = now();
       const frame = Math.round(block.samplePos / frameSamples);
@@ -44,7 +44,7 @@ export function createSpanAudio({ now = () => performance.now(), pick, output }:
       }
       if (frame < nextFrame || frame > nextFrame + maxAheadFrames) return;
       latestFrame = Math.max(latestFrame, frame);
-      const group = frames.get(frame) ?? new Map<string, Contribution>();
+      const group = frames.get(frame) ?? new Map<string, Contribution<Call>>();
       group.set(call.callId, { call, samples: block.samples, time });
       frames.set(frame, group);
     },

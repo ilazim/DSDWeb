@@ -61,6 +61,7 @@ export function ringWriter<F extends RingDescriptor['format']>(ring: RingDescrip
   const { header, slot } = views(ring);
   let pendingGap = false;
   return {
+    get closed() { return Atomics.load(header, closedIndex) !== 0; },
     write(data: Samples<F>, { samplePos, epoch, gap, rateHz, centerHz, generation = 0 }: BlockInfo) {
       if (!data.length || data.length % 2 || data.length / 2 > ring.blockSamples) throw new RangeError('Invalid SPSC block size');
       if (Atomics.load(header, closedIndex)) return false;

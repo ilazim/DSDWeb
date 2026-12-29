@@ -148,6 +148,44 @@ it('toggles AUTO PPM before connecting and clears it on a manual PPM entry', asy
   expect(screen.getByLabelText<HTMLInputElement>('PPM').value).toBe('12');
 });
 
+it('plans the entire Multi-VFO list before requesting USB and locks editing while running', async () => {
+  vi.stubGlobal('crossOriginIsolated', true);
+  const device = { vendorId: 0x0bda, productId: 0x2838, serialNumber: 'test-radio' };
+  const requestDevice = vi.fn(async () => device);
+  Object.defineProperty(navigator, 'usb', { configurable: true, value: Object.assign(new EventTarget(), { getDevices: async () => [device], requestDevice }) });
+  const props = { busy: false, stopping: false, onStart: vi.fn(), onStartVfo: vi.fn(), onStop: vi.fn(),
+    decode: { mode: 'p25-phase1' as const, setMode: vi.fn(), setRemoteSource: vi.fn() } };
+  try {
+    const page = render(<SourcePanel {...props} />);
+    await userEvent.selectOptions(screen.getByLabelText('Input source'), 'rtl-sdr-multi-vfo');
+    const connect = screen.getByRole<HTMLButtonElement>('button', { name: 'Connect' });
+    expect(connect.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('VFO 1 frequency (MHz)'), { target: { value: '600.15' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Add VFO' }));
+    const second = screen.getByLabelText<HTMLInputElement>('VFO 2 frequency (MHz)');
+    fireEvent.change(second, { target: { value: '600.150000' } });
+    expect(screen.getByText('VFO frequencies must be distinct.')).toBeTruthy();
+    expect(connect.disabled).toBe(true);
+    fireEvent.change(second, { target: { value: '602.4' } });
+    expect(screen.getByText(/No supported RTL-SDR sample rate/)).toBeTruthy();
+    expect(connect.disabled).toBe(true);
+    expect(requestDevice).not.toHaveBeenCalled();
+    fireEvent.change(second, { target: { value: '600.4' } });
+    await userEvent.click(connect);
+    expect(props.onStart).not.toHaveBeenCalled();
+    expect(props.onStartVfo).toHaveBeenCalledWith(expect.any(Function), {
+      frequencies: [600_150_000, 600_400_000], plan: { tunerHz: 600_275_000, rateHz: 1_024_000 },
+    });
+    const radio = await props.onStartVfo.mock.calls[0][0]();
+    expect(radio.settings).toMatchObject({ frequencyHz: 600_275_000, sampleRate: 1_024_000, autoPpm: false });
+    page.rerender(<SourcePanel {...props} busy running />);
+    expect(second.disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Remove VFO 2' }).disabled).toBe(true);
+    expect(screen.queryByLabelText('Allow remote start and mode changes')).toBeNull();
+    expect(screen.queryByLabelText('Decode mode')).toBeNull();
+  } finally { Reflect.deleteProperty(navigator, 'usb'); }
+});
+
 it('shows per-slot identity and retains the last call after idle telemetry', () => {
   render(<ReceiverPanel />);
   act(() => {
