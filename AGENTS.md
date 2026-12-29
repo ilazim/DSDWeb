@@ -5,7 +5,9 @@ ES module; `packages/inputs/` and `packages/shared/` hold TypeScript contracts a
 `tests/` contains Node replay and Playwright coverage; Vitest tests live with their packages.
 `spikes/` preserves Phase 0 experiments. `packages/sync/` holds the IndexedDB store and Supabase
 adapter; `supabase/` holds migrations and [account setup](supabase/README.md). `bridge/` holds the
-local network bridge. `apps/web/DEPLOY.md` covers hosting.
+local network bridge. `apps/web/DEPLOY.md` covers web hosting. `server/` holds the Rust native
+receiver and its Node/Chromium LAN launcher. See the [headless receiver guide](docs/guide/HEADLESS_RECEIVER.md)
+and [package runbook](server/lan/PACKAGE.md) for the private Windows and Linux x64 builds.
 
 ## Accounts and storage
 
@@ -14,6 +16,11 @@ through `@dsdweb/sync` (scope `local`) and OPFS for recordings. Don't use cookie
 optional and adds backup and sync between devices; decryption keys and call recordings never
 sync. Keep hosting replaceable: Cloudflare and Supabase are current choices,
 so avoid host-only features and reach Supabase only through `@dsdweb/sync`.
+
+The headless receiver keeps its bound Chromium profile, TLS keys and any hosted owner credential
+in private local files outside the served web root. Keep the profile and its HTTPS origins together
+across restarts. Hosted registration is an explicit [operator step](server/lan/provision-hosted.md);
+the packaged receiver uses the existing mailbox with direct-only media.
 
 The `spikes/` build scripts predate the submodule layout. They build from a dsd-neo checkout with the
 patch series applied as commits (branch `dsdweb/wasm`, see the patch workflow below), not from the
@@ -61,6 +68,9 @@ For remote pairing, the receiver owner issues one permission-bound invite. Openi
 pasting the key starts the connection on both LAN and internet. Keep SDP exchange and identity proof
 behind the signaling adapter; don't add manual code comparisons or approvals. LAN with no internet
 uses the local HTTPS bridge for signaling, and can load the built web app from the same bridge.
+On the headless receiver a trusted local operator issues a single-device view or clear-audio grant
+and starts the source manually. Use the [package runbook](server/lan/PACKAGE.md) for the pinned
+native build and platform-specific lifecycle, and the synthetic replay before testing live input.
 
 Initialize `git submodule update --init --recursive` and run `corepack pnpm install --frozen-lockfile`.
 Use `corepack pnpm build:engine`, `corepack pnpm build`, `corepack pnpm typecheck`, `corepack pnpm test`

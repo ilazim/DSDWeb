@@ -2,6 +2,8 @@
 
 The Monitor tab shows the current decode and its controls. Other tabs: Channel maps, Talkgroups, Heard, Map (radio positions), Recordings and Keys. See [Trunking and lists](TRUNKING_AND_LISTS.md) for trunking and lists.
 
+The [headless receiver](HEADLESS_RECEIVER.md) runs without a Monitor tab. Its operator starts reception or replay from a local shell, and invited listeners use Remote.
+
 ## Top bar
 
 The top bar shows the wordmark, the section tabs, the phase indicator, the device, the UTC clock, the theme picker and the keyboard shortcuts button.

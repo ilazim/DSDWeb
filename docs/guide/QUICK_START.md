@@ -17,6 +17,7 @@ Decode a short P25 radio sample in your browser. You don't need an account, an a
 - [Decode conventional DMR or follow a Tier III site](DMR.md).
 - [Understand P25 Phase 1, Phase 2 and trunk following](P25.md).
 - [Share a receiver with a browser or phone](RECEIVER_SHARING.md) or [join with native Android Remote](ANDROID.md).
+- [Try the headless receiver prerelease](HEADLESS_RECEIVER.md) for local reception or a synthetic DMR replay shared with an invited listener.
 - [See the other decode presets and input requirements](PROTOCOLS.md).
 - [Troubleshoot replay, reception and pairing](TROUBLESHOOTING.md).
 

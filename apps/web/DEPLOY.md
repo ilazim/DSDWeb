@@ -14,6 +14,8 @@ On other servers, set them in the server configuration. Serve `.wasm` as `applic
 serve generated guide indexes at `/docs/` and its child directories, and return HTTP 404 for
 missing paths. The app and its invite links enter through `/`.
 
+To test a receiver without a desktop browser tab, see the separate [headless receiver prerelease guide](../../docs/guide/HEADLESS_RECEIVER.md). The x64 package build includes a LAN web client and pairing bridge. Its Linux systemd or Windows signed-in startup is separate from static web hosting and Docker. Hosted signaling requires [explicit receiver provisioning](../../server/lan/provision-hosted.md); LAN sharing does not need it.
+
 ## Docker
 
 The `Dockerfile` in the repository root builds the decoder and the site, then serves them with Caddy

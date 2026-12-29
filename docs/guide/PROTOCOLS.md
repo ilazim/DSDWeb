@@ -1,6 +1,6 @@
 # Supported digital voice protocols and inputs
 
-DSDWeb ships several digital radio presets. Choose an **Input** for the kind of samples you have, then choose a **Mode** for the signal you expect. A preset makes a decoder available; trunk following, live reception and testing depend on the input and the system.
+The DSDWeb browser decoder ships several digital radio presets. Choose an **Input** for the kind of samples you have, then choose a **Mode** for the signal you expect. A preset makes a decoder available; trunk following, live reception and testing depend on the input and the system. The private [headless receiver](HEADLESS_RECEIVER.md#set-up-lan-and-play-a-first-call) has its own input and clear-audio scope.
 
 ## Pick a preset
 
@@ -19,6 +19,6 @@ DSDWeb ships several digital radio presets. Choose an **Input** for the kind of 
 - **Decode a recording:** use a raw digital-signal WAV or an I/Q capture with its matching sidecar. A control sample can show network information without speech. Start with the [quick start](QUICK_START.md).
 - **Listen to one conventional channel:** use the [live input guide](RTL_SDR.md) and tune the SDR or source radio to the channel carrying voice. This does not require automatic retuning.
 - **Follow a trunked system:** start on its control channel with a tunable live source and configure its channel map and group list where needed. The main RTL-SDR receiver's **Simultaneous trunking** option is available with DMR and P25 Phase 1/2. It follows only grants within the captured span. Live fixed-span evidence is for DMR; P25 in-span voice following is not yet verified on air.
-- **Listen from another device:** choose [web receiver sharing](RECEIVER_SHARING.md) or [native Android Remote](ANDROID.md). The browser host runs the decoder and sends the allowed audio and data.
+- **Listen from another device:** use the [web Remote client](RECEIVER_SHARING.md#join-and-listen) or [native Android Remote](ANDROID.md). The invited receiver runs the decoder and sends the allowed audio and data.
 
 The [production README](../../README.md) lists shipped features, the [engine fixture tests](https://github.com/ilazim/DSDWeb/blob/main/tests/engine.test.mjs) show what each case checks, and the [status page](https://github.com/ilazim/DSDWeb/wiki/Status-and-Roadmap) tracks browser, network and hardware limits. Use clear fixtures or traffic you are authorized to monitor.
